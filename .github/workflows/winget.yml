@@ -17,13 +17,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: winget-${{ inputs.release_tag || github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   publish-winget:
     name: Submit WinGet package update
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (!github.event.release.draft && !github.event.release.prerelease)
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Check WINGET_TOKEN secret

@@ -58,6 +58,10 @@ test("generates all four WinGet manifests with expected URL, uppercase SHA256, a
 
   assert.match(installerYaml, /InstallerType: nullsoft/)
   assert.match(installerYaml, /Scope: user/)
+  assert.match(installerYaml, /SilentWithProgress: \/P/)
+  assert.match(installerYaml, /InstallerReturnCode: 1603/)
+  assert.match(installerYaml, /ReturnResponse: custom/)
+  assert.match(installerYaml, /ReturnResponseUrl: https:\/\/github\.com\/Zuixi\/oh-my-md\/blob\/main\/docs\/guides\/windows-installer\.md/)
   assert.match(installerYaml, /UpgradeBehavior: install/)
   assert.match(
     installerYaml,
