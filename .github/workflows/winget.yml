@@ -1,0 +1,64 @@
+name: Publish to WinGet
+
+# Automatically submits a version bump PR to microsoft/winget-pkgs after a
+# stable GitHub Release is published. Requires:
+#   1. Initial Zuixi.oh-my-md manifest merged into microsoft/winget-pkgs
+#   2. A public_repo PAT stored as the WINGET_TOKEN repository secret
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release tag to submit (for example v0.1.6)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish-winget:
+    name: Submit WinGet package update
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.release.draft && !github.event.release.prerelease)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check WINGET_TOKEN secret
+        id: check-token
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)) {
+            if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+              Write-Error "WINGET_TOKEN secret is not configured. Add a PAT with public_repo scope before submitting to WinGet."
+              exit 1
+            }
+            Write-Output "::notice::WINGET_TOKEN secret is not configured; skipping WinGet submission."
+            "configured=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          "configured=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Validate release tag format
+        if: steps.check-token.outputs.configured == 'true'
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') {
+            Write-Error "Expected stable semver tag vX.Y.Z, got '$env:TAG'"
+            exit 1
+          }
+
+      - name: Submit update PR to microsoft/winget-pkgs
+        if: steps.check-token.outputs.configured == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: Zuixi.oh-my-md
+          installers-regex: 'oh-my-md_.*_x64-setup\.exe$'
+          release-tag: ${{ inputs.release_tag || github.event.release.tag_name }}
+          token: ${{ secrets.WINGET_TOKEN }}
