@@ -2,6 +2,38 @@
 
 All notable changes to this project are documented here, generated from conventional commits.
 
+## v0.1.7 - 2026-11-30
+
+### Features
+
+- **Live Preview selections over tables and code blocks**: Dragging or extending selections across rendered GFM tables and fenced code blocks now paints a rendered selection overlay without flipping the block back to Markdown source, while copy/cut continue to preserve exact Markdown bytes.
+- **Redesigned sidebar UX & grouped search**: Reworked the file tree and workspace search with grouped match results, active-row synchronization, and unified chrome typography across the sidebar and status bar.
+- **Redesigned Preferences modal & status bar chrome**: Replaced the settings dialog with a two-pane layout and visual theme cards, and moved the Preferences entry and file path breadcrumb into the bottom status bar.
+- **WinGet distribution support**: Added a WinGet manifest generator and automated release workflow for Windows package publishing (#91).
+
+### Bug Fixes & Engineering
+
+- **Outline active-section stability**: Mapped debounced outline heading offsets through pending CodeMirror edits (`ChangeDesc.composeDesc`) so typing on the blank line above a heading no longer flickers the active outline highlight or offsets click-to-jump targets.
+- **Mermaid & media lightbox sync**: Unified the Mermaid renderer across preview and export, made the media lightbox source-driven, and synced Mermaid diagrams live on theme changes.
+- **Markdown editing edge cases**: Allowed empty bullet list items directly under paragraphs and guarded Setext underline folding.
+- **Unified cross-platform tooling**: Consolidated build, test, verify, and package entry points under `scripts/task.mjs`, documented the security authority model, and kept local editor/tool state untracked.
+
+---
+
+### 新功能 (Features)
+
+- **实时预览表格与代码块渲染态选区**：在渲染态的 GFM 表格与代码块中拖选或扩展选区时直接绘制渲染层选区，不再跳回 Markdown 源码，同时复制/剪切依然保持原始 Markdown 字节无损。
+- **侧边栏 UX 重设计与分组搜索**：重构文件树与工作区搜索，支持按文件分组展示结果、当前活动行同步，并统一侧边栏与状态栏的界面字体排版。
+- **设置弹窗重设计与底部状态栏升级**：将偏好设置改造为双栏布局与可视化主题卡片，并将设置入口与文件路径面包屑移至底部状态栏。
+- **WinGet 分发支持**：新增 WinGet 清单生成脚本与自动化发布工作流，支持 Windows 包管理器分发 (#91)。
+
+### 问题修复与工程化 (Bug Fixes & Engineering)
+
+- **大纲当前章节高亮稳定性**：通过 CodeMirror `ChangeDesc.composeDesc` 将防抖窗口内的大纲标题偏移与实时编辑同步映射，修复在标题上方空行输入时大纲高亮反复跳变以及防抖窗口内点击跳转偏移问题。
+- **Mermaid 与媒体灯箱同步**：统一预览与导出的 Mermaid 渲染路径，改为源码驱动的灯箱预览，并在切换主题时实时同步重绘 Mermaid 图表。
+- **Markdown 编辑边界修复**：支持在段落下方直接输入空列表项，并加固 Setext 标题下划线折叠保护。
+- **跨平台工程入口统一**：通过 `scripts/task.mjs` 统一构建、测试、校验与打包命令，完善安全权限模型文档，并将本地工具/编辑器配置移出仓库追踪。
+
 ## v0.1.6 - 2026-11-24
 
 ### Features
