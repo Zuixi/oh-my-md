@@ -14,7 +14,7 @@ oh-my-md 在 Windows 上只发布一个 NSIS 安装器 `oh-my-md_<版本>_x64-se
 | --- | --- |
 | 浏览器手动下载 | Release 页 / 更新器深链直下的同一个 setup.exe |
 | 应用内自动更新 | Tauri updater 下载同一 setup.exe，验 minisign 签名后被动安装 |
-| winget（规划中） | manifest 哈希钉住同一资产的 SHA256 |
+| winget | `Zuixi.oh-my-md` manifest 哈希钉住同一资产的 SHA256（见下文） |
 
 MSI **不再随 Release 发布**，但保留了本地自建能力：`tauri.conf.json` 的 WiX 配置与图标素材都在，受管环境（Intune / SCCM / 组策略）需要 MSI 时自行 `pnpm --filter @omd/desktop tauri build --bundles msi` 构建即可。
 
@@ -78,6 +78,20 @@ https://github.com/Zuixi/oh-my-md/releases/download/v<版本>/oh-my-md_<版本>_
 - URL 构造器：`apps/desktop/src/constants.ts` 的 `windowsSetupAssetUrl(version, arch)`
 - 打开失败时回退到 Release 列表页（`RELEASES_URL`）
 - 该 URL 形状与 `scripts/update-manifest.mjs` 的 `immutableUrl` 一致，且被 release workflow 双重钉死（windows 与 publish 两个 job 都会在资产名缺失时 fail）
+
+## WinGet 发布（`Zuixi.oh-my-md`）
+
+通过 `winget install Zuixi.oh-my-md` 安装时，命令行下载不附带浏览器 Mark-of-the-Web（MOTW）标记，可避免浏览器的 SmartScreen 拦截，并支持 `winget upgrade` 一键升级。
+
+- **首次上架**：使用 `scripts/generate-winget-manifests.mjs` 生成符合 `microsoft/winget-pkgs` 规范的 4 份 manifest（version / installer / en-US / zh-CN），向 `microsoft/winget-pkgs` 提交首个 PR：
+  ```sh
+  node scripts/generate-winget-manifests.mjs \
+    --version 0.1.6 \
+    --sha256 <SHA256SUMS.txt 中 x64-setup.exe 的哈希> \
+    --release-date 2026-11-25 \
+    --out <winget-pkgs 本地克隆路径>
+  ```
+- **后续自动发布**：`.github/workflows/winget.yml` 监听正式 Release 的 `published` 事件（跳过 draft 与 prerelease），通过 `vedantmgoyal9/winget-releaser` 自动向 `microsoft/winget-pkgs` 提交版本更新 PR。需在仓库 Secrets 中配置具 `public_repo` 权限的 `WINGET_TOKEN`；未配置时 workflow 会跳过并输出提示，不阻断主发版流程。
 
 ## 资产不可变策略
 

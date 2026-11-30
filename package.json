@@ -9,7 +9,7 @@
     "build": "node scripts/task.mjs build",
     "build:web": "node scripts/task.mjs build web",
     "test": "node scripts/task.mjs test",
-    "test:quality": "node --test scripts/check-module-size.test.mjs scripts/task.test.mjs",
+    "test:quality": "node --test scripts/check-module-size.test.mjs scripts/task.test.mjs scripts/generate-winget-manifests.test.mjs",
     "test:engine": "node scripts/task.mjs test engine",
     "test:desktop": "node scripts/task.mjs test desktop",
     "test:e2e": "node scripts/task.mjs test e2e",
