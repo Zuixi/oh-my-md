@@ -6,17 +6,25 @@ import type { EditorStatusStore } from "./editorStatusStore"
 
 export function OutlinePanel(props: {
   items: OutlineItem[]
+  resolveCurrentIndex?: (head: number) => number
+  mapOffset?: (from: number) => number
   statusStore: EditorStatusStore
   onJump: (from: number) => void
 }) {
   const t = useT()
   const revealRef = useRef<HTMLDivElement | null>(null)
-  useCurrentReveal(props.items, props.statusStore, revealRef)
+  useCurrentReveal(props.items, props.statusStore, revealRef, props.resolveCurrentIndex)
   return (
     <aside className="outline">
       <div className="sidebar-title">{t("outline.title")}</div>
       <div ref={revealRef}>
-        <OutlineList items={props.items} statusStore={props.statusStore} onJump={props.onJump} />
+        <OutlineList
+          items={props.items}
+          resolveCurrentIndex={props.resolveCurrentIndex}
+          mapOffset={props.mapOffset}
+          statusStore={props.statusStore}
+          onJump={props.onJump}
+        />
       </div>
     </aside>
   )
@@ -30,10 +38,17 @@ export function OutlinePanel(props: {
  * current *section* usually does not. `useSyncExternalStore` compares the derived
  * index, so a snapshot that maps to the same section commits nothing.
  */
-function useCurrentOutlineIndex(items: OutlineItem[], store: EditorStatusStore): number {
+function useCurrentOutlineIndex(
+  items: OutlineItem[],
+  store: EditorStatusStore,
+  resolveCurrentIndex?: (head: number) => number,
+): number {
   const getSnapshot = useCallback(
-    () => outlineCurrentIndex(items, store.getSnapshot().head),
-    [items, store],
+    () => {
+      const head = store.getSnapshot().head
+      return resolveCurrentIndex ? resolveCurrentIndex(head) : outlineCurrentIndex(items, head)
+    },
+    [items, store, resolveCurrentIndex],
   )
   return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot)
 }
@@ -50,8 +65,9 @@ function useCurrentReveal(
   items: OutlineItem[],
   store: EditorStatusStore,
   revealRef: React.RefObject<HTMLDivElement | null>,
+  resolveCurrentIndex?: (head: number) => number,
 ) {
-  const current = useCurrentOutlineIndex(items, store)
+  const current = useCurrentOutlineIndex(items, store, resolveCurrentIndex)
   const lastRevealedRef = useRef(-1)
   useEffect(() => {
     if (current < 0 || current === lastRevealedRef.current) return
@@ -71,10 +87,12 @@ function useCurrentReveal(
  */
 export function OutlineList(props: {
   items: OutlineItem[]
+  resolveCurrentIndex?: (head: number) => number
+  mapOffset?: (from: number) => number
   statusStore: EditorStatusStore
   onJump: (from: number) => void
 }) {
-  const current = useCurrentOutlineIndex(props.items, props.statusStore)
+  const current = useCurrentOutlineIndex(props.items, props.statusStore, props.resolveCurrentIndex)
   return (
     <>
       {props.items.map((item, i) => (
@@ -83,7 +101,7 @@ export function OutlineList(props: {
           type="button"
           className={`outline-item level-${item.level}${i === current ? " is-current" : ""}`}
           aria-current={i === current ? "location" : undefined}
-          onClick={() => props.onJump(item.from)}
+          onClick={() => props.onJump(props.mapOffset ? props.mapOffset(item.from) : item.from)}
         >
           {item.text}
         </button>

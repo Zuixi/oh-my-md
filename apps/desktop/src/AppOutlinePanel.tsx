@@ -62,6 +62,8 @@ export function AppOutlinePanel(props: {
         <OutlinePanel
           key={activeTabId}
           items={items}
+          resolveCurrentIndex={outline.resolveCurrentIndex}
+          mapOffset={outline.mapOffset}
           statusStore={props.statusStore}
           onJump={from => jump(from, true)}
         />
@@ -97,6 +99,8 @@ export function AppOutlinePanel(props: {
               ) : (
                 <OutlineList
                   items={items}
+                  resolveCurrentIndex={outline.resolveCurrentIndex}
+                  mapOffset={outline.mapOffset}
                   statusStore={props.statusStore}
                   onJump={from => {
                     jump(from, false)

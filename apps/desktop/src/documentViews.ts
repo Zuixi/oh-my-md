@@ -9,7 +9,7 @@
  * state through getters, exactly like `documentOpen.ts`.
  */
 import type { EditorView } from "@codemirror/view"
-import type { Text } from "@codemirror/state"
+import type { ChangeDesc, Text } from "@codemirror/state"
 import type { MediaInspectTarget } from "@omd/engine"
 import {
   createEditor, resetEditorDocument, setEditorAutoPair, setEditorSpellcheck,
@@ -56,6 +56,8 @@ export interface DocumentViewsDeps {
   readonly commitNormalization: (next: NormalizationByTab) => void
   /** Drops one tab's outline cache (a reload restarts its version at 0). */
   readonly invalidateOutline: (tabId: number) => void
+  /** Advances tracked outline heading positions through an incoming edit. */
+  readonly mapOutlineChanges?: (tabId: number, changes: ChangeDesc) => void
   /** Pending line jump / focus requests handed over once a view exists. */
   readonly pendingJump: { current: number | null }
   readonly pendingFocus: { current: boolean }
@@ -121,6 +123,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     const tab = store.getWorkspace().tabs.find(item => item.id === update.tabId)
     if (!tab || tab.documentId !== update.documentId) return
     if (update.docChanged) {
+      if (update.changes) deps.mapOutlineChanges?.(update.tabId, update.changes)
       // Version is the outline/find cache axis: selection-only updates do not
       // invalidate an outline.
       store.bumpDocVersion(update.tabId)

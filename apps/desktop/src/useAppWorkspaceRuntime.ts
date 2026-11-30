@@ -197,6 +197,7 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     commitWorkspace,
     commitNormalization,
     invalidateOutline: tabId => outlineController.invalidate(tabId),
+    mapOutlineChanges: (tabId, changes) => outlineController.mapChanges(tabId, changes),
     pendingJump: pendingJumpRef,
     pendingFocus: pendingFocusRef,
     materializeDelayMs: docMaterializeMs,

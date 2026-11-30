@@ -1,5 +1,5 @@
 import { EditorView, keymap, dropCursor, highlightActiveLine, type ViewUpdate } from "@codemirror/view"
-import { Compartment, EditorState, Facet, type Text } from "@codemirror/state"
+import { Compartment, EditorState, Facet, type ChangeDesc, type Text } from "@codemirror/state"
 import { history, defaultKeymap, historyKeymap } from "@codemirror/commands"
 import {
   classifyLink,
@@ -40,9 +40,11 @@ import { convertFileSrc } from "@tauri-apps/api/core"
 export interface EditorDocumentUpdate {
   readonly tabId: number
   readonly documentId: number
-  // Spec 05a：doc 字段已移除——每键物化整文档字符串（rope 展平 5-15ms @10MB + GC churn）
-  // 是逐键路径上最大的 O(doc) 应用层工作。App 按物化节奏从 view.state.doc 拉取。
+  // Spec 05a: omit full `doc` string — flattening the rope per keystroke is
+  // O(doc); App pulls `view.state.doc` on the materializer cadence instead.
   readonly docChanged: boolean
+  /** Present when `docChanged` is true; lets debounced projections map offsets in lockstep. */
+  readonly changes?: ChangeDesc
   readonly pendingNormalization: OrderedListNormalizationNotice | null
 }
 
@@ -175,6 +177,7 @@ function reportEditorUpdate(options: CreateEditorOptions, update: ViewUpdate): v
     tabId: options.tabId,
     documentId: options.documentId,
     docChanged: update.docChanged,
+    ...(update.docChanged ? { changes: update.changes } : {}),
     pendingNormalization: pending,
   })
 }
@@ -271,6 +274,9 @@ function createEditorState(
         click: (event, view) => activateLink(view, event),
       }),
       EditorView.updateListener.of((update) => {
+        // Order matters: `reportEditorUpdate` forwards `update.changes` to debounced
+        // consumers (outline) before `reportStatus` publishes the new `head`, so
+        // current-section lookup compares against offsets in the same coordinate space.
         reportEditorUpdate(options, update)
         reportModeChange(options, update)
         reportStatus(update.view)

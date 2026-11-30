@@ -1,9 +1,16 @@
 import { Profiler } from "react"
 import { fireEvent, render, screen, act } from "@testing-library/react"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import type { EditorView } from "@codemirror/view"
 import type { OutlineItem } from "@omd/engine"
+import { createDocumentStore } from "../src/documentStore"
+import { createEditor } from "../src/Editor"
 import { createEditorStatusStore } from "../src/editorStatusStore"
+import { createOutlineController, OUTLINE_DEBOUNCE_MS, useOutlineItems, type OutlineController } from "../src/outlineController"
+import type { DocumentScaleRegistry } from "../src/documentScaleRegistry"
+import type { EditorRegistry } from "../src/editorRegistry"
 import { OutlineList, OutlinePanel } from "../src/OutlinePanel"
+import { createWorkspace } from "../src/workspace"
 
 // happy-dom 无布局且其 scrollIntoView 不把元素作为实参（身份在 this 上）：
 // 包装捕获 this，使断言可验证「滚的是哪个元素 + 什么选项」。
@@ -170,5 +177,144 @@ describe("OutlineList subscribes to the current index", () => {
     act(() => store.publish({ cursor: "2:1", head: 25, mode: "live" }))
     expect(commits).toHaveBeenCalled()
     expect(currentItem()?.textContent).toBe("Next")
+  })
+})
+
+function ConnectedOutlinePanel(props: {
+  controller: OutlineController
+  statusStore: ReturnType<typeof createEditorStatusStore>
+  onJump?: (from: number) => void
+  onRender?: React.ProfilerOnRenderCallback
+}) {
+  const items = useOutlineItems(props.controller)
+  const panel = (
+    <OutlinePanel
+      items={items}
+      resolveCurrentIndex={props.controller.resolveCurrentIndex}
+      mapOffset={props.controller.mapOffset}
+      statusStore={props.statusStore}
+      onJump={props.onJump ?? vi.fn()}
+    />
+  )
+  return props.onRender ? <Profiler id="connected-outline" onRender={props.onRender}>{panel}</Profiler> : panel
+}
+
+describe("OutlinePanel stays stable while typing above a heading", () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it("does not flicker to the following heading or re-render when typing on the blank line above it", () => {
+    vi.useFakeTimers()
+    const doc = [
+      "# 秒拍模式",
+      "记录仪目录：",
+      "DCIM_P 目录",
+      "",
+      "",
+      "# Dashcam 架构设计调整",
+    ].join("\n")
+
+    const docStore = createDocumentStore(createWorkspace())
+    const tabId = docStore.getWorkspace().activeId
+    const statusStore = createEditorStatusStore()
+    let view!: EditorView
+    const registry = {
+      getView: (id: number) => (id === tabId ? view : undefined),
+      getActiveView: () => view,
+    } as unknown as EditorRegistry
+    const scale = { isSafeMode: () => false } as unknown as DocumentScaleRegistry
+    const controller = createOutlineController({
+      store: docStore,
+      registry,
+      documentScaleRegistry: scale,
+    })
+
+    const host = document.createElement("div")
+    document.body.appendChild(host)
+    view = createEditor(host, {
+      doc,
+      tabId,
+      documentId: 1,
+      getDocPath: () => null,
+      getDocumentId: () => 1,
+      onDocumentUpdate: update => {
+        if (update.docChanged) {
+          if (update.changes) controller.mapChanges(update.tabId, update.changes)
+          docStore.bumpDocVersion(update.tabId)
+        }
+      },
+      onStatusChange: status => statusStore.publish(status),
+      onError: vi.fn(),
+    })
+
+    controller.setPanelOpen(true)
+    controller.refresh(view)
+    const commits = vi.fn()
+    const onJump = vi.fn()
+    render(
+      <ConnectedOutlinePanel
+        controller={controller}
+        statusStore={statusStore}
+        onJump={onJump}
+        onRender={commits}
+      />,
+    )
+
+    // Place the caret on the blank line immediately above `# Dashcam 架构设计调整`.
+    const blankLinePos = view.state.doc.line(5).from
+    act(() => {
+      view.dispatch({ selection: { anchor: blankLinePos } })
+    })
+    expect(currentItem()?.textContent).toBe("秒拍模式")
+    commits.mockClear()
+
+    // Type characters one by one before the debounced outline refresh runs.
+    for (const ch of ["a", "b", "测", "试"]) {
+      act(() => {
+        const pos = view.state.selection.main.head
+        view.dispatch({
+          changes: { from: pos, to: pos, insert: ch },
+          selection: { anchor: pos + ch.length },
+        })
+      })
+      expect(currentItem()?.textContent).toBe("秒拍模式")
+    }
+    // Zero panel re-renders during the debounce window while staying in the same section.
+    expect(commits).not.toHaveBeenCalled()
+
+    // Clicking the following heading during the debounce window jumps to its live shifted offset.
+    fireEvent.click(screen.getByRole("button", { name: "Dashcam 架构设计调整" }))
+    expect(onJump).toHaveBeenLastCalledWith(view.state.doc.line(6).from)
+
+    // Deleting characters back toward the line start also stays in the first section.
+    act(() => {
+      const pos = view.state.selection.main.head
+      view.dispatch({
+        changes: { from: pos - 2, to: pos, insert: "" },
+        selection: { anchor: pos - 2 },
+      })
+    })
+    expect(currentItem()?.textContent).toBe("秒拍模式")
+
+    // After the debounce settles, the section must still be the first heading.
+    act(() => { vi.advanceTimersByTime(OUTLINE_DEBOUNCE_MS + 10) })
+    expect(currentItem()?.textContent).toBe("秒拍模式")
+
+    // Pressing Enter at the start of the second heading keeps the caret in that section.
+    const secondHeadingFrom = view.state.doc.line(6).from
+    act(() => {
+      view.dispatch({ selection: { anchor: secondHeadingFrom } })
+    })
+    expect(currentItem()?.textContent).toBe("Dashcam 架构设计调整")
+    act(() => {
+      view.dispatch({
+        changes: { from: secondHeadingFrom, to: secondHeadingFrom, insert: "\n" },
+        selection: { anchor: secondHeadingFrom + 1 },
+      })
+    })
+    expect(currentItem()?.textContent).toBe("Dashcam 架构设计调整")
+
+    controller.dispose()
+    view.destroy()
+    host.remove()
   })
 })
