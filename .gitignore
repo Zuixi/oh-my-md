@@ -48,10 +48,7 @@ src-tauri/gen/
 .agents/
 
 # IDEs & Editors
-.vscode/*
-!.vscode/extensions.json
-!.vscode/launch.json
-!.vscode/settings.json
+.vscode/
 .idea/
 *.suo
 *.ntvs*
