@@ -60,6 +60,7 @@ src-tauri/gen/
 # Tools / Local state
 .agents/
 .pi/
+opencode.json
 .pnpm-store/
 .turbo/
 .worktrees/
