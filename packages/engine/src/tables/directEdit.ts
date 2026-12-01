@@ -10,8 +10,7 @@ import {
   type TransactionSpec,
 } from "@codemirror/state"
 import { replaceTableCell } from "./edit"
-import type { TableCellData } from "./model"
-import { normalizeTableForFirstEdit } from "./normalize"
+import type { TableCellData, TableRowData } from "./model"
 import { tableAt, type TableContext } from "./navigate"
 
 export interface TableEditTarget {
@@ -26,7 +25,6 @@ export interface TableEditSession {
   readonly target: TableEditTarget
   readonly revision: number
   readonly composing: boolean
-  readonly hasCommittedInput: boolean
   /** The next table input opens a new outer history group. */
   readonly isolateNext: boolean
 }
@@ -74,8 +72,12 @@ function mapSnapshotTarget(target: TableEditTarget, changes: ChangeDesc): TableE
   }
 }
 
+function rowIn(table: TableContext, row: number): TableRowData | null {
+  return row === 0 ? table.data.header : (table.data.rows[row - 1] ?? null)
+}
+
 function cellIn(table: TableContext, row: number, column: number): TableCellData | null {
-  const cells = row === 0 ? table.data.header.cells : table.data.rows[row - 1]?.cells
+  const cells = rowIn(table, row)?.cells
   if (!cells || column < 0 || column >= table.data.header.cells.length) return null
   return cells[column] ?? null
 }
@@ -112,11 +114,7 @@ function selectionTouchesTable(tr: Transaction, target: TableEditTarget): boolea
   })
 }
 
-/**
- * Beginning a cell in the table that is already open retargets the session: the
- * table already committed its first (whole-table) input, so the next cell must
- * keep range-based editing instead of normalizing the table again.
- */
+/** Retargets the active session when moving to another cell in the same table. */
 function beginSession(session: TableEditSession | null, target: TableEditTarget): TableEditSession {
   const sameTable = session !== null
     && session.target.tableFrom === target.tableFrom
@@ -125,7 +123,6 @@ function beginSession(session: TableEditSession | null, target: TableEditTarget)
     target,
     revision: sameTable ? session.revision : 0,
     composing: false,
-    hasCommittedInput: sameTable ? session.hasCommittedInput : false,
     isolateNext: true,
   }
 }
@@ -162,7 +159,6 @@ function updateSession(
     } else if (effect.is(commitInput)) {
       next = {
         ...next,
-        hasCommittedInput: true,
         revision: next.revision + 1,
         isolateNext: false,
       }
@@ -222,7 +218,6 @@ const tableSessionHistory = invertedEffects.of(tr => {
       }
   return [restoreSession.of({
     ...session,
-    hasCommittedInput: replayed.value.hasCommittedInput,
     target,
   })]
 })
@@ -245,6 +240,30 @@ export function closeTableEdit(): StateEffect<null> {
   return closeEdit.of(null)
 }
 
+function cellEditChange(
+  table: TableContext,
+  targetRow: TableRowData,
+  cell: TableCellData,
+  column: number,
+  value: string,
+) {
+  const change = replaceTableCell(table.source, cell, value)
+  if (!change) return null
+  if (change.insert.trim().length > 0) return change
+  // Clearing an outer cell on a pipeless row (`A | B` → ` | B`) turns the inner
+  // delimiter into a leading/trailing pipe and drops a column in GFM; add only
+  // the missing boundary pipe on this row instead of rewriting the whole table.
+  const lastColumn = table.data.header.cells.length - 1
+  const needLeading = column === 0 && !targetRow.leadingPipe
+  const needTrailing = column === lastColumn && !targetRow.trailingPipe
+  if (!needLeading && !needTrailing) return change
+  return {
+    from: needLeading ? targetRow.from : change.from,
+    to: needTrailing ? targetRow.to : change.to,
+    insert: `${needLeading ? "| " : ""}${change.insert}${needTrailing ? " |" : ""}`,
+  }
+}
+
 export function tableCellInputSpec(
   state: EditorState,
   value: string,
@@ -256,8 +275,9 @@ export function tableCellInputSpec(
   const table = tableAt(state, target.tableFrom)
   if (!table || table.from !== target.tableFrom || table.to !== target.tableTo) return null
   if (table.source !== target.source) return null
+  const targetRow = rowIn(table, target.row)
   const cell = cellIn(table, target.row, target.column)
-  if (!cell) return null
+  if (!targetRow || !cell) return null
 
   const annotations = [
     Transaction.userEvent.of(kind === "composition" ? "input.type.compose" : "input.type"),
@@ -268,23 +288,7 @@ export function tableCellInputSpec(
     : annotations
   const effects = commitInput.of(null)
 
-  if (!session.hasCommittedInput) {
-    const normalized = normalizeTableForFirstEdit(
-      table.source,
-      table.data,
-      target.row,
-      target.column,
-      value,
-    )
-    if (!normalized) return null
-    return {
-      changes: { from: table.from, to: table.to, insert: normalized.source },
-      annotations: isolated,
-      effects,
-    }
-  }
-
-  const change = replaceTableCell(table.source, cell, value)
+  const change = cellEditChange(table, targetRow, cell, target.column, value)
   if (!change) return null
   return {
     changes: {

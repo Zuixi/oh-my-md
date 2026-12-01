@@ -20,7 +20,7 @@ import {
 } from "../src/tables/directEdit"
 
 const RAW = "A|  B\n:-----|---:\nC | D"
-const NORMALIZED = "| X | B |\n| :--- | ---: |\n| C | D |"
+const RAW_FIRST_CELL_EDITED = "X|  B\n:-----|---:\nC | D"
 const CANONICAL = "| A | B |\n| --- | --- |\n| 1 | 2 |"
 
 function mount(doc: string) {
@@ -68,7 +68,6 @@ describe("table edit session state", () => {
     expect(getTableEditSession(view.state)).toMatchObject({
       revision: 0,
       composing: false,
-      hasCommittedInput: false,
     })
     view.dispatch({ effects: setTableComposition(true) })
     expect(getTableEditSession(view.state)?.composing).toBe(true)
@@ -183,27 +182,26 @@ describe("table edit session state", () => {
 })
 
 describe("table cell input transactions", () => {
-  it("normalizes the whole table once on the first input", () => {
+  it("patches only the active cell range on the very first input", () => {
     const { view, cleanup } = mount(RAW)
     view.dispatch({ effects: beginTableEdit(targetOf(view, 0, 0)) })
     const first = dispatchInput(view, "X", 1_000)
-    expect(changeList(first)).toEqual([[0, RAW.length, NORMALIZED]])
+    expect(changeList(first)).toEqual([[0, 1, "X"]])
     expect(first.annotation(Transaction.userEvent)).toBe("input.type")
     expect(first.annotation(suppressOrderedRenumberForTableEdit)).toBe(true)
     expect(first.annotation(isolateHistory)).toBe("before")
-    expect(view.state.doc.toString()).toBe(NORMALIZED)
+    expect(view.state.doc.toString()).toBe(RAW_FIRST_CELL_EDITED)
     expect(getTableEditSession(view.state)).toMatchObject({
       revision: 1,
-      hasCommittedInput: true,
     })
     expect(undo(view)).toBe(true)
     expect(view.state.doc.toString()).toBe(RAW)
     expect(redo(view)).toBe(true)
-    expect(view.state.doc.toString()).toBe(NORMALIZED)
+    expect(view.state.doc.toString()).toBe(RAW_FIRST_CELL_EDITED)
     cleanup()
   })
 
-  it("uses one cell range and no table normalization for later input", () => {
+  it("uses one cell range for later input as well", () => {
     const { view, cleanup } = mount(CANONICAL)
     view.dispatch({ effects: beginTableEdit(targetOf(view, 1, 1)) })
     dispatchInput(view, "9", 1_000)
@@ -217,25 +215,23 @@ describe("table cell input transactions", () => {
     cleanup()
   })
 
-  // 切换单元格只重开「编辑哪一格」，不得重置这张表已经提交过一次输入的状态：
-  // 否则每格的第一次输入都会重写整张表（第二次 whole-table 替换），而不是一格的范围改动。
-  it("keeps the committed table state when the edit moves to another cell", () => {
+  // Switching cells starts a new history group while continuing byte-minimal range edits.
+  it("keeps byte-minimal edits and isolates history when moving to another cell", () => {
     const { view, cleanup } = mount(RAW)
     view.dispatch({ effects: beginTableEdit(targetOf(view, 0, 0)) })
     const first = dispatchInput(view, "X", 1_000)
-    expect(changeList(first)).toEqual([[0, RAW.length, NORMALIZED]])
+    expect(changeList(first)).toEqual([[0, 1, "X"]])
 
     view.dispatch({ effects: beginTableEdit(targetOf(view, 0, 1)) })
     const next = dispatchInput(view, "Y", 1_400)
-    // 与整表归一化同一秒内发生（同一历史延迟内）：只有单元格切换的隔离分隔它们。
     expect(next.annotation(isolateHistory)).toBe("before")
     const table = tableAt(view.state, 0)
     const cell = table?.data.header.cells[1]
     if (!table || !cell) throw new Error("expected the table header cell")
     expect(changeList(next)).toEqual([[table.from + cell.from, table.from + cell.to, "Y"]])
-    expect(view.state.doc.toString()).toBe("| X | Y |\n| :--- | ---: |\n| C | D |")
+    expect(view.state.doc.toString()).toBe("X|  Y\n:-----|---:\nC | D")
     expect(undo(view)).toBe(true)
-    expect(view.state.doc.toString()).toBe(NORMALIZED)
+    expect(view.state.doc.toString()).toBe(RAW_FIRST_CELL_EDITED)
     cleanup()
   })
 
@@ -592,9 +588,8 @@ describe("table direct edit DOM controller", () => {
     cleanup()
   })
 
-  // 首格第一次输入走整表归一化，归一化原样保留当前格的尾空格：文档里该格解析值虽然
-  // 是 `"X"`，但这次变化是用户自己输入的，输入框必须留在 `"X "`。
-  it("keeps the user's own trailing space through the first whole-table normalization", async () => {
+  // Keep the user's trailing space in the live input even though Lezer trims the parsed cell.
+  it("keeps the user's own trailing space through the first direct cell edit", async () => {
     const { view, cleanup } = mountDirect()
     const cells = await renderedCells(view)
     activate(cells, 1, 0)

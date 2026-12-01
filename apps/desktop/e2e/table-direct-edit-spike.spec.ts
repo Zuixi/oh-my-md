@@ -12,7 +12,8 @@ declare const window: HarnessWindow
 const CANONICAL = "| A | B |\n| --- | --- |\n| 1 | 2 |\n\ntail"
 const INTRO = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\ntail"
 const NONCANONICAL = "A|  B\n:-----|---:\nC | D\n\ntail"
-const NONCANONICAL_EDITED = "| XA | B |\n| :--- | ---: |\n| C | D |\n\ntail"
+const NONCANONICAL_EDITED = "XA|  B\n:-----|---:\nC | D\n\ntail"
+const HAND_ALIGNED = "| Name   | Value   |\n| :----- | ------: |\n| Alpha  | 100     |\n| Beta   | 200     |\n\ntail"
 const TWO_TABLES = "| A | B |\n| --- | --- |\n| 1 | 2 |\n\nmiddle\n\n| C | D |\n| --- | --- |\n| 3 | 4 |\n\ntail"
 const ORDERED_TABLE = "1. first\n\n   | A | B |\n   | --- | --- |\n   | 1 | 2 |\n\n7. second"
 const REPORTED = "## Tables and Tasks\n\n| Layer | Role |\n| --- | --- |\n| Engine | Markdown parsing, decorations, widgets |\n| Desktop | React shell, styes, shortcuts, IPC |\n| Tauri | Filesystem, nativemenus, packaging |\n\nShip checklist:\n\n- [x] Live Preview with folded inline code\n- [x] File tree, outline, and folder search\n- [x] KaTeX, Mermaid, and fenced code blocks\n- [ ] Your next feature here—keep typing"
@@ -162,13 +163,13 @@ test("input-focused undo and redo keep the same cell session alive", async ({ pa
   const input = await openCell(page, 0, 0, 0)
 
   await page.keyboard.type("X")
-  // 首次编辑整表归一化，当前格的值原样保留（前插语义：A → XA）。
+  // First edit patches only the active cell's bytes (caret at start: A -> XA),
+  // leaving pipeless boundaries and delimiter padding untouched.
   expect(await docText(page)).toBe(NONCANONICAL_EDITED)
-  // 第二个历史组必须在 >500ms（CM newGroupDelay）之后：本用例要两次撤销，
-  // 不是一次撤销掉全部的相同格连续输入。
+  // Second history group must be >500ms (CM newGroupDelay) later so undo steps twice.
   await page.waitForTimeout(600)
   await page.keyboard.type("Y")
-  expect(await docText(page)).toBe(NONCANONICAL_EDITED.replace("| XA |", "| XYA |"))
+  expect(await docText(page)).toBe(NONCANONICAL_EDITED.replace("XA|  B", "XYA|  B"))
 
   await page.keyboard.press("ControlOrMeta+z")
   expect(await docText(page)).toBe(NONCANONICAL_EDITED)
@@ -177,8 +178,20 @@ test("input-focused undo and redo keep the same cell session alive", async ({ pa
   await expect(input).toHaveValue("XA")
 
   await page.keyboard.press("ControlOrMeta+Shift+z")
-  expect(await docText(page)).toBe(NONCANONICAL_EDITED.replace("| XA |", "| XYA |"))
+  expect(await docText(page)).toBe(NONCANONICAL_EDITED.replace("XA|  B", "XYA|  B"))
   await expect(input).toHaveValue("XYA")
+})
+
+test("editing one cell in a hand-aligned table leaves padding and other rows byte-identical", async ({ page }) => {
+  await page.goto(editUrl(HAND_ALIGNED))
+  await openCell(page, 0, 1, 1)
+
+  await page.keyboard.press("End")
+  await page.keyboard.type("0")
+  expect(await docText(page)).toBe(HAND_ALIGNED.replace("| Alpha  | 100     |", "| Alpha  | 1000     |"))
+
+  await page.keyboard.press("ControlOrMeta+z")
+  expect(await docText(page)).toBe(HAND_ALIGNED)
 })
 
 // probe 实测：会话打开时光标在格内容起点（selectionStart=0），输入是前插；
