@@ -1,3 +1,5 @@
+import { normalizeMermaidSvgElement } from "@omd/engine"
+
 export interface LightboxTransform {
   readonly scale: number
   readonly x: number
@@ -6,9 +8,10 @@ export interface LightboxTransform {
 
 export const LIGHTBOX_MIN_SCALE = 0.25
 export const LIGHTBOX_MAX_SCALE = 8
-export const LIGHTBOX_ZOOM_STEP = 1.25
+export const LIGHTBOX_ZOOM_STEP = 1.1
 export const LIGHTBOX_DOUBLE_CLICK_SCALE = 2
-export const LIGHTBOX_WHEEL_SENSITIVITY = 0.002
+export const LIGHTBOX_WHEEL_SENSITIVITY = 0.0008
+export const LIGHTBOX_WHEEL_FINE_MULTIPLIER = 0.25
 export const LIGHTBOX_PINCH_SENSITIVITY = 0.01
 export const LIGHTBOX_KEY_PAN_PX = 60
 export const LIGHTBOX_STAGE_PADDING_PX = 96
@@ -30,6 +33,7 @@ export interface WheelGestureInput {
   readonly deltaY: number
   readonly ctrlKey: boolean
   readonly metaKey?: boolean
+  readonly shiftKey?: boolean
   readonly deltaMode: number
 }
 
@@ -103,22 +107,42 @@ export function applyWheelGesture(
       focalY,
     )
   }
+  const wheelSensitivity = gesture.shiftKey
+    ? LIGHTBOX_WHEEL_SENSITIVITY * LIGHTBOX_WHEEL_FINE_MULTIPLIER
+    : LIGHTBOX_WHEEL_SENSITIVITY
   if (gesture.deltaMode !== 0) {
+    // Browsers on Windows/macOS often swap vertical wheel delta into deltaX when Shift is held.
+    const rawDelta = gesture.shiftKey && gesture.deltaY === 0 && gesture.deltaX !== 0
+      ? gesture.deltaX
+      : gesture.deltaY
     return zoomAtPoint(
       current,
-      wheelZoomScale(current.scale, gesture.deltaY * LIGHTBOX_WHEEL_LINE_PX, LIGHTBOX_WHEEL_SENSITIVITY),
+      wheelZoomScale(current.scale, rawDelta * LIGHTBOX_WHEEL_LINE_PX, wheelSensitivity),
       focalX,
       focalY,
     )
   }
-  const notchedWheel =
+  const notchedVertical =
     gesture.deltaX === 0 &&
     Number.isInteger(gesture.deltaY) &&
     Math.abs(gesture.deltaY) >= LIGHTBOX_MOUSE_WHEEL_MIN_DELTA_PX
-  if (notchedWheel) {
+  if (notchedVertical) {
     return zoomAtPoint(
       current,
-      wheelZoomScale(current.scale, gesture.deltaY, LIGHTBOX_WHEEL_SENSITIVITY),
+      wheelZoomScale(current.scale, gesture.deltaY, wheelSensitivity),
+      focalX,
+      focalY,
+    )
+  }
+  const notchedShiftSwapped =
+    Boolean(gesture.shiftKey) &&
+    gesture.deltaY === 0 &&
+    Number.isInteger(gesture.deltaX) &&
+    Math.abs(gesture.deltaX) >= LIGHTBOX_MOUSE_WHEEL_MIN_DELTA_PX
+  if (notchedShiftSwapped) {
+    return zoomAtPoint(
+      current,
+      wheelZoomScale(current.scale, gesture.deltaX, wheelSensitivity),
       focalX,
       focalY,
     )
@@ -170,45 +194,41 @@ export function fitScale(
   return clampScale(ratio)
 }
 
-function parseSvgLength(raw: string | null): number | null {
-  if (!raw) return null
-  const trimmed = raw.trim()
-  if (trimmed.endsWith("%")) return null
-  const n = Number.parseFloat(trimmed)
-  return Number.isFinite(n) && n > 0 ? n : null
+/**
+ * Compute a fit-to-viewport-width scale clamped to `[LIGHTBOX_MIN_SCALE, LIGHTBOX_MAX_SCALE]`.
+ */
+export function fitWidthScale(
+  contentWidth: number,
+  viewportWidth: number,
+): number {
+  if (contentWidth <= 0 || viewportWidth <= 0) return 1
+  const availW = Math.max(1, viewportWidth - LIGHTBOX_STAGE_PADDING_PX)
+  return clampScale(availW / contentWidth)
 }
 
-function parseViewBoxSize(raw: string | null): BoxSize | null {
-  if (!raw) return null
-  const parts = raw.trim().split(/[\s,]+/).map(Number)
-  if (parts.length !== 4 || parts.some(v => !Number.isFinite(v))) return null
-  const [, , width, height] = parts
-  return width > 0 && height > 0 ? { width, height } : null
+/**
+ * Compute a fit-to-viewport-width transform. Keeps vertically short content
+ * centered (`y = 0`) and aligns tall content to the top stage margin so the
+ * start of a tall diagram/image stays visible.
+ */
+export function fitWidthTransform(
+  content: BoxSize,
+  viewport: BoxSize,
+): LightboxTransform {
+  const scale = fitWidthScale(content.width, viewport.width)
+  if (content.height <= 0 || viewport.height <= 0) return { scale, x: 0, y: 0 }
+  const availH = Math.max(1, viewport.height - LIGHTBOX_STAGE_PADDING_PX)
+  const scaledH = content.height * scale
+  const y = scaledH > availH ? (scaledH - availH) / 2 : 0
+  return { scale, x: 0, y }
 }
 
 /**
  * Prepare a live Mermaid SVG element mounted inside the lightbox for crisp
- * zoom/pan: removes Mermaid's inline `max-width` cap and materializes explicit
- * `width`/`height` attributes from `viewBox` (when available) so the diagram
- * never collapses inside flex containers.
+ * zoom/pan: delegates to the engine's single intrinsic-dimension normalizer.
  */
 export function normalizeLightboxSvgElement(svg: Element): BoxSize | null {
-  const rawStyle = svg.getAttribute("style")
-  if (rawStyle) {
-    const cleaned = rawStyle
-      .split(";")
-      .map(part => part.trim())
-      .filter(part => part.length > 0 && !/^max-width\s*:/i.test(part))
-      .join("; ")
-    if (cleaned) svg.setAttribute("style", cleaned)
-    else svg.removeAttribute("style")
-  }
-  const vb = parseViewBoxSize(svg.getAttribute("viewBox"))
-  const width = vb?.width ?? parseSvgLength(svg.getAttribute("width"))
-  const height = vb?.height ?? parseSvgLength(svg.getAttribute("height"))
-  if (width !== null) svg.setAttribute("width", String(width))
-  if (height !== null) svg.setAttribute("height", String(height))
-  return width !== null && height !== null ? { width, height } : null
+  return normalizeMermaidSvgElement(svg)
 }
 
 /**

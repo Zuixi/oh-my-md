@@ -21,16 +21,17 @@ vi.mock("mermaid", () => ({
   },
 }))
 
-// Vitest stubs `*.css` imports (test CSS processing is disabled), so re-supply
-// the real KaTeX stylesheet: katexAssets.ts must see actual CSS to exercise
-// its fonts/ URL → data-URL rewriting. The desktop Vite build inlines it.
-vi.mock("katex/dist/katex.min.css?inline", () => {
+// Vitest stubs `*.css` imports when test CSS processing is disabled, so re-supply
+// the real raw KaTeX stylesheet (`?raw` keeps `url(fonts/...)` untouched in Vite
+// production builds as well).
+vi.mock("katex/dist/katex.min.css?raw", () => {
   const require = createRequire(import.meta.url)
   return { default: readFileSync(require.resolve("katex/dist/katex.min.css"), "utf8") }
 })
 
 // Import after mocks are set up.
 const { exportRichHtml, exportHtml } = await import("../src/export/html")
+const { rewriteKatexExportCss } = await import("../src/export/katexAssets")
 
 describe("exportRichHtml", () => {
   beforeEach(() => { vi.clearAllMocks() })
@@ -76,17 +77,60 @@ describe("exportRichHtml", () => {
     expect(html).toContain('html[data-omd-theme="dark"] .shiki')
   })
 
-  it("renders valid mermaid as SVG", async () => {
-    const html = await exportRichHtml(makeState("```mermaid\ngraph TD; A-->B\n```"))
-    expect(html).toContain("<svg>")
+  it("renders valid mermaid as SVG wrapped in .omd-mermaid with intrinsic dimensions", async () => {
+    const { default: mermaid } = await import("mermaid")
+    vi.mocked(mermaid.render).mockResolvedValueOnce({
+      svg: '<svg id="m1" width="100%" style="max-width: 1674px; background: transparent;" viewBox="0 0 1674 420"><g/></svg>',
+    } as never)
+    const html = await exportRichHtml(makeState("```mermaid\ngraph LR; A-->B\n```"))
+    expect(html).toContain('<div class="omd-mermaid"><svg ')
+    expect(html).toContain('width="1674"')
+    expect(html).toContain('height="420"')
+    expect(html).not.toContain('width="100%"')
+    expect(html).not.toContain("max-width: 1674px")
+    expect(html).toContain("background: transparent")
   })
 
-  it("falls back to escaped source for bad mermaid, does not throw", async () => {
+  it("caps mermaid SVG width in fullWidth mode so static PNG exports never clip wide diagrams", async () => {
+    const html = await exportRichHtml(makeState("```mermaid\ngraph LR; A-->B\n```"), { fullWidth: true })
+    expect(html).toContain(".omd-mermaid svg{max-width:100%;height:auto}")
+  })
+
+  it("exports an empty mermaid fence as a labeled empty state without leaking raw fence markers", async () => {
+    const { default: mermaid } = await import("mermaid")
+    const html = await exportRichHtml(makeState("```mermaid\n```"))
+    expect(mermaid.render).not.toHaveBeenCalled()
+    expect(html).toContain('class="omd-mermaid-fallback omd-mermaid-empty"')
+    expect(html).toContain('data-omd-mermaid-state="empty"')
+    expect(html).not.toContain("```mermaid")
+  })
+
+  it("exports a whitespace-only mermaid fence as a labeled empty state", async () => {
+    const { default: mermaid } = await import("mermaid")
+    const html = await exportRichHtml(makeState("```mermaid\n   \n```"))
+    expect(mermaid.render).not.toHaveBeenCalled()
+    expect(html).toContain('data-omd-mermaid-state="empty"')
+    expect(html).not.toContain("```mermaid")
+  })
+
+  it("keeps empty non-mermaid code fences empty without leaking raw fence markers", async () => {
+    const rich = await exportRichHtml(makeState("```js\n```"))
+    const sync = exportHtml(makeState("```js\n```"))
+    expect(rich).not.toContain("```js")
+    expect(sync).toContain("<pre><code></code></pre>")
+    expect(sync).not.toContain("```js")
+  })
+
+  it("falls back to a labeled details block with escaped source for bad mermaid, does not throw", async () => {
     const { default: mermaid } = await import("mermaid")
     vi.mocked(mermaid.render).mockRejectedValueOnce(new Error("parse error"))
-    const src = "```mermaid\n!!!invalid syntax!!!\n```"
+    const src = "```mermaid\n<script>alert(1)</script> !!!invalid syntax!!!\n```"
     const html = await exportRichHtml(makeState(src))
-    expect(html).toContain("!!!invalid syntax!!!")
+    expect(html).toContain('class="omd-mermaid-fallback omd-mermaid-error"')
+    expect(html).toContain('data-omd-mermaid-state="error"')
+    expect(html).toContain("<summary>Mermaid diagram could not be rendered</summary>")
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt; !!!invalid syntax!!!")
+    expect(html).not.toContain("<script>alert(1)</script>")
   })
 
   it("preserves source document (does not mutate state)", async () => {
@@ -342,11 +386,30 @@ describe("exportRichHtml", () => {
     expect(reading).not.toContain("<style>html,body{max-width:none")
   })
 
-  it("embeds the KaTeX stylesheet with inlined fonts and no relative font URLs", async () => {
+  it("embeds the KaTeX stylesheet with single woff2 data URLs and no external font URLs", async () => {
     const html = await exportRichHtml(makeState("$a$"))
     expect(html).toContain(".katex")
     expect(html).toContain("data:font/woff2")
     expect(html).not.toContain("fonts/KaTeX_")
+    expect(html).not.toContain("/assets/KaTeX_")
+    // Each of the 20 KaTeX faces is embedded once as woff2 (not triplicated across woff/ttf).
+    const dataUrlMatches = html.match(/data:font\/woff2;base64,/g) ?? []
+    expect(dataUrlMatches).toHaveLength(20)
+    expect(html).not.toMatch(/url\(\s*(?!(?:['"]?\s*data:))/i)
+  })
+
+  it("omits KaTeX stylesheet and embedded fonts when exporting a document without math", async () => {
+    const html = await exportRichHtml(makeState("# Plain Document\n\nJust prose."))
+    expect(html).not.toContain("data:font/woff2;base64,")
+    expect(html).not.toContain("KaTeX_Main")
+  })
+
+  it("rewrites Vite-hashed /assets/ font URLs and rejects surviving external URLs", () => {
+    const sample = '@font-face{font-family:KaTeX_Main;src:url(/assets/KaTeX_Main-Regular-B22Nviop.woff2) format("woff2"),url(/assets/KaTeX_Main-Regular-Dr94JaBh.woff) format("woff")}'
+    const map = new Map([["KaTeX_Main-Regular", "data:font/woff2;base64,AAA"]])
+    const out = rewriteKatexExportCss(sample, map)
+    expect(out).toBe('@font-face{font-family:KaTeX_Main;src:url("data:font/woff2;base64,AAA") format("woff2")}')
+    expect(() => rewriteKatexExportCss("@font-face{src:url(/assets/other.woff2)}", map)).toThrow()
   })
 
   it("waits for fonts and image decodes before marking the export ready", async () => {

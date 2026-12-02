@@ -127,6 +127,10 @@ export async function exportCurrent(
       // Only the native PDF/PNG renderers need the readiness handshake; a
       // standalone .html file gets the no-script CSP instead.
       includeReadyScript: kind !== "html",
+      mermaidLabels: {
+        empty: t("mermaid.empty"),
+        error: t("mermaid.errorTitle"),
+      },
       onRemoteImage: () => { sawRemoteImage = true },
     })
     if (cancelled()) {

@@ -90,9 +90,24 @@ export abstract class BlockWidget extends WidgetType {
   /**
    * Synchronous placeholder installed before CM's first layout measure.
    * Return `true` when the widget has already painted its final DOM synchronously
-   * (e.g. LRU cache hit) so `BlockWidget` skips the async `renderInto` + `measureBlockWidget` cycle.
+   * (e.g. LRU cache hit or empty state) so `BlockWidget` skips the async
+   * `renderInto` + `measureBlockWidget` cycle.
    */
-  protected renderPlaceholder(_el: HTMLElement): boolean | void {}
+  protected renderPlaceholder(
+    _el: HTMLElement,
+    _view?: EditorView,
+    _wrap?: HTMLElement,
+  ): boolean | void {}
+  /**
+   * Optional custom error renderer. Return `true` to replace the generic
+   * `.omd-block-error` text fallback; `BlockWidget` still handles layout measure.
+   */
+  protected renderErrorFallback(
+    _el: HTMLElement,
+    _error: unknown,
+    _view?: EditorView,
+    _wrap?: HTMLElement,
+  ): boolean | void {}
   protected abstract renderInto(el: HTMLElement): void | Promise<void>
   protected clickPos(view: EditorView, _event: MouseEvent, wrap: HTMLElement): number {
     const range = blockWidgetRange(this, view, wrap)
@@ -235,7 +250,7 @@ export abstract class BlockWidget extends WidgetType {
     body.className = "omd-block-body"
     wrap.appendChild(body)
     this.activateDom(wrap)
-    const renderedSynchronously = this.renderPlaceholder(body) === true
+    const renderedSynchronously = this.renderPlaceholder(body, view, wrap) === true
     if (renderedSynchronously) {
       registerBlockWidget(this, wrap)
       return wrap
@@ -254,11 +269,13 @@ export abstract class BlockWidget extends WidgetType {
       })
       .catch(err => {
         if (!this.isActive(body)) return
-        body.classList.add("omd-block-error")
-        body.replaceChildren(
-          icon("triangle-alert"),
-          document.createTextNode(` ${err instanceof Error ? err.message : err}\n\n${this.src}`),
-        )
+        if (this.renderErrorFallback(body, err, view, wrap) !== true) {
+          body.classList.add("omd-block-error")
+          body.replaceChildren(
+            icon("triangle-alert"),
+            document.createTextNode(` ${err instanceof Error ? err.message : err}\n\n${this.src}`),
+          )
+        }
         view.requestMeasure()
         if (typeof view.dispatch === "function") {
           const pos = blockWidgetRange(this, view, wrap)?.from ?? this.pos

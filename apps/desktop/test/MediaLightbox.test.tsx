@@ -60,9 +60,9 @@ describe("MediaLightbox", () => {
     expect(img.alt).toBe("Hero banner")
     expect(screen.getByText("100%")).toBeTruthy()
 
-    // Zoom in via button
+    // Zoom in via button (1.10x step)
     fireEvent.click(screen.getByLabelText("Zoom in (+)"))
-    expect(screen.getByText("125%")).toBeTruthy()
+    expect(screen.getByText("110%")).toBeTruthy()
 
     // Zoom out back to 100%
     fireEvent.click(screen.getByLabelText("Zoom out (-)"))
@@ -74,11 +74,12 @@ describe("MediaLightbox", () => {
     expect(editSource).toHaveBeenCalledTimes(1)
   })
 
-  it("renders a Mermaid diagram with HTML <br>/<hr> foreignObject labels from source and supports zoom, pan, copy, and Escape", async () => {
+  it("renders a Mermaid diagram in full-screen zoom mode with only the 4 bottom-right controls and supports zoom, pan, and Escape", async () => {
     const onClose = vi.fn()
     render(<MediaLightbox target={MERMAID_TARGET} onClose={onClose} />)
 
-    const dialog = document.querySelector<HTMLDialogElement>("dialog.media-lightbox")!
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.media-lightbox.media-lightbox--mermaid")!
+    expect(dialog).toBeTruthy()
     await waitFor(() => {
       const frame = dialog.querySelector<HTMLElement>(".media-lightbox-svg-frame")
       expect(frame?.hidden).toBe(false)
@@ -89,11 +90,51 @@ describe("MediaLightbox", () => {
     expect(svg.id).toMatch(/^omd-lb-/)
     expect(svg.querySelector("foreignObject br")).toBeTruthy()
     expect(dialog.querySelector(".media-lightbox-broken")).toBeNull()
-    expect(screen.queryByLabelText("Edit source")).toBeNull()
 
-    // Keyboard zoom in (+) and reset (1)
+    // Mermaid zoom mode renders ONLY the 4 floating icon buttons (no top toolbar / hint bar).
+    expect(dialog.querySelector(".media-lightbox-toolbar")).toBeNull()
+    expect(dialog.querySelector(".media-lightbox-hint")).toBeNull()
+    const floatingBtns = dialog.querySelectorAll(".media-lightbox-floating-controls button")
+    expect(floatingBtns).toHaveLength(4)
+    expect([...floatingBtns].map(btn => btn.getAttribute("aria-label"))).toEqual([
+      "Zoom in (+)",
+      "Zoom out (-)",
+      "Reset zoom (0)",
+      "Close (Esc)",
+    ])
+
+    // Keyboard zoom in (+) and Zoom in button use gradual 1.10x step
     fireEvent.keyDown(dialog, { key: "+" })
-    expect(screen.getByText("125%")).toBeTruthy()
+    expect(dialog.dataset.zoomPercent).toBe("110")
+    fireEvent.click(screen.getByLabelText("Zoom out (-)"))
+    expect(dialog.dataset.zoomPercent).toBe("100")
+
+    // 'W' shortcut fits width cleanly even without a separate Fit Width toolbar button
+    const stage = dialog.querySelector<HTMLElement>(".media-lightbox-stage")!
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 496, bottom: 400, width: 496, height: 400, toJSON: () => ({}),
+    })
+    fireEvent.keyDown(dialog, { key: "w" })
+    // 496 - 96 padding = 400 available width / 800 SVG width = 50%
+    expect(dialog.dataset.zoomPercent).toBe("50")
+
+    // Reset button returns to fit scale
+    fireEvent.click(screen.getByLabelText("Reset zoom (0)"))
+    expect(dialog.dataset.zoomPercent).toBe("50")
+
+    // Modifier chords like Ctrl+W, Cmd+W, Ctrl+1, Alt+1, Alt+0 must not accidentally trigger shortcuts.
+    fireEvent.keyDown(dialog, { key: "1" })
+    expect(dialog.dataset.zoomPercent).toBe("100")
+    fireEvent.keyDown(dialog, { key: "+" })
+    expect(dialog.dataset.zoomPercent).toBe("110")
+    fireEvent.keyDown(dialog, { key: "w", ctrlKey: true })
+    fireEvent.keyDown(dialog, { key: "w", metaKey: true })
+    fireEvent.keyDown(dialog, { key: "1", ctrlKey: true })
+    fireEvent.keyDown(dialog, { key: "1", altKey: true })
+    fireEvent.keyDown(dialog, { key: "0", altKey: true })
+    expect(dialog.dataset.zoomPercent).toBe("110")
+    fireEvent.keyDown(dialog, { key: "1" })
+    expect(dialog.dataset.zoomPercent).toBe("100")
 
     // Keyboard pan with ArrowRight shifts transform x
     fireEvent.keyDown(dialog, { key: "ArrowRight" })
@@ -102,18 +143,8 @@ describe("MediaLightbox", () => {
 
     // Reset to 100% via '1'
     fireEvent.keyDown(dialog, { key: "1" })
-    expect(screen.getByText("100%")).toBeTruthy()
+    expect(dialog.dataset.zoomPercent).toBe("100")
     expect(content.style.transform).toContain("translate3d(0px, 0px, 0) scale(1)")
-
-    // Copy SVG writes normalized SVG markup (explicit dimensions, no max-width) to clipboard
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
-    fireEvent.click(screen.getByLabelText("Copy SVG"))
-    expect(writeText).toHaveBeenCalledTimes(1)
-    const copied = writeText.mock.calls[0]![0] as string
-    expect(copied).toContain('width="800"')
-    expect(copied).toContain('height="300"')
-    expect(copied).not.toContain("max-width")
 
     // Keydown events inside the dialog must not bubble to global window shortcuts
     const windowKeys: string[] = []
@@ -175,7 +206,7 @@ describe("MediaLightbox", () => {
     }
   })
 
-  it("renders the broken state and disables Copy SVG when Mermaid rendering fails", async () => {
+  it("renders the broken state and hides the SVG frame when Mermaid rendering fails", async () => {
     mockRenderMermaidSvg.mockRejectedValueOnce(new Error("syntax error"))
     render(
       <MediaLightbox
@@ -187,8 +218,7 @@ describe("MediaLightbox", () => {
       const broken = document.querySelector(".media-lightbox-broken")
       expect(broken?.getAttribute("role")).toBe("status")
     })
-    const copyBtn = screen.getByLabelText("Copy SVG") as HTMLButtonElement
-    expect(copyBtn.disabled).toBe(true)
+    expect(document.querySelectorAll(".media-lightbox-floating-controls button")).toHaveLength(4)
     expect(document.querySelector<HTMLElement>(".media-lightbox-svg-frame")?.hidden).toBe(true)
   })
 

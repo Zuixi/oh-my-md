@@ -776,3 +776,18 @@ React StrictMode's setup → cleanup → setup then left the panel updating only
 explicit refreshes. Give such controllers a `reset()` that re-subscribes (the
 materializer already has one) and call it at the top of the mount effect.
 Regression: `test/outlineController.test.ts`.
+
+## Pointer capture on pointerdown retargets pointerup/click/dblclick
+
+`MediaLightbox` captured the pointer on the stage at `pointerdown` to keep pan
+drags alive outside the stage. Pointer capture retargets every subsequent
+pointer event **and the derived compatibility mouse events** to the capture
+element, so a pointerup after clicking the diagram arrived with
+`event.target === stage`. The backdrop-close check (`target === stage &&
+!moved`) therefore closed the viewer on the first left click, and `dblclick`
+never reached `.media-lightbox-content` — double-click zoom was dead even though
+the manual-QA checklist promised it. Only start capture once movement crosses
+`LIGHTBOX_CLICK_DRAG_THRESHOLD_PX`; a plain click then keeps its real target and
+the double-click handler fires. Regression:
+`e2e/mermaid-ux.spec.ts` — "keeps the lightbox open on a media click and toggles
+zoom on double click" (also asserts the empty backdrop still closes).

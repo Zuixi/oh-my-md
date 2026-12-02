@@ -2,6 +2,11 @@ import {
   createMermaidSvgCache,
   type CachedMermaidSvg,
 } from "../decorations/widgets/mermaidSvgCache"
+import {
+  MERMAID_PALETTE_VERSION,
+  buildMermaidThemeCss,
+  buildMermaidThemeVariables,
+} from "./palette"
 
 export type MermaidTheme = "light" | "dark"
 
@@ -83,7 +88,7 @@ export function resolveDocumentMermaidTheme(): MermaidTheme {
 }
 
 function cacheKeyOf(src: string, theme: MermaidTheme): string {
-  return `${theme}:${src}`
+  return `${MERMAID_PALETTE_VERSION}:${theme}:${src}`
 }
 
 export function getCachedMermaidSvg(
@@ -168,7 +173,9 @@ export async function renderMermaidSvg(
         startOnLoad: false,
         securityLevel: "strict",
         suppressErrorRendering: true,
-        theme: theme === "dark" ? "dark" : "default",
+        theme: "base",
+        themeVariables: buildMermaidThemeVariables(theme),
+        themeCSS: buildMermaidThemeCss(theme),
       })
       lastConfiguredTheme = theme
     }

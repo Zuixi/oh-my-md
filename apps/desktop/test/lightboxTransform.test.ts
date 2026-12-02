@@ -7,11 +7,15 @@ import {
   LIGHTBOX_MIN_VISIBLE_PX,
   LIGHTBOX_MOUSE_WHEEL_MIN_DELTA_PX,
   LIGHTBOX_PINCH_SENSITIVITY,
+  LIGHTBOX_WHEEL_FINE_MULTIPLIER,
   LIGHTBOX_WHEEL_SENSITIVITY,
+  LIGHTBOX_ZOOM_STEP,
   applyWheelGesture,
   clampPan,
   clampScale,
   fitScale,
+  fitWidthScale,
+  fitWidthTransform,
   normalizeLightboxSvgElement,
   panBy,
   serializeSvgForClipboard,
@@ -52,9 +56,73 @@ describe("lightboxTransform", () => {
     expect(panBy({ scale: 2, x: 10, y: -5 }, 15, 25)).toEqual({ scale: 2, x: 25, y: 20 })
   })
 
-  it("zooms in on negative wheel deltaY and zooms out on positive deltaY", () => {
-    expect(wheelZoomScale(1, -120)).toBeGreaterThan(1)
-    expect(wheelZoomScale(1, 120)).toBeLessThan(1)
+  it("zooms gradually on standard wheel notches and finely with Shift (including OS axis swap)", () => {
+    expect(LIGHTBOX_ZOOM_STEP).toBeCloseTo(1.1)
+    // Standard 100 px notch changes scale by <= 10% (~8.3% in, ~7.7% out).
+    const zoomOut100 = wheelZoomScale(1, 100)
+    const zoomIn100 = wheelZoomScale(1, -100)
+    expect(zoomOut100).toBeGreaterThanOrEqual(0.9)
+    expect(zoomOut100).toBeLessThan(0.95)
+    expect(zoomIn100).toBeGreaterThan(1.05)
+    expect(zoomIn100).toBeLessThanOrEqual(1.1)
+
+    // Shift+wheel fine mode (~2% per 100 px notch), both normal deltaY and OS-swapped deltaX.
+    const fineY = applyWheelGesture(
+      IDENTITY_TRANSFORM,
+      { deltaX: 0, deltaY: -100, ctrlKey: false, shiftKey: true, deltaMode: 0 },
+      40,
+      -20,
+    )
+    const expectedFine = wheelZoomScale(1, -100, LIGHTBOX_WHEEL_SENSITIVITY * LIGHTBOX_WHEEL_FINE_MULTIPLIER)
+    expect(fineY.scale).toBeCloseTo(expectedFine)
+    expect(fineY.scale).toBeGreaterThan(1.01)
+    expect(fineY.scale).toBeLessThan(1.035)
+    // Focal point stays anchored under pointer.
+    expect(40 * fineY.scale + fineY.x).toBeCloseTo(40)
+    expect(-20 * fineY.scale + fineY.y).toBeCloseTo(-20)
+
+    const fineSwappedX = applyWheelGesture(
+      IDENTITY_TRANSFORM,
+      { deltaX: -100, deltaY: 0, ctrlKey: false, shiftKey: true, deltaMode: 0 },
+      0,
+      0,
+    )
+    expect(fineSwappedX.scale).toBeCloseTo(expectedFine)
+
+    // Line-mode Shift-swapped wheel (deltaMode === 1, deltaY === 0, deltaX !== 0).
+    const fineLineSwappedX = applyWheelGesture(
+      IDENTITY_TRANSFORM,
+      { deltaX: -3, deltaY: 0, ctrlKey: false, shiftKey: true, deltaMode: 1 },
+      0,
+      0,
+    )
+    expect(fineLineSwappedX.scale).toBeCloseTo(
+      wheelZoomScale(1, -3 * 16, LIGHTBOX_WHEEL_SENSITIVITY * LIGHTBOX_WHEEL_FINE_MULTIPLIER),
+    )
+
+    // Clamps prevent overshoot at both bounds.
+    expect(wheelZoomScale(LIGHTBOX_MAX_SCALE, -1000)).toBe(LIGHTBOX_MAX_SCALE)
+    expect(wheelZoomScale(LIGHTBOX_MIN_SCALE, 1000)).toBe(LIGHTBOX_MIN_SCALE)
+  })
+
+  it("computes fitWidthScale and fitWidthTransform respecting padding, top alignment, and clamps", () => {
+    // Wide 2000px diagram in 1096px viewport -> avail 1000px -> scale 0.5
+    expect(fitWidthScale(2000, 1096)).toBeCloseTo(0.5)
+    // Narrow 50px diagram in 1096px viewport -> 1000/50 = 20 -> clamped to LIGHTBOX_MAX_SCALE
+    expect(fitWidthScale(50, 1096)).toBe(LIGHTBOX_MAX_SCALE)
+    // Very wide 10000px diagram -> clamped to LIGHTBOX_MIN_SCALE
+    expect(fitWidthScale(10000, 1096)).toBe(LIGHTBOX_MIN_SCALE)
+    // Zero dimensions degrade safely to 1
+    expect(fitWidthScale(0, 1096)).toBe(1)
+
+    // Short wide diagram stays vertically centered (y === 0).
+    expect(fitWidthTransform({ width: 2000, height: 400 }, { width: 1096, height: 796 }))
+      .toEqual({ scale: 0.5, x: 0, y: 0 })
+
+    // Tall vertical diagram aligns its top edge to the stage padding instead of landing mid-diagram.
+    // availW = 1000 -> scale = 2; scaledH = 1000 * 2 = 2000; availH = 700 -> y = (2000 - 700) / 2 = 650.
+    expect(fitWidthTransform({ width: 500, height: 1000 }, { width: 1096, height: 796 }))
+      .toEqual({ scale: 2, x: 0, y: 650 })
   })
 
   it("pans a whole trackpad swipe and zooms pinch, mouse wheel, and Cmd+scroll", () => {

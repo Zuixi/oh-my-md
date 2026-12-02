@@ -49,7 +49,9 @@ describe("vite vendor chunks", () => {
     expect(vendorChunkFor("/repo/node_modules/@codemirror/legacy-modes/mode/go.js"))
       .toBeUndefined()
     expect(vendorChunkFor("/repo/node_modules/@lezer/cpp/dist/index.js")).toBeUndefined()
-    // KaTeX's inlined export assets are string modules, not vendor code.
+    // KaTeX's export assets are lazy string modules, not eager vendor code.
+    expect(vendorChunkFor("/repo/node_modules/katex/dist/katex.min.css?raw"))
+      .toBeUndefined()
     expect(vendorChunkFor("/repo/node_modules/katex/dist/fonts/KaTeX_Main-Regular.woff2?inline"))
       .toBeUndefined()
   })
