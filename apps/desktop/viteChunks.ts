@@ -49,11 +49,14 @@ const EAGER_CODEMIRROR_MODULES: readonly string[] = [
 export const VENDOR_CHUNK_RULES: readonly VendorChunkRule[] = [
   {
     name: "vendor-katex",
-    // The engine inlines KaTeX's stylesheet and 20 woff2 fonts through
-    // `?inline` imports for offline export; those string modules must stay in
-    // their own lazy chunks instead of bloating the math renderer.
+    // The engine loads KaTeX's stylesheet via `?raw` and 20 woff2 fonts via
+    // `?inline` for offline export; those string modules must stay in their own
+    // lazy chunks instead of bloating the math renderer.
     matches: id =>
-      id.includes("/node_modules/katex/") && !id.includes("?inline") && !id.includes("/dist/fonts/"),
+      id.includes("/node_modules/katex/")
+      && !id.includes("?inline")
+      && !id.includes("?raw")
+      && !id.includes("/dist/fonts/"),
   },
   {
     name: "vendor-codemirror",

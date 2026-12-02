@@ -46,16 +46,22 @@ test.describe("Image Lightbox & Mermaid Zoom/Pan", () => {
     await expect(dialog).toHaveCount(0)
   })
 
-  test("clicking a rendered Mermaid diagram opens zoom/pan lightbox, and Edit Source enters source mode", async ({ page }) => {
+  test("opens Mermaid zoom mode from the figure expand button with bottom-right controls, and View source enters source mode", async ({ page }) => {
     await page.goto("/e2e/media-lightbox-harness.html")
 
-    const mermaidBody = page.locator(".editor-host .omd-mermaid .omd-block-body[data-omd-render='svg']")
+    const mermaidWrap = page.locator(".editor-host .omd-mermaid").first()
+    const mermaidBody = mermaidWrap.locator(".omd-block-body[data-omd-render='svg']")
     await expect(mermaidBody).toBeVisible({ timeout: 5000 })
-    await expect(mermaidBody).toHaveCSS("cursor", "zoom-in")
 
+    // Clicking the diagram body stays inline (does not pop zoom overlay or unfold source)
     await mermaidBody.click()
+    await expect(page.locator("dialog.media-lightbox")).toHaveCount(0)
+    await expect(mermaidBody).toBeVisible()
 
-    const dialog = page.locator("dialog.media-lightbox")
+    // Clicking the top-right Zoom diagram button opens full-screen Mermaid zoom mode
+    await mermaidWrap.getByRole("button", { name: "Zoom diagram" }).click()
+
+    const dialog = page.locator("dialog.media-lightbox.media-lightbox--mermaid")
     await expect(dialog).toBeVisible()
     const modalSvg = dialog.locator(".media-lightbox-svg-frame svg")
     await expect(modalSvg).toBeVisible({ timeout: 5000 })
@@ -65,21 +71,26 @@ test.describe("Image Lightbox & Mermaid Zoom/Pan", () => {
     expect(svgBox!.width).toBeGreaterThan(100)
     expect(svgBox!.height).toBeGreaterThan(40)
 
+    // Floating control pill holds exactly 4 icon buttons anchored in the bottom-right corner
+    const controls = dialog.locator(".media-lightbox-floating-controls")
+    await expect(controls.locator("button")).toHaveCount(4)
+    const controlsBox = (await controls.boundingBox())!
+    const viewport = page.viewportSize()!
+    expect(controlsBox.x + controlsBox.width).toBeGreaterThan(viewport.width - 40)
+    expect(controlsBox.y + controlsBox.height).toBeGreaterThan(viewport.height - 40)
+
     // Wheel zoom changes scale
-    const readout = dialog.locator(".media-lightbox-zoom-readout")
-    const initialPct = await readout.textContent()
+    const initialPct = await dialog.getAttribute("data-zoom-percent")
     const stageBox = await dialog.locator(".media-lightbox-stage").boundingBox()
     expect(stageBox).toBeTruthy()
     await page.mouse.move(stageBox!.x + stageBox!.width / 2, stageBox!.y + stageBox!.height / 2)
     await page.mouse.wheel(0, -240)
-    await expect(readout).not.toHaveText(initialPct!)
+    await expect(dialog).not.toHaveAttribute("data-zoom-percent", initialPct!)
 
-    // Copy SVG button is available for Mermaid diagrams
-    await expect(dialog.getByRole("button", { name: "Copy SVG" })).toBeVisible()
-
-    // Edit source button closes lightbox and unfolds Mermaid markdown source
-    await dialog.getByRole("button", { name: "Edit source" }).click()
+    // Close button returns to inline card, then View source button unfolds Mermaid markdown source
+    await controls.getByRole("button", { name: "Close (Esc)" }).click()
     await expect(dialog).toHaveCount(0)
+    await mermaidWrap.getByRole("button", { name: "View source" }).click()
     await expect(page.locator(".editor-host .omd-mermaid")).toHaveCount(0)
   })
 })

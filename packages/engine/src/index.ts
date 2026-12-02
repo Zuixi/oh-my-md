@@ -5,6 +5,11 @@ import { livePreviewCompartment, livePreviewExt, isLivePreview, toggleKeymap } f
 import { codeSyntaxHighlighting } from "./highlight/codeHighlight"
 import { defaultBroken, imageBrokenLabel, imageResolver } from "./decorations/widgets/image"
 import {
+  mermaidLabels,
+  resolveMermaidLabels,
+  type MermaidLabelsInput,
+} from "./decorations/widgets/mermaid"
+import {
   mediaInspectHandler,
   type MediaInspectHandler,
 } from "./decorations/mediaInspect"
@@ -58,6 +63,18 @@ export {
   EXPORT_READY_SCRIPT_SHA256,
 } from "./export/readyScript"
 export { defaultBroken, imageBrokenLabel, imageResolver } from "./decorations/widgets/image"
+export {
+  DEFAULT_MERMAID_LABELS,
+  mermaidLabels,
+  resolveMermaidLabels,
+  type MermaidLabelsInput,
+  type MermaidWidgetLabels,
+} from "./decorations/widgets/mermaid"
+export type { ExportMermaidLabels } from "./export/richRenderers"
+export {
+  normalizeMermaidSvgElement,
+  type SvgDimensions,
+} from "./mermaid/svgSize"
 export {
   mediaInspectHandler,
   type MediaInspectHandler,
@@ -223,6 +240,8 @@ export interface EngineOptions {
   // 宿主把 markdown 里的图片 src 解析成可加载的 URL（desktop: 相对路径 → convertFileSrc）
   resolveImageSrc?: (src: string) => string
   imageBrokenLabel?: (src: string) => string
+  /** Host-injected localized labels (static or lazy provider) for Mermaid empty, loading, and syntax-error states. */
+  mermaidLabels?: MermaidLabelsInput
   /** When false, construct the editor already in Source (no live decorations). */
   defaultLivePreview?: boolean
   /** Markdown-aware auto pairing toggles (three independent switches per §4.1). */
@@ -293,6 +312,7 @@ export function editorExtensions(options: EngineOptions = {}) {
     toggleKeymap,
     imageResolver.of(options.resolveImageSrc ?? ((s: string) => s)),
     imageBrokenLabel.of(options.imageBrokenLabel ?? defaultBroken),
+    mermaidLabels.of(resolveMermaidLabels(options.mermaidLabels)),
     mediaInspectHandler.of(options.onInspectMedia ?? null),
     ...(options.onInspectMedia ? [EditorView.editorAttributes.of({ "data-omd-media-inspect": "true" })] : []),
   ]

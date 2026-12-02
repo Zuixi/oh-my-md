@@ -10,6 +10,7 @@ export type IconName =
   | "pencil"
   | "copy"
   | "check"
+  | "maximize-2"
   | "triangle-alert"
   | "row-insert-bottom"
   | "column-insert-right"
@@ -19,7 +20,7 @@ export type IconName =
   | "align-center"
   | "align-right"
 
-/** lucide-static v1.38.0（ISC）: code, pencil, copy, check, triangle-alert, align-* */
+/** lucide-static v1.38.0（ISC）: code, pencil, copy, check, maximize-2, triangle-alert, align-* */
 const LUCIDE: Partial<Record<IconName, string>> = {
   "code": '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
   "pencil":
@@ -29,6 +30,9 @@ const LUCIDE: Partial<Record<IconName, string>> = {
     '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>'
     + '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   "check": '<path d="M20 6 9 17l-5-5"/>',
+  "maximize-2":
+    '<path d="M15 3h6v6"/><path d="m21 3-7 7"/>'
+    + '<path d="m3 21 7-7"/><path d="M9 21H3v-6"/>',
   "triangle-alert":
     '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>'
     + '<path d="M12 9v4"/><path d="M12 17h.01"/>',

@@ -153,22 +153,31 @@ describe("media inspection (ImageWidget & MermaidWidget)", () => {
     }
   })
 
-  it("invokes onInspectMedia when clicking a rendered Mermaid diagram, while edit button still enters source", async () => {
+  it("keeps rendered Mermaid inline on body click, opens inspection via expand button, copies source, and enters source via code button", async () => {
     const inspected: MediaInspectTarget[] = []
     const doc = "```mermaid\ngraph LR\n  A --> B\n```\n\ntail"
     const { view, errors, cleanup } = mountEditor(doc, {
       onInspectMedia: target => inspected.push(target),
     })
     try {
-      // Wait for Mermaid's 500ms debounce + mock render
       await new Promise(resolve => setTimeout(resolve, 600))
       const wrap = view.dom.querySelector<HTMLElement>(".omd-mermaid")
       expect(wrap).toBeTruthy()
       const svg = wrap!.querySelector("svg.omd-mermaid-svg")
       expect(svg).toBeTruthy()
+      const toolbar = wrap!.querySelector<HTMLElement>(".omd-mermaid-toolbar")
+      expect(toolbar).toBeTruthy()
+      expect(toolbar!.hidden).toBe(false)
 
-      // Clicking the rendered diagram opens inspection instead of collapsing to source
+      // Clicking the diagram body stays inline (neither pops lightbox nor unfolds source)
       clickElement(svg!)
+      expect(inspected).toHaveLength(0)
+      expect(view.dom.querySelector(".omd-mermaid")).toBeTruthy()
+
+      // Clicking the top-right Expand button opens inspection
+      const expandBtn = wrap!.querySelector<HTMLButtonElement>(".omd-mermaid-expand")!
+      expect(expandBtn).toBeTruthy()
+      expandBtn.click()
       expect(inspected).toHaveLength(1)
       expect(inspected[0].kind).toBe("mermaid")
       if (inspected[0].kind === "mermaid") {
@@ -176,9 +185,18 @@ describe("media inspection (ImageWidget & MermaidWidget)", () => {
       }
       expect(view.dom.querySelector(".omd-mermaid")).toBeTruthy()
 
-      // Clicking the explicit </> button enters source
-      const editBtn = wrap!.querySelector<HTMLButtonElement>(".omd-block-edit")!
-      editBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
+      // Clicking the Copy button copies the raw Mermaid source without mutating the doc
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+      const copyBtn = wrap!.querySelector<HTMLButtonElement>(".omd-mermaid-copy")!
+      copyBtn.click()
+      await Promise.resolve()
+      expect(writeText).toHaveBeenCalledWith("graph LR\n  A --> B")
+      expect(view.state.doc.toString()).toBe(doc)
+
+      // Clicking the toolbar View source button enters source mode
+      const sourceBtn = wrap!.querySelector<HTMLButtonElement>(".omd-mermaid-source")!
+      sourceBtn.click()
       expect(view.dom.querySelector(".omd-mermaid")).toBeNull()
       expect(errors).toEqual([])
     } finally {
@@ -195,8 +213,8 @@ describe("media inspection (ImageWidget & MermaidWidget)", () => {
     })
     try {
       const wrap = view.dom.querySelector<HTMLElement>(".omd-mermaid")!
-      const pre = wrap.querySelector(".omd-block-placeholder")!
-      pre.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
+      const loading = wrap.querySelector(".omd-mermaid-loading")!
+      loading.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
       expect(inspected).toHaveLength(0)
       expect(view.dom.querySelector(".omd-mermaid")).toBeNull()
       expect(errors).toEqual([])
@@ -218,7 +236,7 @@ describe("media inspection (ImageWidget & MermaidWidget)", () => {
 
     const first = new MermaidWidget(diagram, 0)
     const firstDom = first.toDOM(fakeView)
-    expect(firstDom.querySelector(".omd-block-body")?.getAttribute("data-omd-render")).toBe("placeholder")
+    expect(firstDom.querySelector(".omd-block-body")?.getAttribute("data-omd-render")).toBe("loading")
     await new Promise(resolve => setTimeout(resolve, 600))
     const firstSvg = firstDom.querySelector<SVGSVGElement>("svg.omd-mermaid-svg")
     expect(firstSvg).toBeTruthy()

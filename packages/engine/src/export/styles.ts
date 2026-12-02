@@ -80,4 +80,75 @@ hr { border: none; border-top: 1px solid #d0d7de; margin: 2em 0; }
 html[data-omd-theme="dark"] .omd-code-title { color: #8b949e; background: #21262d; }
 .omd-fn-ref a { text-decoration: none; }
 .omd-fn-def { font-size: 0.9em; margin: 0.5em 0; padding-left: 1.4em; text-indent: -1.4em; }
-.omd-fn-label { font-weight: 600; margin-right: 0.3em; }`
+.omd-fn-label { font-weight: 600; margin-right: 0.3em; }
+.omd-mermaid {
+  margin: 1em 0;
+  overflow-x: auto;
+  text-align: center;
+}
+html[data-omd-theme="dark"] .omd-mermaid {
+  background: #1e1e1e;
+  border-radius: 6px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+}
+body > .omd-mermaid {
+  width: min(max-content, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
+  position: relative;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.omd-mermaid svg {
+  max-width: none;
+  height: auto;
+  display: inline-block;
+}
+.omd-mermaid-fallback {
+  margin: 1em 0;
+  padding: 10px 14px;
+  border-radius: 6px;
+  border: 1px solid #d0d7de;
+  background: #f6f8fa;
+  color: #57606a;
+  font-size: 0.9em;
+}
+.omd-mermaid-error {
+  border-color: #f5c2c7;
+  background: #fff5f5;
+  color: #842029;
+}
+.omd-mermaid-error summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.omd-mermaid-error pre {
+  margin: 8px 0 0;
+  color: #1f2328;
+}
+html[data-omd-theme="dark"] .omd-mermaid-fallback {
+  border-color: #30363d;
+  background: #161b22;
+  color: #8b949e;
+}
+html[data-omd-theme="dark"] .omd-mermaid-error {
+  border-color: #6e2b2f;
+  background: #2b1619;
+  color: #ffa198;
+}
+html[data-omd-theme="dark"] .omd-mermaid-error pre {
+  color: #e6edf3;
+}
+@media print {
+  body > .omd-mermaid {
+    width: auto;
+    max-width: 100%;
+    left: auto;
+    transform: none;
+    overflow: visible;
+  }
+  .omd-mermaid svg {
+    max-width: 100%;
+    height: auto;
+  }
+}`

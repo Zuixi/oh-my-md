@@ -6,8 +6,17 @@
  */
 
 import { nextMermaidId, renderMermaidSvg } from "../mermaid/renderer"
+import { normalizeMermaidSvgMarkup } from "../mermaid/svgSize"
 import { createMathHtmlCache } from "./mathHtmlCache"
 import { escapeHtml } from "./primitives"
+
+const DEFAULT_MERMAID_EMPTY_LABEL = "Empty Mermaid diagram"
+const DEFAULT_MERMAID_ERROR_LABEL = "Mermaid diagram could not be rendered"
+
+export interface ExportMermaidLabels {
+  readonly empty?: string
+  readonly error?: string
+}
 
 const mathHtmlCache = createMathHtmlCache()
 
@@ -25,13 +34,22 @@ export async function renderMathHtml(tex: string, displayMode: boolean): Promise
   }
 }
 
-export async function renderMermaidHtml(src: string, theme: "light" | "dark"): Promise<string> {
+export async function renderMermaidHtml(
+  src: string,
+  theme: "light" | "dark",
+  labels?: ExportMermaidLabels,
+): Promise<string> {
+  if (!src.trim()) {
+    const label = escapeHtml(labels?.empty ?? DEFAULT_MERMAID_EMPTY_LABEL)
+    return `<div class="omd-mermaid-fallback omd-mermaid-empty" data-omd-mermaid-state="empty">${label}</div>`
+  }
   try {
     const id = nextMermaidId("omd-export-mmd")
     const { svg } = await renderMermaidSvg(src, { id, theme, useCache: false })
-    return svg
+    return `<div class="omd-mermaid">${normalizeMermaidSvgMarkup(svg)}</div>`
   } catch {
-    return `<pre>${escapeHtml(src)}</pre>`
+    const label = escapeHtml(labels?.error ?? DEFAULT_MERMAID_ERROR_LABEL)
+    return `<details class="omd-mermaid-fallback omd-mermaid-error" data-omd-mermaid-state="error" open><summary>${label}</summary><pre><code>${escapeHtml(src)}</code></pre></details>`
   }
 }
 

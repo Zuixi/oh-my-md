@@ -50,16 +50,26 @@ describe("renderMermaidSvg", () => {
     expect(a.svg).toContain("A-->B")
     expect(b.svg).toContain("C-->D")
     expect(c.svg).toContain("E-->F")
-    // Light -> Dark -> Dark should initialize twice (light, then dark).
+    // Light -> Dark -> Dark should initialize twice (light, then dark) using our base theme palette.
     expect(mockInitialize).toHaveBeenCalledTimes(2)
     expect(mockInitialize).toHaveBeenNthCalledWith(1, expect.objectContaining({
       startOnLoad: false,
       securityLevel: "strict",
       suppressErrorRendering: true,
-      theme: "default",
+      theme: "base",
+      themeVariables: expect.objectContaining({
+        darkMode: false,
+        edgeLabelBackground: "#ffffff",
+      }),
+      themeCSS: expect.stringContaining(".labelBkg"),
     }))
     expect(mockInitialize).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      theme: "dark",
+      theme: "base",
+      themeVariables: expect.objectContaining({
+        darkMode: true,
+        edgeLabelBackground: "#1e1e1e",
+      }),
+      themeCSS: expect.stringContaining("#1e1e1e"),
     }))
   })
 

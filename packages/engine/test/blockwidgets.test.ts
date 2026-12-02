@@ -13,10 +13,10 @@ import { MathBlockWidget } from "../src/decorations/widgets/math"
 
 vi.mock("mermaid", () => ({
   default: {
-    initialize: () => {},
-    render: async (_id: string, src: string) => ({
+    initialize: vi.fn(),
+    render: vi.fn(async (_id: string, src: string) => ({
       svg: `<svg class="omd-mermaid-svg"><text>${src}</text></svg>`,
-    }),
+    })),
   },
 }))
 
@@ -294,7 +294,10 @@ describe("block widget pipeline", () => {
     const mermaid = new MermaidWidget("graph TD; A-->B", 0).toDOM(view)
 
     expect(math.querySelector(".omd-block-body pre")?.textContent).toBe("$$\nx^2\n$$")
-    expect(mermaid.querySelector(".omd-block-body pre")?.textContent).toBe("graph TD; A-->B")
+    const mermaidBody = mermaid.querySelector<HTMLElement>(".omd-block-body")
+    expect(mermaidBody?.dataset.omdRender).toBe("loading")
+    expect(mermaidBody?.querySelector(".omd-mermaid-loading")?.textContent).toContain("Rendering diagram")
+    expect(mermaidBody?.querySelector("pre")).toBeNull()
     math.remove()
     mermaid.remove()
   })
@@ -408,7 +411,7 @@ describe("block widget pipeline", () => {
     dom.remove()
   }, 2000)
 
-  it("keeps source placeholder without writing Mermaid output after destroy", async () => {
+  it("keeps loading skeleton without writing Mermaid output after destroy", async () => {
     clearMermaidSvgCacheForTest()
     const widget = new MermaidWidget("graph TD; A-->B", 0)
     const dom = widget.toDOM({ requestMeasure: () => {} } as never)
@@ -416,6 +419,210 @@ describe("block widget pipeline", () => {
     await new Promise(resolve => setTimeout(resolve, 600))
     // 编辑按钮自带 svg.omd-icon，这里只断言 mermaid 渲染输出未写入
     expect(dom.querySelector("svg.omd-mermaid-svg")).toBeNull()
-    expect(dom.querySelector(".omd-block-body")?.textContent).toBe("graph TD; A-->B")
+    expect(dom.querySelector<HTMLElement>(".omd-block-body")?.dataset.omdRender).toBe("loading")
   }, 2000)
+
+  it("renders a localized empty state synchronously without calling Mermaid", async () => {
+    const { default: mermaid } = await import("mermaid")
+    vi.mocked(mermaid.render).mockClear()
+    let dispatchedAnchor = -1
+    const view = {
+      requestMeasure: () => {},
+      posAtDOM: () => 12,
+      dispatch: ({ selection }: { selection?: { anchor: number } }) => {
+        if (selection) dispatchedAnchor = selection.anchor
+      },
+      focus: () => {},
+      state: {
+        readOnly: false,
+        facet: () => ({
+          empty: "空白 Mermaid 图表",
+          loading: "正在渲染图表…",
+          errorTitle: "Mermaid 语法错误",
+          errorDetails: "错误详情",
+          editSource: "编辑源码",
+          errorLine: (line: number) => `第 ${line} 行`,
+        }),
+      },
+    }
+    const widget = new MermaidWidget("   \n  ", 12)
+    const dom = widget.toDOM(view as never)
+    const body = dom.querySelector<HTMLElement>(".omd-block-body")!
+    expect(body.dataset.omdRender).toBe("empty")
+    expect(body.dataset.omdErrorKind).toBe("empty")
+    expect(body.textContent).toContain("空白 Mermaid 图表")
+    const editBtn = body.querySelector<HTMLButtonElement>(".omd-mermaid-state-action")!
+    expect(editBtn.textContent).toBe("编辑源码")
+    editBtn.click()
+    expect(dispatchedAnchor).toBe(12)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(mermaid.render).not.toHaveBeenCalled()
+    dom.remove()
+  })
+
+  it("renders a structured localized error state with details, preserved source, and edit action", async () => {
+    clearMermaidSvgCacheForTest()
+    const { default: mermaid } = await import("mermaid")
+    vi.mocked(mermaid.render).mockRejectedValueOnce({ str: "Parse error on line 3, column 7: unexpected token" })
+    const widget = new MermaidWidget("flowchart LR\n  A -->\n  ???", 0)
+    const dom = widget.toDOM({ requestMeasure: () => {}, posAtDOM: () => 0, dispatch: () => {}, focus: () => {} } as never)
+    document.body.appendChild(dom)
+    try {
+      const body = dom.querySelector<HTMLElement>(".omd-block-body")!
+      await vi.waitFor(() => {
+        expect(body.dataset.omdRender).toBe("error")
+      })
+      expect(body.dataset.omdErrorKind).toBe("syntax")
+      expect(body.querySelector(".omd-mermaid-error-title")?.textContent).toBe("Mermaid syntax error")
+      expect(body.querySelector(".omd-mermaid-error-location")?.textContent).toBe("Line 3, column 7")
+      expect(body.querySelector(".omd-mermaid-error-detail-text")?.textContent).toContain("Parse error on line 3")
+      expect(body.querySelector(".omd-mermaid-error-source")?.textContent).toBe("flowchart LR\n  A -->\n  ???")
+      expect(body.textContent).not.toContain("[object Object]")
+      expect(body.querySelector("button.omd-mermaid-state-action")).toBeTruthy()
+    } finally {
+      widget.destroy(dom)
+      dom.remove()
+    }
+  })
+
+  it("surfaces an error card instead of hanging on loading when theme flips during an invalid render", async () => {
+    clearMermaidSvgCacheForTest()
+    document.documentElement.dataset.theme = "light"
+    const { default: mermaid } = await import("mermaid")
+    vi.mocked(mermaid.render).mockRejectedValueOnce({ str: "Parse error on line 2" })
+
+    let measures = 0
+    const widget = new MermaidWidget("flowchart LR\n  bad syntax", 0)
+    const dom = widget.toDOM({
+      requestMeasure: () => { measures += 1 },
+      posAtDOM: () => 0,
+      dispatch: () => {},
+      focus: () => {},
+    } as never)
+    document.body.appendChild(dom)
+    try {
+      // Flip theme while initial renderInto is still inside its debounce window.
+      document.documentElement.dataset.theme = "dark"
+      const body = dom.querySelector<HTMLElement>(".omd-block-body")!
+      await vi.waitFor(() => {
+        expect(body.dataset.omdRender).toBe("error")
+      })
+      expect(body.dataset.omdErrorKind).toBe("syntax")
+      expect(body.querySelector(".omd-mermaid-error-location")?.textContent).toBe("Line 2")
+      expect(measures).toBeGreaterThanOrEqual(1)
+    } finally {
+      widget.destroy(dom)
+      dom.remove()
+      document.documentElement.dataset.theme = "light"
+    }
+  })
+
+  it("does not let a stale renderInto error overwrite a newer theme-switch SVG", async () => {
+    clearMermaidSvgCacheForTest()
+    document.documentElement.dataset.theme = "light"
+    const { default: mermaid } = await import("mermaid")
+
+    let firstRenderStarted!: () => void
+    const started = new Promise<void>(resolve => { firstRenderStarted = resolve })
+    let rejectFirst!: (err: unknown) => void
+    vi.mocked(mermaid.render)
+      .mockImplementationOnce(() => new Promise((_res, rej) => {
+        rejectFirst = rej
+        firstRenderStarted()
+      }))
+      .mockResolvedValueOnce({ svg: '<svg class="omd-mermaid-svg"><text>dark-ok</text></svg>' } as never)
+
+    let measureEffects = 0
+    const widget = new MermaidWidget("graph TD; A-->B", 0)
+    const dom = widget.toDOM({
+      requestMeasure: () => {},
+      posAtDOM: () => 0,
+      dispatch: () => { measureEffects += 1 },
+      focus: () => {},
+    } as never)
+    document.body.appendChild(dom)
+    try {
+      // Deterministically wait until the light render has started before switching themes.
+      await started
+      document.documentElement.dataset.theme = "dark"
+      // Allow MutationObserver to deliver the dark transition and queue the dark render.
+      await new Promise(resolve => setTimeout(resolve, 0))
+      rejectFirst(new Error("stale light failure"))
+      const body = dom.querySelector<HTMLElement>(".omd-block-body")!
+      await vi.waitFor(() => {
+        expect(body.dataset.omdRender).toBe("svg")
+        expect(body.textContent).toContain("dark-ok")
+      })
+      expect(measureEffects).toBeGreaterThanOrEqual(1)
+    } finally {
+      widget.destroy(dom)
+      dom.remove()
+      document.documentElement.dataset.theme = "light"
+    }
+  })
+
+  it("treats clicks on the horizontal scrollbar gutter of .omd-block-body as native pointer interaction", () => {
+    clearMermaidSvgCacheForTest()
+    let dispatched = false
+    const view = {
+      requestMeasure: () => {},
+      posAtDOM: () => 0,
+      dispatch: () => { dispatched = true },
+      focus: () => {},
+      state: { facet: () => null, readOnly: false },
+    }
+    const widget = new MermaidWidget("graph LR; A-->B", 0)
+    const dom = widget.toDOM(view as never)
+    const body = dom.querySelector<HTMLElement>(".omd-block-body")!
+    Object.defineProperty(body, "scrollWidth", { value: 1600, configurable: true })
+    Object.defineProperty(body, "clientWidth", { value: 800, configurable: true })
+    Object.defineProperty(body, "clientHeight", { value: 200, configurable: true })
+    Object.defineProperty(body, "clientTop", { value: 0, configurable: true })
+    vi.spyOn(body, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 100, left: 0, top: 100, right: 800, bottom: 315, width: 800, height: 215, toJSON: () => ({}),
+    })
+
+    // Mousedown inside horizontal scrollbar track (clientY = 308 >= 100 + 200) must not unfold source.
+    body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 308 }))
+    expect(dispatched).toBe(false)
+
+    // Mousedown inside diagram content area (clientY = 180 < 300) still invokes onWrapClick.
+    body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 180 }))
+    expect(dispatched).toBe(true)
+    widget.destroy(dom)
+  })
+
+  it("invalidates an in-flight render from an earlier tile when a revived tile hits the cache synchronously", async () => {
+    clearMermaidSvgCacheForTest()
+    const { default: mermaid } = await import("mermaid")
+    let firstStarted!: () => void
+    const started = new Promise<void>(resolve => { firstStarted = resolve })
+    let resolveFirst!: (val: { svg: string }) => void
+    vi.mocked(mermaid.render).mockImplementationOnce(() => new Promise(resolve => {
+      resolveFirst = resolve as (val: { svg: string }) => void
+      firstStarted()
+    }))
+
+    const src = "graph LR; TileA-->TileB"
+    const view = { requestMeasure: () => {}, posAtDOM: () => 0, dispatch: () => {}, focus: () => {} } as never
+    const widget = new MermaidWidget(src, 0)
+    const dom1 = widget.toDOM(view)
+    await started
+
+    // Seed cache via another render call or pre-populate before reviving widget on tile #2.
+    const { renderMermaidSvg } = await import("../src/mermaid/renderer")
+    const cachedPromise = renderMermaidSvg(src, { useCache: true })
+    resolveFirst({ svg: '<svg class="omd-mermaid-svg"><text>stale-tile-1</text></svg>' })
+    await cachedPromise
+
+    // Start a fresh uncached widget render on tile #1, then revive tile #2 synchronously via cache.
+    const widget2 = new MermaidWidget(src, 0)
+    const dom2 = widget2.toDOM(view)
+    expect(dom2.querySelector<HTMLElement>(".omd-block-body")?.dataset.omdRender).toBe("svg")
+    // Reviving the first widget onto a new tile bumps renderVersion so tile #1 stays clean.
+    const dom1Revived = widget.toDOM(view)
+    expect(dom1Revived.querySelector<HTMLElement>(".omd-block-body")?.dataset.omdRender).toBe("svg")
+    widget.destroy(dom1Revived)
+    widget2.destroy(dom2)
+  })
 })

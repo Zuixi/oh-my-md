@@ -1,15 +1,11 @@
 // Self-contained KaTeX stylesheet for exported documents.
 //
-// The CSS and all 20 woff2 font files are inlined through Vite's `?inline`
-// asset query (base64 data URLs for the fonts, the CSS text itself for the
-// stylesheet), so exported math renders without any network access. Every
-// `url(fonts/NAME.woff2|woff|ttf)` reference in the stylesheet is rewritten to
-// the data URL of `NAME.woff2` before it is inserted into the export document.
-//
-// Engine Vitest stubs `*.css` modules to an empty string (CSS processing is
-// disabled there); export-rich.test.ts re-supplies the real stylesheet through
-// vi.mock, so the rewriting pipeline below runs against real CSS in tests too.
-// The desktop Vite build inlines the CSS normally.
+// The stylesheet is loaded via Vite's `?raw` query (never `?inline`: Vite's CSS
+// pipeline rewrites `url(fonts/...)` into `url(/assets/<hash>.woff2)` before our
+// rewriter runs, which 404s under `file://` and violates `font-src data:`).
+// All 20 woff2 font files are loaded via `?inline` as base64 data URLs, and each
+// `@font-face` source list is collapsed to a single `woff2` data URL so fonts are
+// embedded once rather than duplicated across woff2/woff/ttf fallbacks.
 
 // One static import specifier per font: Vite must see literal paths to inline
 // them, so the specifiers are written out rather than templated.
@@ -36,9 +32,54 @@ const FONT_IMPORTS: Readonly<Record<string, () => Promise<string>>> = {
   "KaTeX_Typewriter-Regular": () => import("katex/dist/fonts/KaTeX_Typewriter-Regular.woff2?inline").then(m => m.default),
 }
 
-// Matches url(fonts/NAME.ext), url(./fonts/NAME.ext), and quoted variants.
-// NAME is letters/digits/_/-, ext is one of the three formats KaTeX ships.
-const FONT_URL_RE = /url\((['"]?)(?:\.\/)?fonts\/([A-Za-z0-9_-]+)\.(?:woff2|woff|ttf)\1\)/g
+// Matches a full `@font-face` `src:` declaration containing KaTeX font URLs
+// (typically woff2 + woff + ttf) and collapses it to a single woff2 data URL.
+const FONT_FACE_SRC_RE = /src\s*:\s*([^;}]*?(?:fonts\/|\/assets\/)([A-Za-z0-9_-]+)(?:-[A-Za-z0-9_-]+)?\.(?:woff2|woff|ttf)[^;}]*)/g
+// Fallback for any standalone `url(fonts/NAME.ext)` or `url(/assets/NAME-hash.ext)`.
+const FONT_URL_RE = /url\((['"]?)(?:\.\/)?(?:fonts\/|\/assets\/)([A-Za-z0-9_-]+)(?:-[A-Za-z0-9_-]+)?\.(?:woff2|woff|ttf)\1\)/g
+// Self-containment gate: exported CSS must not retain any non-data `url(...)`.
+// Group the optional quote inside the negative lookahead so the engine cannot
+// backtrack over an opening quote and misclassify `url("data:...")`.
+const NON_DATA_URL_RE = /url\(\s*(?!(?:['"]?\s*data:))/i
+
+function resolveFontDataUrl(
+  rawName: string,
+  dataUrls: ReadonlyMap<string, string>,
+): string {
+  const exact = dataUrls.get(rawName)
+  if (exact !== undefined) return exact
+  // If a hashed asset name (`KaTeX_Main-Regular-B22Nviop`) ever appears, match
+  // the known base font prefix before failing.
+  for (const [knownName, dataUrl] of dataUrls) {
+    if (rawName === knownName || rawName.startsWith(`${knownName}-`)) {
+      return dataUrl
+    }
+  }
+  throw new Error(`KaTeX export CSS references unknown font "${rawName}"`)
+}
+
+/**
+ * Rewrite KaTeX's stylesheet so every `@font-face` points exclusively to an
+ * inlined woff2 `data:` URL. Exported for unit testing.
+ */
+export function rewriteKatexExportCss(
+  css: string,
+  dataUrls: ReadonlyMap<string, string>,
+): string {
+  if (!css) return ""
+  const collapsed = css.replace(FONT_FACE_SRC_RE, (_match, _srcList: string, rawName: string) => {
+    const dataUrl = resolveFontDataUrl(rawName, dataUrls)
+    return `src:url("${dataUrl}") format("woff2")`
+  })
+  const rewritten = collapsed.replace(FONT_URL_RE, (_match, quote: string, rawName: string) => {
+    const dataUrl = resolveFontDataUrl(rawName, dataUrls)
+    return `url(${quote}${dataUrl}${quote})`
+  })
+  if (NON_DATA_URL_RE.test(rewritten)) {
+    throw new Error("KaTeX export CSS still contains external or relative URLs after inlining")
+  }
+  return rewritten
+}
 
 let cached: Promise<string> | null = null
 
@@ -55,22 +96,11 @@ export function loadKatexExportCss(): Promise<string> {
 }
 
 async function buildKatexExportCss(): Promise<string> {
-  const cssModule = await import("katex/dist/katex.min.css?inline")
+  const cssModule = await import("katex/dist/katex.min.css?raw")
   const css: string = cssModule.default
-  // Vitest stubs CSS modules to "" when test CSS processing is disabled;
-  // there is nothing to inline (export-rich.test.ts mocks real CSS in).
   if (!css) return ""
   const dataUrls = new Map(await Promise.all(
     Object.entries(FONT_IMPORTS).map(async ([name, load]): Promise<[string, string]> => [name, await load()]),
   ))
-  const rewritten = css.replace(FONT_URL_RE, (_match, quote: string, name: string) => {
-    const dataUrl = dataUrls.get(name)
-    if (dataUrl === undefined) throw new Error(`KaTeX export CSS references unknown font "${name}"`)
-    return `url(${quote}${dataUrl}${quote})`
-  })
-  // Self-containment invariant: no relative fonts/ URL may survive rewriting.
-  if (FONT_URL_RE.test(rewritten)) {
-    throw new Error("KaTeX export CSS still contains relative fonts/ URLs after inlining")
-  }
-  return rewritten
+  return rewriteKatexExportCss(css, dataUrls)
 }

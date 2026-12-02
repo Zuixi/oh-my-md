@@ -383,7 +383,10 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
    correct source text behind a blank-looking block. */
 .editor-host .omd-block.omd-block-covered,
 .editor-host .omd-block.omd-block-covered .omd-code-header,
-.editor-host .omd-block.omd-block-covered .omd-table th {
+.editor-host .omd-block.omd-block-covered .omd-table th,
+.editor-host .omd-block.omd-block-covered .omd-block-body[data-omd-render="svg"],
+.editor-host .omd-block.omd-block-covered .omd-mermaid-empty,
+.editor-host .omd-block.omd-block-covered .omd-mermaid-loading {
   background-color: var(--omd-selection-bg, #d7d4f0);
 }
 /* Shiki writes the code background inline, and dark mode re-declares it with
@@ -869,17 +872,176 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-inline-math { padding: 0 2px; cursor: pointer; border-radius: 4px; }
 .editor-host .omd-inline-math:hover { background: var(--omd-code-bg); }
 .editor-host .omd-image { max-width: 100%; height: auto; border-radius: 4px; }
-.editor-host .cm-editor[data-omd-media-inspect="true"] .omd-image,
-.editor-host .cm-editor[data-omd-media-inspect="true"] .omd-mermaid .omd-block-body[data-omd-render="svg"] {
+.editor-host .cm-editor[data-omd-media-inspect="true"] .omd-image {
   cursor: zoom-in;
 }
 .editor-host .omd-mermaid .omd-block-body {
   overflow-x: auto;
   text-align: center;
 }
-.editor-host .omd-mermaid .omd-block-body svg {
-  max-width: 100%;
+/* Inline Mermaid figure card: bordered surface with breathing room while keeping
+   horizontal scroll on `.omd-block-body` and zero vertical margin on `.omd-block`. */
+.editor-host .omd-mermaid .omd-block-body[data-omd-render="svg"] {
+  border: 1px solid var(--omd-border);
+  border-radius: 10px;
+  background: var(--omd-bg);
+  padding: 20px 16px;
+  box-sizing: border-box;
+}
+/* Render Mermaid diagrams at their intrinsic width so wide flowcharts and Gantt
+   charts scroll horizontally instead of downscaling labels into illegibility.
+   Narrow diagrams remain centered via text-align: center on .omd-block-body. */
+.editor-host .omd-mermaid .omd-block-body > svg {
+  max-width: none;
   height: auto;
+  display: inline-block;
+}
+.editor-host .omd-mermaid .omd-mermaid-toolbar {
+  position: absolute;
+  top: calc(0.5em + 10px);
+  right: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.editor-host .omd-mermaid .omd-mermaid-toolbar[hidden] {
+  display: none;
+}
+.editor-host .omd-mermaid .omd-mermaid-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--omd-border);
+  border-radius: 6px;
+  background: var(--omd-panel-bg);
+  color: var(--omd-muted);
+  font-size: 14px;
+  cursor: pointer;
+  opacity: 0.82;
+  transition: opacity 0.12s, background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+.editor-host .omd-mermaid:hover .omd-mermaid-tool-btn,
+.editor-host .omd-mermaid:focus-within .omd-mermaid-tool-btn {
+  opacity: 1;
+}
+.editor-host .omd-mermaid .omd-mermaid-tool-btn:hover {
+  background: var(--omd-row-hover);
+  color: var(--omd-fg);
+}
+.editor-host .omd-mermaid .omd-mermaid-tool-btn:focus-visible {
+  outline: 2px solid var(--omd-link);
+  outline-offset: 1px;
+}
+.editor-host .omd-mermaid .omd-mermaid-tool-btn.is-copied {
+  color: var(--omd-link);
+  border-color: var(--omd-link);
+  opacity: 1;
+}
+.editor-host .omd-mermaid .omd-mermaid-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 84px;
+  padding: 16px;
+  border-radius: 6px;
+  border: 1px dashed var(--omd-border);
+  background: var(--omd-code-block-bg);
+  color: var(--omd-muted);
+  font-size: 0.85em;
+}
+.editor-host .omd-mermaid .omd-mermaid-loading-bar {
+  width: 140px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--omd-border);
+}
+/* Hide the outer floating `</>` button when a Mermaid diagram renders its own
+   figure toolbar or an empty/error state card renders an inline Edit source button. */
+.editor-host .omd-mermaid:has(.omd-mermaid-state-action) > .omd-block-edit,
+.editor-host .omd-mermaid:has(.omd-mermaid-toolbar:not([hidden])) > .omd-block-edit {
+  display: none;
+}
+.editor-host .omd-mermaid .omd-mermaid-state {
+  text-align: left;
+  font-family: var(--omd-ui-font-family);
+  font-size: 0.875rem;
+  white-space: normal;
+}
+.editor-host .omd-mermaid .omd-mermaid-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 6px;
+  border: 1px dashed var(--omd-border);
+  background: var(--omd-code-block-bg);
+  color: var(--omd-muted);
+}
+.editor-host .omd-mermaid .omd-mermaid-error-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.editor-host .omd-mermaid .omd-mermaid-error-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.editor-host .omd-mermaid .omd-mermaid-error-location {
+  font-size: 0.85em;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--omd-code-bg);
+}
+.editor-host .omd-mermaid .omd-mermaid-state-action {
+  flex-shrink: 0;
+  white-space: nowrap;
+  border: 1px solid var(--omd-border);
+  background: var(--omd-panel-bg);
+  color: var(--omd-fg);
+  border-radius: 4px;
+  padding: 3px 10px;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+.editor-host .omd-mermaid .omd-mermaid-state-action:hover {
+  background: color-mix(in srgb, var(--omd-panel-bg), var(--omd-fg) 6%);
+}
+.editor-host .omd-mermaid .omd-mermaid-state-action:focus-visible {
+  outline: 2px solid var(--omd-link);
+  outline-offset: 2px;
+}
+.editor-host .omd-mermaid .omd-mermaid-error-details {
+  margin-top: 8px;
+  font-size: 0.92em;
+}
+.editor-host .omd-mermaid .omd-mermaid-error-details summary {
+  cursor: pointer;
+  user-select: none;
+}
+.editor-host .omd-mermaid .omd-mermaid-error-detail-text,
+.editor-host .omd-mermaid .omd-mermaid-error-source {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--omd-code-block-bg);
+  color: var(--omd-fg);
+  font-family: var(--omd-font-family-mono);
+  font-size: 0.875em;
+  white-space: pre-wrap;
+  overflow-x: auto;
 }
 .editor-host .omd-image-broken {
   font-size: 0.85em; color: var(--omd-error-fg); background: var(--omd-error-bg);
@@ -3086,12 +3248,6 @@ dialog.media-lightbox::backdrop {
   overscroll-behavior: contain;
   transition: opacity 0.14s ease-out;
 }
-@media (prefers-reduced-motion: reduce) {
-  dialog.media-lightbox[open],
-  dialog.media-lightbox::backdrop {
-    transition: none;
-  }
-}
 .media-lightbox-toolbar {
   position: relative;
   z-index: 2;
@@ -3214,4 +3370,52 @@ dialog.media-lightbox::backdrop {
   color: var(--omd-lightbox-hint-fg);
   background: var(--omd-lightbox-hint-bg);
   border-top: 1px solid var(--omd-lightbox-bar-border);
+}
+/* Full-screen Mermaid zoom mode: seamless theme canvas with a compact 4-icon
+   control bar anchored at the bottom-right corner. */
+dialog.media-lightbox.media-lightbox--mermaid {
+  background: var(--omd-bg);
+  color: var(--omd-fg);
+}
+dialog.media-lightbox.media-lightbox--mermaid .media-lightbox-svg-frame {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.media-lightbox-floating-controls {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--omd-border);
+  background: var(--omd-panel-bg);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+}
+dialog.media-lightbox.media-lightbox--mermaid .media-lightbox-btn {
+  color: var(--omd-muted);
+}
+dialog.media-lightbox.media-lightbox--mermaid .media-lightbox-btn:hover:not(:disabled) {
+  background: var(--omd-row-hover);
+  color: var(--omd-fg);
+}
+dialog.media-lightbox.media-lightbox--mermaid .media-lightbox-btn:focus-visible {
+  outline: 2px solid var(--omd-link);
+  outline-offset: 1px;
+}
+/* Placed after all lightbox base rules so equal-specificity reduced-motion
+   overrides win the cascade for buttons, images, dialog, and backdrop. */
+@media (prefers-reduced-motion: reduce) {
+  dialog.media-lightbox[open],
+  dialog.media-lightbox::backdrop,
+  .media-lightbox-img,
+  .media-lightbox-btn,
+  .editor-host .omd-mermaid .omd-mermaid-tool-btn {
+    transition: none;
+  }
 }

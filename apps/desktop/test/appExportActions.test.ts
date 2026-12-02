@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest"
 import { EditorState } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
 import { exportRichHtml } from "@omd/engine"
-import { t } from "../src/i18n"
+import { setLocale, t } from "../src/i18n"
 import { exportCurrent, type ExportRenderOptions } from "../src/appExportActions"
 import type { DesktopServices } from "../src/desktopServices"
 import { ExportImageError, type ExportImageErrorCode } from "../src/exportImages"
@@ -72,6 +72,25 @@ describe("exportCurrent", () => {
       "/out/doc.html",
       expect.stringContaining("rich"),
     )
+  })
+
+  it("forwards localized Mermaid fallback labels to exportRichHtml", async () => {
+    setLocale("zh")
+    try {
+      const services = makeServices()
+      await exportCurrent(services, makeView(), "html")
+      expect(vi.mocked(exportRichHtml)).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          mermaidLabels: {
+            empty: t("mermaid.empty"),
+            error: t("mermaid.errorTitle"),
+          },
+        }),
+      )
+    } finally {
+      setLocale("en")
+    }
   })
 
   it("awaits exportRichHtml before calling exportPreview for PDF export", async () => {

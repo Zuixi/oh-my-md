@@ -261,6 +261,22 @@ function createEditorState(
       editorExtensions({
         resolveImageSrc: makeImageResolver(options.getDocPath),
         imageBrokenLabel: (src: string) => t("image.broken", { src }),
+        mermaidLabels: () => ({
+          empty: t("mermaid.empty"),
+          loading: t("mermaid.loading"),
+          errorTitle: t("mermaid.errorTitle"),
+          errorDetails: t("mermaid.errorDetails"),
+          editSource: t("mermaid.editSource"),
+          expand: t("mermaid.expand"),
+          copySource: t("mermaid.copySource"),
+          copiedSource: t("mermaid.copiedSource"),
+          viewSource: t("mermaid.viewSource"),
+          errorLine: (line: number, column?: number) => (
+            column !== undefined
+              ? t("mermaid.errorLineColumn", { line, column })
+              : t("mermaid.errorLine", { line })
+          ),
+        }),
         defaultLivePreview: options.defaultLivePreview,
         autoPair: options.autoPair,
         performancePolicy: options.performancePolicy,

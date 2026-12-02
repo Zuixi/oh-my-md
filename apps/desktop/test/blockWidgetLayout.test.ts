@@ -6,7 +6,7 @@ const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"
 
 function declarationBlocks(selector: string): string[] {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const matches = [...STYLES_CSS.matchAll(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "g"))]
+  const matches = [...STYLES_CSS.matchAll(new RegExp(`${escaped}(?:\\s*,[^{]*)?\\s*\\{([^}]*)\\}`, "g"))]
   if (matches.length === 0) throw new Error(`missing styles.css block for ${selector}`)
   return matches.map(match => match[1])
 }
@@ -155,5 +155,22 @@ describe("block widget layout", () => {
         expect(block![1], `${theme}:${token}`).toMatch(new RegExp(`--omd-syn-${token}:\\s*#`))
       }
     }
+  })
+
+  it("lets inline Mermaid SVGs keep natural width inside a scrolling card with a pinned toolbar without relaxing images", () => {
+    const body = declarationBlocks(".editor-host .omd-mermaid .omd-block-body").join("\n")
+    expect(body).toMatch(/\boverflow-x\s*:\s*auto\s*;/)
+    const card = declarationBlocks('.editor-host .omd-mermaid .omd-block-body[data-omd-render="svg"]').join("\n")
+    expect(card).toMatch(/\bborder-radius\s*:/)
+    expect(card).not.toMatch(/\bmargin(?:-top|-bottom)?\s*:/)
+    const coveredCard = declarationBlocks('.editor-host .omd-block.omd-block-covered .omd-block-body[data-omd-render="svg"]').join("\n")
+    expect(coveredCard).toMatch(/\bbackground-color\s*:\s*var\(--omd-selection-bg/)
+    const toolbar = declarationBlocks(".editor-host .omd-mermaid .omd-mermaid-toolbar").join("\n")
+    expect(toolbar).toMatch(/\bposition\s*:\s*absolute\s*;/)
+    const svg = declarationBlocks(".editor-host .omd-mermaid .omd-block-body > svg").join("\n")
+    expect(svg).toMatch(/\bmax-width\s*:\s*none\s*;/)
+    expect(svg).toMatch(/\bheight\s*:\s*auto\s*;/)
+    const img = declarationBlocks(".editor-host .omd-image").join("\n")
+    expect(img).toMatch(/\bmax-width\s*:\s*100%\s*;/)
   })
 })

@@ -21,7 +21,12 @@ import { loadKatexExportCss } from "./katexAssets"
 import { EXPORT_BODY_CSS } from "./styles"
 import { anchorHtml, escapeHtml, imageHtml, richImageSrc, type RichImageOptions } from "./primitives"
 import { mathTexOf } from "../semantic/math"
-import { renderCodeHtml, renderMathHtml, renderMermaidHtml } from "./richRenderers"
+import {
+  renderCodeHtml,
+  renderMathHtml,
+  renderMermaidHtml,
+  type ExportMermaidLabels,
+} from "./richRenderers"
 import { richComplexTableHtml, richTableHtml, syncComplexTableHtml, syncTableHtml } from "./tableHtml"
 import { sanitizeRawAnchorTag } from "./sanitize"
 import { EXPORT_NATIVE_CSP_META, EXPORT_READY_SCRIPT } from "./readyScript"
@@ -68,12 +73,16 @@ function headingTag(level: number, node: SyntaxNode, state: EditorState, ctx: Ex
   return `<h${level}${attr}>${inner.trim()}</h${level}>`
 }
 
-function fencedText(node: SyntaxNode, state: EditorState): string {
+function codeBlockText(node: SyntaxNode, state: EditorState): string {
   const parts: string[] = []
   for (let child = node.firstChild; child; child = child.nextSibling) {
     if (child.name === "CodeText") parts.push(state.doc.sliceString(child.from, child.to))
   }
-  return parts.join("")
+  // An empty fenced block has no CodeText child; never fall back to the raw
+  // fence delimiters (`\`\`\`mermaid\n\`\`\``). Indented CodeBlocks without
+  // CodeText children still fall back to their raw slice.
+  if (node.name === "FencedCode") return parts.join("")
+  return parts.length > 0 ? parts.join("") : state.doc.sliceString(node.from, node.to)
 }
 
 /** `3. a` exports as `<ol start="3">`; a list starting at 1 keeps the bare `<ol>`. */
@@ -180,7 +189,7 @@ function render(node: SyntaxNode, state: EditorState, ctx: ExportContext): strin
     case "HardBreak": return "<br>"
     case "FencedCode":
     case "CodeBlock":
-      return `<pre><code>${escapeHtml(fencedText(node, state) || state.doc.sliceString(node.from, node.to))}</code></pre>`
+      return `<pre><code>${escapeHtml(codeBlockText(node, state))}</code></pre>`
     case "BulletList":
     case "OrderedList":
       return `<${node.name === "OrderedList" ? orderedListOpen(node, state) : "ul"}>${children(node, state, ctx)}</${node.name === "OrderedList" ? "ol" : "ul"}>`
@@ -250,6 +259,8 @@ export interface ExportRichHtmlOptions extends RichImageOptions {
    * gets the no-script CSP meta instead.
    */
   includeReadyScript?: boolean
+  /** Optional localized labels for empty or failed Mermaid blocks in export. */
+  mermaidLabels?: ExportMermaidLabels
 }
 
 async function richChildren(
@@ -303,10 +314,12 @@ function renderRich(
     }
     case "FencedCode":
     case "CodeBlock": {
-      const codeText = fencedText(node, state) || state.doc.sliceString(node.from, node.to)
+      const codeText = codeBlockText(node, state)
       const infoNode = node.getChild("CodeInfo")
       const { lang, title } = parseFenceInfo(infoNode ? state.doc.sliceString(infoNode.from, infoNode.to) : "")
-      if (lang.toLowerCase() === "mermaid") return renderMermaidHtml(codeText, opts.theme ?? "light")
+      if (lang.toLowerCase() === "mermaid") {
+        return renderMermaidHtml(codeText, opts.theme ?? "light", opts.mermaidLabels)
+      }
       return renderCodeHtml(codeText, lang, title)
     }
     case "Image": {
@@ -403,11 +416,11 @@ export async function exportRichHtml(
   const csp = includeReadyScript ? EXPORT_NATIVE_CSP_META : EXPORT_CSP_META
   const readyScript = includeReadyScript ? EXPORT_READY_SCRIPT : ""
   const ctx = prepareExportDocument(state)
-  const [renderedBody, katexCss] = await Promise.all([
-    renderRich(ctx.topNode, state, options, ctx),
-    loadKatexExportCss(),
-  ])
+  const renderedBody = await renderRich(ctx.topNode, state, options, ctx)
   const body = exportDocumentBody(renderedBody)
+  // Only load and inline the KaTeX stylesheet + 20 woff2 fonts when the
+  // rendered document actually contains KaTeX output (including table cells).
+  const katexCss = body.includes('class="katex') ? await loadKatexExportCss() : ""
   // KaTeX first so both the base typography and user CSS can override it.
   // `@media print` adds zero CSS specificity, so `printStyle` must follow
   // `baseStyle`/`widthStyle` to reset body padding/max-width while preceding
@@ -415,7 +428,7 @@ export async function exportRichHtml(
   const katexStyle = katexCss ? `<style>${katexCss}</style>` : ""
   const baseStyle = `<style>${EXPORT_BODY_CSS}</style>`
   const widthStyle = options.fullWidth
-    ? "<style>html,body{max-width:none;overflow-x:hidden}</style>"
+    ? "<style>html,body{max-width:none;overflow-x:hidden}</style><style>body>.omd-mermaid{width:auto;max-width:100%;left:auto;transform:none;overflow-x:visible}.omd-mermaid svg{max-width:100%;height:auto}</style>"
     : ""
   const printStyle = printStyleTag(options.print)
   const customStyle = options.customCss

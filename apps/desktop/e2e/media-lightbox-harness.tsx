@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
-import type { MediaInspectTarget } from "@omd/engine"
+import { exportRichHtml, type MediaInspectTarget } from "@omd/engine"
 import { createEditor } from "../src/Editor"
 import { MediaLightbox } from "../src/MediaLightbox"
 import { setLocale } from "../src/i18n"
 import "../src/styles.css"
+
+declare global {
+  interface Window {
+    __omdExportCurrentHtml?: (options?: { fullWidth?: boolean; theme?: "light" | "dark" }) => Promise<string>
+  }
+}
 
 const params = new URLSearchParams(location.search)
 document.documentElement.dataset.theme = params.get("theme") ?? "light"
@@ -48,7 +54,15 @@ function Harness() {
       onInspectMedia: setInspected,
     })
     view.dispatch({ selection: { anchor: view.state.doc.length } })
-    return () => view.destroy()
+    window.__omdExportCurrentHtml = (opts = {}) => exportRichHtml(view.state, {
+      theme: opts.theme ?? (document.documentElement.dataset.theme === "dark" ? "dark" : "light"),
+      fullWidth: opts.fullWidth ?? false,
+      includeReadyScript: false,
+    })
+    return () => {
+      delete window.__omdExportCurrentHtml
+      view.destroy()
+    }
   }, [])
 
   return (

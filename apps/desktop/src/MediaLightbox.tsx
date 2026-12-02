@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
-import { Check, Code, Copy, Maximize2, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react"
+import { Code, Maximize2, MoveHorizontal, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react"
 import {
   renderMermaidSvg,
   resolveDocumentMermaidTheme,
@@ -19,16 +19,15 @@ import {
   applyWheelGesture,
   clampPan,
   fitScale,
+  fitWidthTransform,
   normalizeLightboxSvgElement,
   panBy,
-  serializeSvgForClipboard,
   zoomAtPoint,
   type BoxSize,
   type LightboxTransform,
 } from "./lightboxTransform"
 
 const MERMAID_MAX_AUTO_SCALE = 1.5
-const COPY_FEEDBACK_MS = 1500
 
 interface DragState {
   pointerId: number
@@ -109,12 +108,10 @@ function MediaLightboxDialog(props: {
   const transformRef = useRef<LightboxTransform>(IDENTITY_TRANSFORM)
   const userAdjustedRef = useRef(false)
   const rafRef = useRef<number | null>(null)
-  const copyTimerRef = useRef<number | null>(null)
   const mermaidSeqRef = useRef(0)
 
   const [zoomUi, setZoomUi] = useState<ZoomUiState>(() => zoomUiOf(1))
   const [dragging, setDragging] = useState(false)
-  const [copiedSvg, setCopiedSvg] = useState(false)
   const [imgState, setImgState] = useState<MediaLoadState>("loading")
   const [mermaidState, setMermaidState] = useState<MediaLoadState>("loading")
   const [mermaidTheme, setMermaidTheme] = useState<MermaidTheme>(resolveDocumentMermaidTheme)
@@ -201,10 +198,6 @@ function MediaLightboxDialog(props: {
         cancelAnimationFrame(rafRef.current)
         rafRef.current = null
       }
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current)
-        copyTimerRef.current = null
-      }
       if (dialog.open) {
         if (typeof dialog.close === "function") dialog.close()
         else dialog.removeAttribute("open")
@@ -224,7 +217,6 @@ function MediaLightboxDialog(props: {
   // Mermaid's strict DOMPurify sanitization, HTML5 DOM mount — no XML round-trip), or
   // initialize intrinsic dimensions for already-cached images.
   useEffect(() => {
-    setCopiedSvg(false)
     userAdjustedRef.current = false
     if (target.kind === "mermaid") {
       let cancelled = false
@@ -308,6 +300,7 @@ function MediaLightboxDialog(props: {
           deltaY: Number.isFinite(event.deltaY) ? event.deltaY : 0,
           ctrlKey: Boolean(event.ctrlKey),
           metaKey: Boolean(event.metaKey),
+          shiftKey: Boolean(event.shiftKey),
           deltaMode: Number.isFinite(event.deltaMode) ? event.deltaMode : 0,
         },
         focalX,
@@ -336,6 +329,14 @@ function MediaLightboxDialog(props: {
     commitTransform(computeFitTransform(), true)
   }, [commitTransform, computeFitTransform])
 
+  const fitWidth = useCallback(() => {
+    const vp = viewportSize()
+    const size = contentSizeRef.current
+    if (!vp || !size) return
+    userAdjustedRef.current = true
+    commitTransform(fitWidthTransform(size, vp), true)
+  }, [commitTransform, viewportSize])
+
   const resetActual = useCallback(() => {
     userAdjustedRef.current = true
     commitTransform(IDENTITY_TRANSFORM, true)
@@ -356,22 +357,6 @@ function MediaLightboxDialog(props: {
     edit?.()
   }, [target, closeDialog])
 
-  const handleCopySvg = useCallback(() => {
-    if (target.kind !== "mermaid" || mermaidState !== "ready") return
-    const svg = svgFrameRef.current?.querySelector("svg")
-    const write = navigator.clipboard?.writeText
-    if (!svg || !write) return
-    const payload = serializeSvgForClipboard(svg)
-    void write.call(navigator.clipboard, payload).then(() => {
-      setCopiedSvg(true)
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null
-        setCopiedSvg(false)
-      }, COPY_FEEDBACK_MS)
-    }, () => {})
-  }, [target, mermaidState])
-
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDialogElement>) => {
     // Isolate modal keyboard input so App-level window shortcuts never fire behind the lightbox.
     event.stopPropagation()
@@ -380,45 +365,51 @@ function MediaLightboxDialog(props: {
       closeDialog()
       return
     }
-    if (event.key === "+" || event.key === "=") {
+    const hasModifier = event.ctrlKey || event.metaKey || event.altKey
+    if (!event.altKey && (event.key === "+" || event.key === "=")) {
       event.preventDefault()
       zoomIn()
       return
     }
-    if (event.key === "-" || event.key === "_") {
+    if (!event.altKey && (event.key === "-" || event.key === "_")) {
       event.preventDefault()
       zoomOut()
       return
     }
-    if (event.key === "0") {
+    if (!event.altKey && event.key === "0") {
       event.preventDefault()
       resetFit()
       return
     }
-    if (event.key === "1") {
+    if (!hasModifier && event.key === "1") {
       event.preventDefault()
       resetActual()
       return
     }
-    if (event.key === "ArrowLeft") {
+    if (!hasModifier && (event.key === "w" || event.key === "W")) {
+      event.preventDefault()
+      fitWidth()
+      return
+    }
+    if (!hasModifier && event.key === "ArrowLeft") {
       event.preventDefault()
       userAdjustedRef.current = true
       commitTransform(panBy(transformRef.current, LIGHTBOX_KEY_PAN_PX, 0), true)
       return
     }
-    if (event.key === "ArrowRight") {
+    if (!hasModifier && event.key === "ArrowRight") {
       event.preventDefault()
       userAdjustedRef.current = true
       commitTransform(panBy(transformRef.current, -LIGHTBOX_KEY_PAN_PX, 0), true)
       return
     }
-    if (event.key === "ArrowUp") {
+    if (!hasModifier && event.key === "ArrowUp") {
       event.preventDefault()
       userAdjustedRef.current = true
       commitTransform(panBy(transformRef.current, 0, LIGHTBOX_KEY_PAN_PX), true)
       return
     }
-    if (event.key === "ArrowDown") {
+    if (!hasModifier && event.key === "ArrowDown") {
       event.preventDefault()
       userAdjustedRef.current = true
       commitTransform(panBy(transformRef.current, 0, -LIGHTBOX_KEY_PAN_PX), true)
@@ -435,7 +426,10 @@ function MediaLightboxDialog(props: {
       lastY: event.clientY,
       moved: false,
     }
-    event.currentTarget.setPointerCapture?.(event.pointerId)
+    // Capture only after the pointer actually moves (see handlePointerMove).
+    // Capturing on pointerdown retargets pointerup/click to the stage, which
+    // makes `finishDrag`'s backdrop test close the viewer on any media click
+    // and prevents the double-click zoom from ever firing.
     setDragging(true)
   }
 
@@ -448,7 +442,10 @@ function MediaLightboxDialog(props: {
     drag.lastY = event.clientY
     if (!drag.moved) {
       const dist = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY)
-      if (dist > LIGHTBOX_CLICK_DRAG_THRESHOLD_PX) drag.moved = true
+      if (dist > LIGHTBOX_CLICK_DRAG_THRESHOLD_PX) {
+        drag.moved = true
+        event.currentTarget.setPointerCapture?.(event.pointerId)
+      }
     }
     if (drag.moved) {
       userAdjustedRef.current = true
@@ -491,6 +488,7 @@ function MediaLightboxDialog(props: {
     )
   }
 
+  const isMermaid = target.kind === "mermaid"
   const caption = target.kind === "image"
     ? (target.title || target.alt || target.src)
     : t("lightbox.mermaidTitle")
@@ -498,95 +496,95 @@ function MediaLightboxDialog(props: {
   return (
     <dialog
       ref={dialogRef}
-      className="media-lightbox"
+      className={`media-lightbox${isMermaid ? " media-lightbox--mermaid" : ""}`}
       aria-label={t("lightbox.aria.dialog")}
+      data-zoom-percent={zoomUi.percent}
       onKeyDown={handleKeyDown}
     >
-      <div className="media-lightbox-toolbar">
-        <span className="media-lightbox-caption" title={caption}>{caption}</span>
-        <div className="media-lightbox-controls">
-          <button
-            type="button"
-            className="media-lightbox-btn"
-            onClick={zoomOut}
-            disabled={zoomUi.atMin}
-            aria-label={t("lightbox.zoomOut")}
-            title={t("lightbox.zoomOut")}
-          >
-            <ZoomOut size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="media-lightbox-btn media-lightbox-zoom-readout"
-            onClick={resetFit}
-            aria-label={`${zoomUi.percent}% · ${t("lightbox.fit")}`}
-            title={t("lightbox.fit")}
-          >
-            {zoomUi.percent}%
-          </button>
-          <button
-            type="button"
-            className="media-lightbox-btn"
-            onClick={zoomIn}
-            disabled={zoomUi.atMax}
-            aria-label={t("lightbox.zoomIn")}
-            title={t("lightbox.zoomIn")}
-          >
-            <ZoomIn size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="media-lightbox-btn"
-            onClick={resetFit}
-            aria-label={t("lightbox.fit")}
-            title={t("lightbox.fit")}
-          >
-            <Maximize2 size={15} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="media-lightbox-btn"
-            onClick={resetActual}
-            aria-label={t("lightbox.actualSize")}
-            title={t("lightbox.actualSize")}
-          >
-            <RotateCcw size={15} aria-hidden="true" />
-          </button>
-          {target.kind === "mermaid" ? (
+      {!isMermaid ? (
+        <div className="media-lightbox-toolbar">
+          <span className="media-lightbox-caption" title={caption}>{caption}</span>
+          <div className="media-lightbox-controls">
             <button
               type="button"
               className="media-lightbox-btn"
-              onClick={handleCopySvg}
-              disabled={mermaidState !== "ready"}
-              aria-label={copiedSvg ? t("lightbox.copiedSvg") : t("lightbox.copySvg")}
-              title={copiedSvg ? t("lightbox.copiedSvg") : t("lightbox.copySvg")}
+              onClick={zoomOut}
+              disabled={zoomUi.atMin}
+              aria-label={t("lightbox.zoomOut")}
+              title={t("lightbox.zoomOut")}
             >
-              {copiedSvg ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+              <ZoomOut size={16} aria-hidden="true" />
             </button>
-          ) : null}
-          {target.editSource ? (
+            <button
+              type="button"
+              className="media-lightbox-btn media-lightbox-zoom-readout"
+              onClick={resetFit}
+              aria-label={`${zoomUi.percent}% · ${t("lightbox.fit")}`}
+              title={t("lightbox.fit")}
+            >
+              {zoomUi.percent}%
+            </button>
             <button
               type="button"
               className="media-lightbox-btn"
-              onClick={handleEditSource}
-              aria-label={t("lightbox.editSource")}
-              title={t("lightbox.editSource")}
+              onClick={zoomIn}
+              disabled={zoomUi.atMax}
+              aria-label={t("lightbox.zoomIn")}
+              title={t("lightbox.zoomIn")}
             >
-              <Code size={16} aria-hidden="true" />
+              <ZoomIn size={16} aria-hidden="true" />
             </button>
-          ) : null}
-          <button
-            type="button"
-            ref={closeBtnRef}
-            className="media-lightbox-btn media-lightbox-close"
-            onClick={closeDialog}
-            aria-label={t("lightbox.close")}
-            title={t("lightbox.close")}
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
+            <button
+              type="button"
+              className="media-lightbox-btn"
+              onClick={resetFit}
+              aria-label={t("lightbox.fit")}
+              title={t("lightbox.fit")}
+            >
+              <Maximize2 size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="media-lightbox-btn"
+              onClick={fitWidth}
+              aria-label={t("lightbox.fitWidth")}
+              title={t("lightbox.fitWidth")}
+            >
+              <MoveHorizontal size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="media-lightbox-btn"
+              onClick={resetActual}
+              aria-label={t("lightbox.actualSize")}
+              title={t("lightbox.actualSize")}
+            >
+              <RotateCcw size={15} aria-hidden="true" />
+            </button>
+            {target.editSource ? (
+              <button
+                type="button"
+                className="media-lightbox-btn"
+                onClick={handleEditSource}
+                aria-label={t("lightbox.editSource")}
+                title={t("lightbox.editSource")}
+              >
+                <Code size={16} aria-hidden="true" />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              ref={closeBtnRef}
+              className="media-lightbox-btn media-lightbox-close"
+              onClick={closeDialog}
+              aria-label={t("lightbox.close")}
+              title={t("lightbox.close")}
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <div
         ref={stageRef}
@@ -643,9 +641,53 @@ function MediaLightboxDialog(props: {
         </div>
       </div>
 
-      <div className="media-lightbox-hint" aria-hidden="true">
-        {t("lightbox.hint")}
-      </div>
+      {isMermaid ? (
+        <div className="media-lightbox-floating-controls" role="toolbar" aria-label={t("lightbox.mermaidTitle")}>
+          <button
+            type="button"
+            className="media-lightbox-btn"
+            onClick={zoomIn}
+            disabled={zoomUi.atMax}
+            aria-label={t("lightbox.zoomIn")}
+            title={t("lightbox.zoomIn")}
+          >
+            <ZoomIn size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="media-lightbox-btn"
+            onClick={zoomOut}
+            disabled={zoomUi.atMin}
+            aria-label={t("lightbox.zoomOut")}
+            title={t("lightbox.zoomOut")}
+          >
+            <ZoomOut size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="media-lightbox-btn"
+            onClick={resetFit}
+            aria-label={t("lightbox.reset")}
+            title={t("lightbox.reset")}
+          >
+            <RotateCcw size={15} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            ref={closeBtnRef}
+            className="media-lightbox-btn media-lightbox-close"
+            onClick={closeDialog}
+            aria-label={t("lightbox.close")}
+            title={t("lightbox.close")}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+      ) : (
+        <div className="media-lightbox-hint" aria-hidden="true">
+          {t("lightbox.hint")}
+        </div>
+      )}
     </dialog>
   )
 }
