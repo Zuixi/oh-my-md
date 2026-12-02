@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { Decoration } from "@codemirror/view"
 import { collectDecorationSpecs } from "../src/decorations/build"
 import { makeState } from "./helpers"
@@ -10,6 +10,10 @@ import { TableWidget } from "../src/decorations/widgets/table"
 import type { TableData, TableRowData } from "../src/tables/model"
 import { clearMermaidSvgCacheForTest, MermaidWidget } from "../src/decorations/widgets/mermaid"
 import { MathBlockWidget } from "../src/decorations/widgets/math"
+
+const defaultMermaidRender = async (_id: string, src: string) => ({
+  svg: `<svg class="omd-mermaid-svg"><text>${src}</text></svg>`,
+})
 
 vi.mock("mermaid", () => ({
   default: {
@@ -44,6 +48,12 @@ class ResolvedWidget extends BlockWidget {
 const imageResolverTestFacet = imageResolver.of((s: string) => `/resolved/${s}`)
 
 describe("block widget pipeline", () => {
+  afterEach(async () => {
+    const { default: mermaid } = await import("mermaid")
+    vi.mocked(mermaid.render).mockReset()
+    vi.mocked(mermaid.render).mockImplementation(defaultMermaidRender as never)
+  })
+
   it("blockSelected strict-overlap logic", async () => {
     const { blockSelected } = await import("../src/decorations/blockWidget")
     const { makeState } = await import("./helpers")
@@ -292,14 +302,18 @@ describe("block widget pipeline", () => {
 
   it("installs async block placeholders before the first layout measure", () => {
     const view = { requestMeasure: () => {} } as never
-    const math = new MathBlockWidget("$$\nx^2\n$$", 0).toDOM(view)
-    const mermaid = new MermaidWidget("graph TD; A-->B", 0).toDOM(view)
+    const mathWidget = new MathBlockWidget("$$\nx^2\n$$", 0)
+    const math = mathWidget.toDOM(view)
+    const mermaidWidget = new MermaidWidget("graph TD; A-->B", 0)
+    const mermaid = mermaidWidget.toDOM(view)
 
     expect(math.querySelector(".omd-block-body pre")?.textContent).toBe("$$\nx^2\n$$")
     const mermaidBody = mermaid.querySelector<HTMLElement>(".omd-block-body")
     expect(mermaidBody?.dataset.omdRender).toBe("loading")
     expect(mermaidBody?.querySelector(".omd-mermaid-loading")?.textContent).toContain("Rendering diagram")
     expect(mermaidBody?.querySelector("pre")).toBeNull()
+    mathWidget.destroy(math)
+    mermaidWidget.destroy(mermaid)
     math.remove()
     mermaid.remove()
   })
@@ -327,9 +341,14 @@ describe("block widget pipeline", () => {
     })
     const dom = widget.toDOM({ requestMeasure: () => {} } as never)
     document.body.appendChild(dom)
-    await new Promise(resolve => setTimeout(resolve, 400))
-    expect(dom.querySelector(".omd-block-body")?.innerHTML).toContain("--shiki-dark")
-    dom.remove()
+    try {
+      await vi.waitFor(() => {
+        expect(dom.querySelector(".omd-block-body")?.innerHTML).toContain("--shiki-dark")
+      }, { timeout: 5000 })
+    } finally {
+      widget.destroy(dom)
+      dom.remove()
+    }
   })
 
   // 空行契约：Shiki 对空行输出 <span class="line"></span>（无任何子节点）。
@@ -342,13 +361,18 @@ describe("block widget pipeline", () => {
     })
     const dom = widget.toDOM({ requestMeasure: () => {} } as never)
     document.body.appendChild(dom)
-    await new Promise(resolve => setTimeout(resolve, 400))
-    const lines = [...dom.querySelectorAll(".omd-code-lines .line")]
-    expect(lines.length).toBe(3)
-    expect(lines[1].childElementCount).toBe(0)
-    expect(lines[1].textContent).toBe("")
-    dom.remove()
-  }, 2000)
+    try {
+      await vi.waitFor(() => {
+        expect(dom.querySelectorAll(".omd-code-lines .line").length).toBe(3)
+      }, { timeout: 5000 })
+      const lines = [...dom.querySelectorAll(".omd-code-lines .line")]
+      expect(lines[1].childElementCount).toBe(0)
+      expect(lines[1].textContent).toBe("")
+    } finally {
+      widget.destroy(dom)
+      dom.remove()
+    }
+  })
 
   it("does not move the editor selection when clicking a rendered code row", () => {
     let anchor = -1
@@ -407,11 +431,16 @@ describe("block widget pipeline", () => {
     const widget = new MermaidWidget("graph TD; A-->B", 0)
     const dom = widget.toDOM({ requestMeasure: () => {} } as never)
     document.body.appendChild(dom)
-    await new Promise(resolve => setTimeout(resolve, 600))
-    expect(dom.querySelector("svg.omd-mermaid-svg")).toBeTruthy()
-    expect(dom.querySelector(".omd-block-body")?.textContent).toContain("graph TD; A-->B")
-    dom.remove()
-  }, 2000)
+    try {
+      await vi.waitFor(() => {
+        expect(dom.querySelector("svg.omd-mermaid-svg")).toBeTruthy()
+        expect(dom.querySelector(".omd-block-body")?.textContent).toContain("graph TD; A-->B")
+      }, { timeout: 2000 })
+    } finally {
+      widget.destroy(dom)
+      dom.remove()
+    }
+  })
 
   it("keeps loading skeleton without writing Mermaid output after destroy", async () => {
     clearMermaidSvgCacheForTest()

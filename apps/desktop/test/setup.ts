@@ -12,6 +12,43 @@ class ResizeObserverStub {
 
 globalThis.ResizeObserver = ResizeObserverStub
 
+// happy-dom@16.0.0 stores each MutationObserverListener callback inside an
+// unreferenced `new WeakRef((record) => this.report(record))`, so a V8 GC pass
+// silently kills live MutationObservers. Pin dereferenced callbacks until `disconnect()`.
+if (typeof MutationObserver !== "undefined") {
+  const pinnedObserverCallbacks = new WeakMap<MutationObserver, Set<unknown>>()
+  const origObserve = MutationObserver.prototype.observe
+  const origDisconnect = MutationObserver.prototype.disconnect
+
+  MutationObserver.prototype.observe = function (target: Node, options?: MutationObserverInit) {
+    origObserve.call(this, target, options)
+    const record = target as unknown as Record<symbol, unknown>
+    for (const sym of Object.getOwnPropertySymbols(target)) {
+      if (sym.description !== "mutationListeners") continue
+      const list = record[sym]
+      if (!Array.isArray(list) || list.length === 0) break
+      const latest = list[list.length - 1] as { callback?: unknown } | undefined
+      if (latest?.callback instanceof WeakRef) {
+        const fn = latest.callback.deref()
+        if (fn) {
+          let set = pinnedObserverCallbacks.get(this)
+          if (!set) {
+            set = new Set()
+            pinnedObserverCallbacks.set(this, set)
+          }
+          set.add(fn)
+        }
+      }
+      break
+    }
+  }
+
+  MutationObserver.prototype.disconnect = function () {
+    pinnedObserverCallbacks.delete(this)
+    origDisconnect.call(this)
+  }
+}
+
 // Node 25 exposes an experimental file-backed globalThis.localStorage that
 // warns on access without --localstorage-file, and the happy-dom environment
 // wires window.localStorage to that same Node object. Tests need a real web
