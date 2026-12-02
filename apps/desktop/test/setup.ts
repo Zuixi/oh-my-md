@@ -28,8 +28,9 @@ if (typeof MutationObserver !== "undefined") {
       const list = record[sym]
       if (!Array.isArray(list) || list.length === 0) break
       const latest = list[list.length - 1] as { callback?: unknown } | undefined
-      if (latest?.callback instanceof WeakRef) {
-        const fn = latest.callback.deref()
+      const cb = latest?.callback
+      if (typeof cb === "object" && cb !== null && "deref" in cb && typeof cb.deref === "function") {
+        const fn: unknown = (cb as { deref: () => unknown }).deref()
         if (fn) {
           let set = pinnedObserverCallbacks.get(this)
           if (!set) {
