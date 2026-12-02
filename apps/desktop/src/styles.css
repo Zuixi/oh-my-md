@@ -447,7 +447,7 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   border-radius: 6px;
   border: 1px solid var(--omd-border);
 }
-.editor-host .omd-table .omd-block-edit { top: calc(0.8em + 2px); }
+.editor-host .omd-table .omd-block-edit { top: calc(0.8em + 5px); right: 6px; z-index: 3; }
 .editor-host .omd-table table {
   width: 100%;
   border-collapse: collapse;
@@ -465,6 +465,14 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   overflow-wrap: anywhere;
   white-space: normal;
   min-width: 0;
+}
+/* Keep empty cells and appended blank rows at one full line height so they stay easy to see and click. */
+.editor-host .omd-table th:empty::after,
+.editor-host .omd-table td:empty::after {
+  content: "\200b";
+}
+.editor-host .omd-table .omd-table-cell-view {
+  min-height: 1.6em;
 }
 .editor-host .omd-table th {
   background: var(--omd-chrome);
@@ -498,7 +506,8 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-table pre { margin: 0.2em 0; }
 .editor-host .omd-table-toolbar {
   display: flex; justify-content: flex-end; gap: 4px;
-  margin: 0 22px 4px 0;
+  padding: 4px 28px 4px 6px;
+  margin: 0;
 }
 .editor-host .omd-table-toolbar button {
   font: inherit; font-size: 11px; line-height: 1;
@@ -569,10 +578,19 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   border-radius: 4px; background: transparent; color: var(--omd-muted);
   cursor: pointer;
 }
-.editor-host .omd-table-toolbar-floating button:hover {
+.editor-host .omd-table-toolbar-floating button:hover:not(:disabled) {
   color: var(--omd-fg);
   border-color: var(--omd-border);
   background: color-mix(in srgb, var(--omd-link) 10%, transparent);
+}
+.editor-host .omd-table-toolbar-floating button.omd-table-tool-active {
+  color: var(--omd-fg);
+  border-color: var(--omd-link);
+  background: color-mix(in srgb, var(--omd-link) 12%, transparent);
+}
+.editor-host .omd-table-toolbar-floating button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .editor-host .omd-code pre {
   margin: 0; padding: 6px 12px 10px 10px; border-radius: 0 0 12px 12px;

@@ -87,10 +87,24 @@ export function tableNextRowSpec(state: EditorState): TransactionSpec | null {
   return cellAt(state, pos) ? exitTableSpec(state) : null
 }
 
+const CELL_LINE_BREAK = "<br>"
+
 export function tablePrevRowSpec(state: EditorState): TransactionSpec | null {
   const pos = state.selection.main.head
   const above = cellBelow(state, pos, -1)
   return above ? caret(contentStart(state, above)) : null
+}
+
+/** Shift-Enter inside a source-mode table cell inserts `<br>` (never a raw newline). */
+export function tableCellBreakSpec(state: EditorState): TransactionSpec | null {
+  const sel = state.selection.main
+  const hit = cellAt(state, sel.head)
+  if (!hit) return null
+  if (sel.from < hit.slot.from || sel.to > hit.slot.to) return { selection: state.selection }
+  return {
+    changes: { from: sel.from, to: sel.to, insert: CELL_LINE_BREAK },
+    selection: { anchor: sel.from + CELL_LINE_BREAK.length },
+  }
 }
 
 export function exitTableSpec(state: EditorState): TransactionSpec | null {
@@ -114,6 +128,6 @@ export const tableKeymap = Prec.highest(keymap.of([
   { key: "Tab", run: dispatchSpec(tableNextCellSpec) },
   { key: "Shift-Tab", run: dispatchSpec(tablePrevCellSpec) },
   { key: "Enter", run: dispatchSpec(tableNextRowSpec) },
-  { key: "Shift-Enter", run: dispatchSpec(tablePrevRowSpec) },
+  { key: "Shift-Enter", run: dispatchSpec(tableCellBreakSpec) },
   { key: "Mod-Enter", run: dispatchSpec(exitTableSpec) },
 ]))

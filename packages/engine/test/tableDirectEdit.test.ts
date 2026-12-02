@@ -287,6 +287,7 @@ describe("table cell input history grouping", () => {
   })
 })
 
+const TWO_ROW_DOC = "intro\n\n| **A** | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\ntail"
 const INPUT_DOC = "intro\n\n| **A** | B |\n| --- | --- |\n| 1 | 2 |\n\ntail"
 
 interface DirectView {
@@ -421,7 +422,6 @@ describe("table direct edit DOM controller", () => {
     const input = onlyInput(view)
 
     const backspace = press(input, "Backspace")
-    const enter = press(input, "Enter")
     input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
     input.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
     input.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, inputType: "insertText", data: "x" }))
@@ -429,7 +429,6 @@ describe("table direct edit DOM controller", () => {
 
     expect(backspace.defaultPrevented).toBe(false)
     expect(bold.defaultPrevented).toBe(false)
-    expect(enter.defaultPrevented).toBe(true)
     expect(view.state.doc.toString()).toBe(INPUT_DOC)
     expect(view.state.selection.main.head).toBe(0)
     expect(changes).toHaveLength(0)
@@ -489,7 +488,7 @@ describe("table direct edit DOM controller", () => {
     cleanup()
   })
 
-  it("moves between existing cells on Tab and never appends a row", async () => {
+  it("moves between existing cells on Tab and appends a row past the last cell", async () => {
     const { view, changes, cleanup } = mountDirect()
     const cells = await renderedCells(view)
     activate(cells, 1, 0)
@@ -501,12 +500,17 @@ describe("table direct edit DOM controller", () => {
     expect(second.value.trim()).toBe("2")
     expect(getTableEditSession(view.state)?.target).toMatchObject({ row: 1, column: 1 })
 
-    press(second, "Tab")
-    expect(onlyInput(view)).toBe(second)
     press(second, "Tab", { shift: true })
     expect(onlyInput(view).value.trim()).toBe("1")
     expect(view.state.doc.toString()).toBe(INPUT_DOC)
     expect(changes).toHaveLength(0)
+
+    press(onlyInput(view), "Tab")
+    press(onlyInput(view), "Tab")
+    for (let i = 0; i < 100 && getTableEditSession(view.state) === null; i++) await new Promise(r => setTimeout(r, 5))
+    expect(changes).toHaveLength(1)
+    expect(view.state.doc.toString()).toContain("| 1 | 2 |\n|  |  |\n\ntail")
+    expect(getTableEditSession(view.state)?.target).toMatchObject({ row: 2, column: 0 })
     expect(activeTableInputControllerCountForTest()).toBe(1)
     cleanup()
   })
@@ -570,8 +574,8 @@ describe("table direct edit DOM controller", () => {
 
     type(input, "X")
     expect(view.state.doc.toString()).toBe(INPUT_DOC.replace("| 1 | 2 |", "| X | 2 |"))
-    // 显式历史边界：Enter 结束当前历史组，尾空格那一次输入因此是独立的一步。
-    press(input, "Enter")
+    // 显式历史边界：结束当前历史组，尾空格那一次输入因此是独立的一步。
+    view.dispatch({ annotations: isolateHistory.of("after") })
     type(input, "X ")
     expect(view.state.doc.toString()).toBe(INPUT_DOC.replace("| 1 | 2 |", "| X  | 2 |"))
     expect(changes).toHaveLength(2)
@@ -604,8 +608,8 @@ describe("table direct edit DOM controller", () => {
     cleanup()
   })
 
-  it("closes the history group on Enter", async () => {
-    const { view, changes, cleanup } = mountDirect()
+  it("closes the history group on Enter and moves to the cell below", async () => {
+    const { view, changes, cleanup } = mountDirect(true, TWO_ROW_DOC)
     const cells = await renderedCells(view)
     activate(cells, 1, 0)
     const input = onlyInput(view)
@@ -614,9 +618,11 @@ describe("table direct edit DOM controller", () => {
     const afterFirst = view.state.doc.toString()
     expect(afterFirst).toContain("| 9 | 2 |")
     press(input, "Enter")
-    type(input, "98")
+    const below = onlyInput(view)
+    expect(getTableEditSession(view.state)?.target).toMatchObject({ row: 2, column: 0 })
+    type(below, "98")
     expect(changes).toHaveLength(2)
-    expect(view.state.doc.toString()).toContain("| 98 | 2 |")
+    expect(view.state.doc.toString()).toContain("| 98 | 4 |")
 
     expect(undo(view)).toBe(true)
     expect(view.state.doc.toString()).toBe(afterFirst)

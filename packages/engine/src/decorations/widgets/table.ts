@@ -1,4 +1,4 @@
-import { isolateHistory, redo, undo } from "@codemirror/commands"
+import { isolateHistory } from "@codemirror/commands"
 import { Facet, type EditorState, type StateEffect } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import {
@@ -10,7 +10,7 @@ import {
 } from "../../tables/directEdit"
 import type { CellParseOptions } from "../../parse/cell"
 import type { TableAlignment, TableCellData, TableData } from "../../tables/model"
-import { nextCell, tableAt, type TableContext } from "../../tables/navigate"
+import { tableAt, type TableContext } from "../../tables/navigate"
 import { applyTableToolAt } from "../../tables/sourceToolbar"
 import { TABLE_TOOL_BUTTONS } from "../../tables/tools"
 import { revealTableSource } from "../../tables/sourceReveal"
@@ -22,6 +22,7 @@ import {
   mountEditableCell,
   syncEditableCell,
 } from "./tableCellEdit"
+import { handleCellKeyDown } from "./tableCellKeys"
 import {
   pressCaretOffset,
   renderedCellSourceOffset,
@@ -169,40 +170,18 @@ function createTableInputController(
     restoreTableCell(host, row, column)
   }
 
-  const moveToAdjacentCell = (step: 1 | -1) => {
-    const pos = activeCellStart(view.state, row, column)
-    if (pos === null) return
-    const slot = nextCell(view.state, pos, step)
-    if (!slot) return
-    const table = tableAt(view.state, slot.from)
-    if (table) activateTableCellInput(view, host, slot.row, slot.col, table)
-  }
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Enter") {
-      event.preventDefault()
-      view.dispatch({ annotations: isolateHistory.of("after") })
-      return
-    }
-    if (event.key === "Tab") {
-      event.preventDefault()
-      moveToAdjacentCell(event.shiftKey ? -1 : 1)
-      // 末格 Tab / 首格 Shift-Tab 没有相邻格可去，仍须结束当前历史组。
-      view.dispatch({ annotations: isolateHistory.of("after") })
-      return
-    }
-    if (event.key === "Escape") {
-      event.preventDefault()
-      close()
-      return
-    }
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
-      event.preventDefault()
-      if (event.shiftKey) redo(view)
-      else undo(view)
-    }
-  }
-
+  const onKeyDown = (event: KeyboardEvent) => handleCellKeyDown(event, {
+    view,
+    row,
+    column,
+    input,
+    composing: () => controller.composing,
+    repaint,
+    commit: value => commit(value, "typing"),
+    close,
+    activate: (targetRow, targetColumn, table, caret) =>
+      void activateTableCellInput(view, host, targetRow, targetColumn, table, undefined, undefined, caret),
+  })
   const onInput = (event: Event) => {
     const detail = event as InputEvent
     if (detail.isComposing || detail.inputType === "insertCompositionText") return
@@ -286,6 +265,7 @@ function activateTableCellInput(
   if (!cell || !cellEl) return null
   const existing = viewInputControllers.get(view) ?? tableInputControllers.get(host)
   if (existing && existing.host === host && existing.row === row && existing.column === column) {
+    domOwner.get(host)?.setTargetCell(host, row, column)
     existing.focusAt(clientX, clientY, cellCaret, clickDetail)
     return existing
   }
@@ -305,6 +285,7 @@ function activateTableCellInput(
   })
   const controller = createTableInputController(view, host, cellEl, row, column, cell.source)
   controller.revision = getTableEditSession(view.state)?.revision ?? 0
+  domOwner.get(host)?.setTargetCell(host, row, column)
   controller.focusAt(clientX, clientY, cellCaret, clickDetail)
   return controller
 }
@@ -670,17 +651,29 @@ export class TableWidget extends BlockWidget {
    */
   private syncToolbar(toolbar: HTMLElement): void {
     const readonly = this.view?.state?.readOnly ?? false
-    // 仅剩一行/一列时结构性删除无效：按当前模型禁用对应按钮。
-    const canDeleteRow = this.table.rows.length > 1
+    // Disable boundary-invalid actions: single row/column delete, and header-row delete/insert-above.
+    const canDeleteRow = this.table.rows.length > 1 && this.row > 0
+    const canInsertRowAbove = this.row > 0
     const canDeleteCol = this.table.header.cells.length > 1
     for (const btn of toolbar.querySelectorAll<HTMLButtonElement>("button")) {
       const act = btn.dataset.act
       btn.disabled = readonly
         || !this.hovered
+        || (act === "insert-row-above" && !canInsertRowAbove)
         || (act === "delete-row" && !canDeleteRow)
         || (act === "delete-col" && !canDeleteCol)
     }
     applyAlignActive(toolbar, this.table.aligns[this.col] ?? "")
+  }
+
+  /** Updates the toolbar target from either pointer hover or an active cell session. */
+  setTargetCell(wrap: HTMLElement, row: number, col: number): void {
+    if (this.hovered && this.row === row && this.col === col) return
+    this.row = row
+    this.col = col
+    this.hovered = true
+    const toolbar = wrap.querySelector<HTMLElement>(".omd-table-toolbar")
+    if (toolbar) this.syncToolbar(toolbar)
   }
 
   protected renderInto(el: HTMLElement) {
@@ -720,7 +713,8 @@ export class TableWidget extends BlockWidget {
           restoreTableCell(active.host, active.row, active.column)
         }
         // 行列来自 hover；偏移与源码一律由 applyTableToolAt 校验，陈旧输入直接拒绝。
-        applyTableToolAt(view, owner.livePos(), owner.src, owner.table, owner.row, owner.col, act)
+        const applied = applyTableToolAt(view, owner.livePos(), owner.src, owner.table, owner.row, owner.col, act)
+        if (applied && act === "delete-table") view.focus()
       })
       toolbar.appendChild(btn)
     }
@@ -766,17 +760,7 @@ export class TableWidget extends BlockWidget {
    */
   private bindCellHover(wrap: HTMLElement, el: HTMLElement, row: number, col: number) {
     el.addEventListener("mouseover", () => {
-      // 监听器闭包的是建 DOM 的那个实例；CM pass-1 复用后 owner 已轮换成新实例
-      // （见 domOwner 注释），所以每次事件都按 wrap 解析当前 owner。
-      const owner = domOwner.get(wrap)
-      if (!owner) return
-      // mouseover 在她同一格内部的子元素上也会冒泡：目标格没变就别重算工具栏。
-      if (owner.hovered && owner.row === row && owner.col === col) return
-      owner.row = row
-      owner.col = col
-      owner.hovered = true
-      const toolbar = wrap.querySelector<HTMLElement>(".omd-table-toolbar")
-      if (toolbar) owner.syncToolbar(toolbar)
+      domOwner.get(wrap)?.setTargetCell(wrap, row, col)
     })
   }
 

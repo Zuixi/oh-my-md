@@ -3,6 +3,7 @@ import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view"
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
 import { cellHtmlBreakTag, cellLanguage, decodeShieldedPipes, type CellParseOptions } from "../../parse/cell"
 import { getTableEditSession } from "../../tables/directEdit"
+import { cellEdgeOffsetAt, spanOffsetAtPoint } from "./tableCellHit"
 import { cellAt, type TableContext } from "../../tables/navigate"
 import { isTableShownAsSource } from "../../tables/sourceReveal"
 import { decodeHtmlEntity } from "../../parse/entities"
@@ -129,13 +130,7 @@ export function cellSourceOffsetAt(root: HTMLElement, clientX: number, clientY: 
   const from = Number(span.dataset.from)
   const to = Number(span.dataset.to)
   if (!Number.isInteger(from) || !Number.isInteger(to) || to < from) return null
-  const rect = span.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0) return from
-  const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
-  if (to - from > 1 && Array.from(span.textContent ?? "").length <= 1) {
-    return ratio < 0.5 ? from : to
-  }
-  return from + Math.round((to - from) * ratio)
+  return spanOffsetAtPoint(span, from, to, clientX, clientY)
 }
 
 export function trimmedCellCaret(source: string): number {
@@ -228,8 +223,11 @@ export function focusEditableCell(
     }
   }
   input.focus()
+  // A press beside the glyphs (cell padding, past the end of a line) has no span under it:
+  // snap to the nearest edge instead of falling back to the cell start.
   const hit = clientX !== undefined && clientY !== undefined
     ? cellSourceOffsetAt(projection, clientX, clientY)
+      ?? cellEdgeOffsetAt(projection, clientX, clientY, input.value)
     : null
   const caret = hit ?? (cellCaret !== undefined ? Math.min(Math.max(cellCaret, 0), input.value.length) : null) ?? trimmedCellCaret(input.value)
   if (clickDetail >= 3) {

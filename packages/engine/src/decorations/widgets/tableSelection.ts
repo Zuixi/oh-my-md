@@ -10,6 +10,7 @@ import type { TableCellData } from "../../tables/model"
 import type { TableContext } from "../../tables/navigate"
 import { widgetPointerTargetAtPoint } from "../blockSelectionLayer"
 import { setTableSelectionDragActive, trimmedCellCaret } from "./tableCellEdit"
+import { domCaretPoint, type DomCaretPoint } from "./tableCellHit"
 
 /**
  * Pointer selection inside a rendered GFM table.
@@ -238,7 +239,7 @@ export function renderedCellSourceOffset(
   resolveReference?: CellParseOptions["resolveReference"],
 ): number {
   const visible = element.textContent ?? ""
-  const point = caretPoint(element.ownerDocument, clientX, clientY)
+  const point = domCaretPoint(element.ownerDocument, clientX, clientY)
   if (point && element.contains(point.node)) {
     return cellVisibleSourceOffset(cell.source, visible, visiblePrefixLength(element, point), resolveReference)
   }
@@ -298,27 +299,8 @@ export function pressCaretOffset(
   return Math.max(0, Math.min(offset, cell.source.length))
 }
 
-interface CaretPoint {
-  readonly node: Node
-  readonly offset: number
-}
-
-/** `caretPositionFromPoint` (Firefox/Chrome) with the WebKit `caretRangeFromPoint` fallback. */
-function caretPoint(doc: Document, x: number, y: number): CaretPoint | null {
-  const withPosition = doc as Document & {
-    caretPositionFromPoint?: (px: number, py: number) => { offsetNode: Node; offset: number } | null
-  }
-  const position = withPosition.caretPositionFromPoint?.(x, y)
-  if (position?.offsetNode) return { node: position.offsetNode, offset: position.offset }
-  const withRange = doc as Document & {
-    caretRangeFromPoint?: (px: number, py: number) => Range | null
-  }
-  const range = withRange.caretRangeFromPoint?.(x, y)
-  return range ? { node: range.startContainer, offset: range.startOffset } : null
-}
-
 /** Visible characters before a DOM caret point; text nodes decide the rendered text. */
-function visiblePrefixLength(root: HTMLElement, point: CaretPoint): number {
+function visiblePrefixLength(root: HTMLElement, point: DomCaretPoint): number {
   try {
     const range = root.ownerDocument.createRange()
     range.setStart(root, 0)
@@ -336,7 +318,7 @@ function visiblePrefixLength(root: HTMLElement, point: CaretPoint): number {
  * `posAtCoords` can still answer from pre-reveal line blocks for a frame.
  */
 function pointerOffset(view: EditorView, x: number, y: number): number {
-  const point = caretPoint(view.contentDOM.ownerDocument, x, y)
+  const point = domCaretPoint(view.contentDOM.ownerDocument, x, y)
   if (point && view.contentDOM.contains(point.node)) {
     try {
       const pos = view.posAtDOM(point.node, point.offset)

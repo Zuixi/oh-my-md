@@ -4,7 +4,7 @@ import { EditorView } from "@codemirror/view"
 import { forceParsing, syntaxTree } from "@codemirror/language"
 import { markdownLanguageSupport } from "../src/parse/markdown"
 import { tableDataFromNode } from "../src/tables/model"
-import { applyTableTool, applyTableToolAt, tableSourceToolbar } from "../src/tables/sourceToolbar"
+import { applyTableTool, applyTableToolAt, tableDeleteRange, tableSourceToolbar } from "../src/tables/sourceToolbar"
 import { tableToolChanges } from "../src/tables/tools"
 import { makeState } from "./helpers"
 
@@ -90,6 +90,49 @@ describe("tableToolChanges", () => {
     const { source, table } = model()
     expect(tableToolChanges("align-center", source, table, 1, 5)).toBeNull()
     expect(tableToolChanges("insert-col", source, table, 1, 5)).toBeNull()
+    expect(tableToolChanges("insert-col-left", source, table, 1, 5)).toBeNull()
+  })
+
+  it("inserts a row above a data row and refuses to insert above the header", () => {
+    const doc = ["| A | B |", "| --- | --- |", "| a | b |", "| c | d |"].join("\n")
+    const { source, table } = model(doc)
+    expect(tableToolChanges("insert-row-above", source, table, 0, 0)).toBeNull()
+    const aboveFirst = applyFirst(source, tableToolChanges("insert-row-above", source, table, 1, 0)!)
+    expect(aboveFirst).toBe(["| A | B |", "| --- | --- |", "|  |  |", "| a | b |", "| c | d |"].join("\n"))
+    const aboveSecond = applyFirst(source, tableToolChanges("insert-row-above", source, table, 2, 0)!)
+    expect(aboveSecond).toBe(["| A | B |", "| --- | --- |", "| a | b |", "|  |  |", "| c | d |"].join("\n"))
+  })
+
+  it("inserts a column to the left of column 0 (piped and pipeless) and of inner columns", () => {
+    const { source, table } = model()
+    const leftOfZero = applyFirst(source, tableToolChanges("insert-col-left", source, table, 1, 0)!)
+    expect(leftOfZero).toBe(["|  | A | B |", "| --- | --- | --- |", "|  | a | b |"].join("\n"))
+    expect(model(leftOfZero).table.header.cells).toHaveLength(3)
+
+    const leftOfSecond = applyFirst(source, tableToolChanges("insert-col-left", source, table, 1, 1)!)
+    expect(leftOfSecond).toBe(["| A |  | B |", "| --- | --- | --- |", "| a |  | b |"].join("\n"))
+
+    const pipeless = ["A | B", "--- | ---", "a | b"].join("\n")
+    const pModel = model(pipeless)
+    const pipelessLeft = applyFirst(pModel.source, tableToolChanges("insert-col-left", pModel.source, pModel.table, 1, 0)!)
+    expect(model(pipelessLeft).table.header.cells).toHaveLength(3)
+    expect(model(pipelessLeft).table.rows[0].cells.map(c => c?.text)).toEqual(["", "a", "b"])
+  })
+
+  it("deletes the whole table and collapses one adjacent blank-line separator", () => {
+    const { source, table } = model()
+    expect(tableToolChanges("delete-table", source, table, 0, 0)).toEqual([{ from: 0, to: source.length, insert: "" }])
+    const del = (doc: string) => {
+      const from = doc.indexOf("| A")
+      const range = tableDeleteRange((a, b) => doc.slice(a, b), from, from + DOC.length, doc.length)
+      return doc.slice(0, range.from) + doc.slice(range.to)
+    }
+    expect(del(DOC)).toBe("")
+    expect(del(`${DOC}\n\nafter`)).toBe("after")
+    expect(del(`before\n\n${DOC}\n\nafter`)).toBe("before\n\nafter")
+    expect(del(`before\n${DOC}\n\nafter`)).toBe("before\n\nafter")
+    expect(del(`before\n\n${DOC}`)).toBe("before")
+    expect(del(`before\n${DOC}`)).toBe("before")
   })
 })
 

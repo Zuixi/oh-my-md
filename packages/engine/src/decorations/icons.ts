@@ -12,7 +12,10 @@ export type IconName =
   | "check"
   | "maximize-2"
   | "triangle-alert"
+  | "trash-2"
+  | "row-insert-top"
   | "row-insert-bottom"
+  | "column-insert-left"
   | "column-insert-right"
   | "row-remove"
   | "column-remove"
@@ -42,14 +45,26 @@ const LUCIDE: Partial<Record<IconName, string>> = {
     '<path d="M21 17H3"/><path d="M17 12H7"/><path d="M19 7H5"/>',
   "align-right":
     '<path d="M21 17H3"/><path d="M9 12h6"/><path d="M21 7H7"/>',
+  "trash-2":
+    '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>'
+    + '<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'
+    + '<path d="M10 11v6"/><path d="M14 11v6"/>',
 }
 
 /** Tabler Icons v3.46.0 outline（MIT）: row/column insert/remove —— Lucide 无此组图标 */
 const TABLER: Partial<Record<IconName, string>> = {
+  "row-insert-top":
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none"/>'
+    + '<path d="M4 18v-4a1 1 0 0 1 1 -1h14a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-14a1 1 0 0 1 -1 -1"/>'
+    + '<path d="M12 9v-4"/><path d="M10 7l4 0"/>',
   "row-insert-bottom":
     '<path stroke="none" d="M0 0h24v24H0z" fill="none"/>'
     + '<path d="M20 6v4a1 1 0 0 1 -1 1h-14a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h14a1 1 0 0 1 1 1"/>'
     + '<path d="M12 15l0 4"/><path d="M14 17l-4 0"/>',
+  "column-insert-left":
+    '<path stroke="none" d="M0 0h24v24H0z" fill="none"/>'
+    + '<path d="M14 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1"/>'
+    + '<path d="M5 12l4 0"/><path d="M7 10l0 4"/>',
   "column-insert-right":
     '<path stroke="none" d="M0 0h24v24H0z" fill="none"/>'
     + '<path d="M6 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1"/>'

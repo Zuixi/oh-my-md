@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest"
 import { ICON_NAMES, icon } from "../src/decorations/icons"
 
 describe("inline svg icons", () => {
-  it("vendors the thirteen open-source icons by name", () => {
+  it("vendors the sixteen open-source icons by name", () => {
     expect([...ICON_NAMES].sort()).toEqual([
       "align-center", "align-left", "align-right",
-      "check", "code", "column-insert-right", "column-remove", "copy",
-      "maximize-2", "pencil", "row-insert-bottom", "row-remove", "triangle-alert",
+      "check", "code", "column-insert-left", "column-insert-right", "column-remove", "copy",
+      "maximize-2", "pencil", "row-insert-bottom", "row-insert-top", "row-remove",
+      "trash-2", "triangle-alert",
     ])
   })
 

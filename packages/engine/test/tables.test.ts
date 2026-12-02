@@ -236,7 +236,7 @@ describe("tables", () => {
     const { widget, wrap, dispatches } = await mountTable(src)
     expect(widget.hasRowCol()).toBe(false)
     const buttons = [...wrap.querySelectorAll<HTMLButtonElement>(".omd-table-toolbar button")]
-    expect(buttons).toHaveLength(7)
+    expect(buttons).toHaveLength(10)
     expect(buttons.every(btn => btn.disabled)).toBe(true)
 
     // 未 hover 就点：没有目标格，绝不猜（不改源码、不派发事务）。

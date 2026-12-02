@@ -275,15 +275,17 @@ describe("block widget pipeline", () => {
     const dom = new TableWidget("| a |\n|---|\n| 1 |", 0, table).toDOM(view)
     await new Promise(resolve => setTimeout(resolve, 0))   // renderInto 走微任务
     const buttons = [...dom.querySelectorAll(".omd-table-toolbar button")] as HTMLElement[]
-    // 7 个工具按钮：3 个对齐 + 4 个结构（增删行/列）
-    expect(buttons).toHaveLength(7)
+    // 10 toolbar buttons: 3 alignments + 6 row/column operators + delete table
+    expect(buttons).toHaveLength(10)
     for (const btn of buttons) {
       expect(btn.querySelector("svg.omd-icon")).toBeTruthy()
       expect(btn.textContent).toBe("")
     }
     expect(buttons.map(btn => btn.getAttribute("aria-label"))).toEqual([
       "Align column left", "Align column center", "Align column right",
-      "Insert row below", "Insert column right", "Delete row", "Delete column",
+      "Insert row above", "Insert row below",
+      "Insert column left", "Insert column right",
+      "Delete row", "Delete column", "Delete table",
     ])
     dom.remove()
   })
