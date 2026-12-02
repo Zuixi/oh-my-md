@@ -34,6 +34,8 @@ test("typing inside a rendered cell edits the document and undo restores it byte
   await expect(page.locator(".omd-table-src")).toHaveCount(0)
   const before = await docText(page)
 
+  // The centre click is right of the text (caret at the end); go to the start for this contract.
+  await page.keyboard.press("Home")
   await page.keyboard.type("X")
   const typed = await docText(page)
   const lineOf = (text: string) => text.split("\n").find(line => line.includes("b0"))

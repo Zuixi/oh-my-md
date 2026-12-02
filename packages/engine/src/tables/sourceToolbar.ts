@@ -17,7 +17,7 @@ function sourceTableStartAt(state: EditorState, head: number): number | null {
   return revealed?.from === from && isTableShownAsSource(state, revealed.from, revealed.to) ? from : null
 }
 import { TABLE_TOOL_BUTTONS, tableToolChanges, type TableToolAction } from "./tools"
-import type { TableData } from "./model"
+import type { TableAlignment, TableData } from "./model"
 import { icon } from "../decorations/icons"
 
 // 源码态表格浮层工具栏。表格聚焦时整表以源码网格呈现、没有块 widget，渲染态工具栏
@@ -32,10 +32,14 @@ const TOOLBAR_OFFSET = 28
  */
 const OFFSCREEN_MARGIN = TOOLBAR_OFFSET
 
-/** 测量阶段算出的表格首行屏幕坐标（相对编辑器容器）。 */
+/** 测量阶段算出的表格首行屏幕坐标（相对编辑器容器）与目标格按钮状态。 */
 interface Placement {
   readonly top: number
   readonly left: number
+  readonly canInsertRowAbove: boolean
+  readonly canDeleteRow: boolean
+  readonly canDeleteCol: boolean
+  readonly align: TableAlignment
 }
 
 /**
@@ -51,6 +55,25 @@ interface Placement {
  *
  * 任何一步不过就返回 false，这里绝不重试或猜测。
  */
+/** Expand a full-table delete across one adjacent blank-line separator so no orphan gap remains. */
+export function tableDeleteRange(
+  sliceDoc: (from: number, to: number) => string,
+  from: number,
+  to: number,
+  docLength?: number,
+): { from: number; to: number } {
+  const afterEnd = docLength === undefined ? to + 2 : Math.min(docLength, to + 2)
+  const after = sliceDoc(to, afterEnd)
+  const before = sliceDoc(Math.max(0, from - 2), from)
+  if (after.startsWith("\n\n")) {
+    return { from, to: to + (from === 0 || before.endsWith("\n\n") ? 2 : 1) }
+  }
+  if (after.startsWith("\n")) return { from, to: to + 1 }
+  if (before.endsWith("\n\n")) return { from: from - 2, to }
+  if (before.endsWith("\n")) return { from: from - 1, to }
+  return { from, to }
+}
+
 export function applyTableToolAt(
   view: EditorView,
   from: number,
@@ -65,6 +88,16 @@ export function applyTableToolAt(
   if (view.state.sliceDoc(from, from + source.length) !== source) return false
   const changes = tableToolChanges(act, source, table, row, col)
   if (!changes) return false
+  if (act === "delete-table") {
+    const range = tableDeleteRange(
+      (a, b) => view.state.sliceDoc(a, b),
+      from,
+      from + source.length,
+      view.state.doc?.length,
+    )
+    view.dispatch({ changes: { from: range.from, to: range.to, insert: "" } })
+    return true
+  }
   view.dispatch({
     changes: changes.map(c => ({ from: from + c.from, to: from + c.to, insert: c.insert })),
   })
@@ -149,9 +182,17 @@ export const tableSourceToolbar = ViewPlugin.fromClass(class {
           // ViewUpdate 的极端情况仍可能残留旧坐标 —— 真实 WebView 里滚动必有
           // viewportChanged update，需要人工 QA 确认（见 task-7-report）。
           if (coords.top < host.top - OFFSCREEN_MARGIN || coords.top > host.bottom) return null
+          const hit = cellAt(state, state.selection.main.head)
+          const row = hit?.slot.row ?? 0
+          const col = hit?.slot.col ?? 0
+          const data = hit?.table.data
           return {
             top: Math.max(0, coords.top - host.top - TOOLBAR_OFFSET),
             left: coords.left - host.left,
+            canInsertRowAbove: hit !== null && row > 0,
+            canDeleteRow: data !== undefined && data.rows.length > 1 && row > 0,
+            canDeleteCol: data !== undefined && data.header.cells.length > 1,
+            align: data?.aligns[col] ?? "",
           }
         } catch {
           return null
@@ -165,6 +206,15 @@ export const tableSourceToolbar = ViewPlugin.fromClass(class {
         this.dom.hidden = false
         this.dom.style.top = `${placement.top}px`
         this.dom.style.left = `${placement.left}px`
+        for (const btn of this.dom.querySelectorAll<HTMLButtonElement>("button")) {
+          const act = btn.dataset.act
+          btn.disabled = (act === "insert-row-above" && !placement.canInsertRowAbove)
+            || (act === "delete-row" && !placement.canDeleteRow)
+            || (act === "delete-col" && !placement.canDeleteCol)
+          if (act === "align-left" || act === "align-center" || act === "align-right") {
+            btn.classList.toggle("omd-table-tool-active", act === `align-${placement.align}`)
+          }
+        }
       },
     })
   }

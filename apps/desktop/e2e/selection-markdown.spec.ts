@@ -785,6 +785,7 @@ test("keyboard selection and double-click inside an open table cell paint .omd-t
   const cell = page.locator(".omd-table tbody td").first()
   await cell.click()
   await expect(page.locator(".omd-table-cell-input")).toHaveCount(1)
+  await page.keyboard.press("Home")
   await page.keyboard.press("Shift+ArrowRight")
   await page.keyboard.press("Shift+ArrowRight")
   await expect(page.locator(".omd-table-cell-selected").first()).toBeVisible()

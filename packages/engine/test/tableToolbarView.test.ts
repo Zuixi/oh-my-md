@@ -180,4 +180,39 @@ describe("rendered table toolbar", () => {
       expect(errors.map(String)).toEqual([])
     } finally { view.destroy() }
   })
+
+  it("enables the toolbar from an active cell without pointer hover and disables header-only invalid actions", async () => {
+    const doc = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\ntail"
+    const { view, errors } = makeView(doc)
+    try {
+      const th = await waitFor(".omd-table thead th", view)
+      expect(th).toBeTruthy()
+      th!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
+      expect((view.dom.querySelector("[data-act='insert-row']") as HTMLButtonElement).disabled).toBe(false)
+      expect((view.dom.querySelector("[data-act='insert-col-left']") as HTMLButtonElement).disabled).toBe(false)
+      expect((view.dom.querySelector("[data-act='insert-row-above']") as HTMLButtonElement).disabled).toBe(true)
+      expect((view.dom.querySelector("[data-act='delete-row']") as HTMLButtonElement).disabled).toBe(true)
+      expect((view.dom.querySelector("[data-act='delete-table']") as HTMLButtonElement).disabled).toBe(false)
+
+      const td = view.dom.querySelector(".omd-table tbody td")!
+      td.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
+      expect((view.dom.querySelector("[data-act='insert-row-above']") as HTMLButtonElement).disabled).toBe(false)
+      expect((view.dom.querySelector("[data-act='delete-row']") as HTMLButtonElement).disabled).toBe(false)
+      expect(errors.map(String)).toEqual([])
+    } finally { view.destroy() }
+  })
+
+  it("deletes the entire table cleanly in one transaction", async () => {
+    const doc = "before\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\ntail"
+    const { view, errors, count } = makeInteractView(doc)
+    try {
+      await hoverCell(view, ".omd-table tbody td", 0)
+      const before = count()
+      clickTool(view, 0, "delete-table")
+      await tick()
+      expect(count() - before).toBe(1)
+      expect(view.state.doc.toString()).toBe("before\n\ntail")
+      expect(errors.map(String)).toEqual([])
+    } finally { view.destroy() }
+  })
 })

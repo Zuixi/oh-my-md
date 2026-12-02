@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { EditorState, type TransactionSpec } from "@codemirror/state"
 import {
-  exitTableSpec, tableNextCellSpec, tableNextRowSpec, tablePrevCellSpec,
+  exitTableSpec, tableCellBreakSpec, tableNextCellSpec, tableNextRowSpec, tablePrevCellSpec,
 } from "../src/format/tableKeymap"
 import { markdownLanguageSupport } from "../src/parse/markdown"
 import { makeState } from "./helpers"
@@ -105,6 +105,33 @@ describe("exitTableSpec", () => {
 
   it("returns null outside a table", () => {
     expect(exitTableSpec(stateAt("after"))).toBeNull()
+  })
+})
+
+describe("tableCellBreakSpec", () => {
+  it("inserts <br> at the caret inside a source-mode cell and advances the caret past it", () => {
+    const state = stateAt("a |")
+    const next = state.update(tableCellBreakSpec(state)!).state
+    expect(next.doc.toString()).toContain("| <br>a | b |")
+    expect(next.selection.main.head).toBe(DOC.indexOf("a |") + "<br>".length)
+  })
+
+  it("replaces an intra-cell selection with <br>", () => {
+    const pos = DOC.indexOf("a |")
+    const state = makeState(DOC).update({ selection: { anchor: pos, head: pos + 1 } }).state
+    const next = state.update(tableCellBreakSpec(state)!).state
+    expect(next.doc.toString()).toContain("| <br> | b |")
+  })
+
+  it("consumes Shift-Enter on a delimiter row without inserting a raw newline", () => {
+    const pos = DOC.indexOf("---") + 1
+    const state = makeState(DOC).update({ selection: { anchor: pos } }).state
+    const spec = tableCellBreakSpec(state)!
+    expect(spec.changes).toBeUndefined()
+  })
+
+  it("returns null outside a table", () => {
+    expect(tableCellBreakSpec(stateAt("after"))).toBeNull()
   })
 })
 

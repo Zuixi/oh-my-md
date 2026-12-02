@@ -170,6 +170,7 @@ export function deleteTableRow(
   return [{ from, to, insert: "" }]
 }
 
+/** Insert a new column after `afterColumn` (0-based). */
 export function insertTableColumn(
   source: string,
   table: TableData,
@@ -215,6 +216,40 @@ export function insertTableColumn(
   if (!insertAfter(table.delimiter, table.delimiter.trailingPipe ? MARKER_PIPED : MARKER_NO_PIPE)) return null
   for (const row of table.rows) if (!insertAfter(row, BLANK_CELL)) return null
   return changes.sort((a, b) => a.from - b.from)
+}
+
+/** Insert a new column immediately to the left of `column` (0-based). */
+export function insertTableColumnBefore(
+  source: string,
+  table: TableData,
+  column: number,
+): readonly TableSourceChange[] | null {
+  const cols = table.header.cells.length
+  if (cols === 0 || column < 0 || column >= cols) return null
+  if (column > 0) return insertTableColumn(source, table, column - 1)
+  if (!tableSourceMatches(source, table)) return null
+
+  const changes: TableSourceChange[] = []
+  const prepend = (row: TableRowData, fill: string): boolean => {
+    const first = row.cells[0]
+    if (!first) return false
+    // Always include a leading pipe when prepending an empty leftmost slot so GFM does not
+    // reinterpret `  | A` on a pipeless row as a leading-pipe row and drop the new column.
+    changes.push({ from: row.from, to: first.from, insert: `|${fill}| ` })
+    return true
+  }
+  if (!prepend(table.header, BLANK_CELL)) return null
+  if (!prepend(table.delimiter, MARKER_PIPED)) return null
+  for (const row of table.rows) if (!prepend(row, BLANK_CELL)) return null
+  return changes.sort((a, b) => a.from - b.from)
+}
+
+export function deleteTable(
+  source: string,
+  table: TableData,
+): readonly TableSourceChange[] | null {
+  if (!tableSourceMatches(source, table)) return null
+  return [{ from: 0, to: source.length, insert: "" }]
 }
 
 export function deleteTableColumn(

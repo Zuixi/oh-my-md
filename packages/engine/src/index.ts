@@ -26,6 +26,7 @@ import { fenceKeymap } from "./format/fences"
 import { codeIndentKeymap, codeLineKeymap } from "./format/codeLines"
 import { tableKeymap } from "./format/tableKeymap"
 import { experimentalTableDirectEdit } from "./tables/directEdit"
+import { tableSelectionGuard } from "./tables/selectionGuard"
 import { tableSourceRevealed } from "./tables/sourceReveal"
 import { tableSourceToolbar } from "./tables/sourceToolbar"
 import { caretClampHandlers, caretClampKeymap } from "./navigation/caretClamp"
@@ -300,6 +301,7 @@ export function editorExtensions(options: EngineOptions = {}) {
     // 哪张表被展开成源码。挂在 livePreviewCompartment 之外，切到全局源码模式
     // 不会丢掉；全局源码模式没有 live 装饰，字段空转。
     tableSourceRevealed,
+    tableSelectionGuard,
     ...(directEdit ? [experimentalTableDirectEdit, tableCaretFollower, tableDirectEditEnabled.of(true)] : []),
     livePreviewCompartment.of(live ? livePreviewExt() : []),
     // 源码态表格浮层工具栏：聚焦表格时整表以源码网格呈现、没有块 widget，

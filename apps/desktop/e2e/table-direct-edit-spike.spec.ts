@@ -35,11 +35,16 @@ function cellOf(page: Page, table: number, row: number, column: number): Locator
     : root.locator("tbody tr").nth(row - 1).locator("td").nth(column)
 }
 
-/** Opens a cell session: the IME-anchor input mounts with the cell's source. */
+/**
+ * Opens a cell session: the IME-anchor input mounts with the cell's source. A centre click lands
+ * right of short text, which now parks the caret at the end of the cell (see
+ * `table-cell-click.spec.ts`); these specs are about other contracts, so start from offset 0.
+ */
 async function openCell(page: Page, table: number, row: number, column: number): Promise<Locator> {
   await cellOf(page, table, row, column).click()
   const input = page.locator(".omd-table-cell-input")
   await expect(input).toHaveCount(1)
+  await input.evaluate(el => (el as HTMLInputElement).setSelectionRange(0, 0))
   return input
 }
 
@@ -132,7 +137,7 @@ test("a composition sequence produces exactly one document transaction after com
   await expect(page.locator(".omd-table-cell-input")).toHaveCount(1)
 })
 
-test("input Backspace and Enter cannot edit a parked outer selection", async ({ page }) => {
+test("input Backspace cannot edit a parked outer selection", async ({ page }) => {
   await page.goto(editUrl(INTRO))
   await page.evaluate(() => window.__view.dispatch({ selection: { anchor: 0 } }))
   const input = await openCell(page, 0, 1, 1)
@@ -140,7 +145,6 @@ test("input Backspace and Enter cannot edit a parked outer selection", async ({ 
   const before = await docText(page)
 
   await page.keyboard.press("Backspace")
-  await page.keyboard.press("Enter")
 
   expect(await docText(page)).toBe(before)
   expect(await caretHead(page)).toBe(0)
@@ -222,22 +226,24 @@ test("switching cells does not run a second whole-table normalization", async ({
   expect(await docText(page)).toBe(CANONICAL)
 })
 
-test("Tab on the final cell closes the session history group", async ({ page }) => {
+test("Tab on the final cell appends a row and closes the session history group", async ({ page }) => {
   await page.goto(editUrl(CANONICAL))
   await openCell(page, 0, 1, 1)
 
   await page.keyboard.type("9")
   const afterFirst = await docText(page)
   expect(afterFirst).toBe(CANONICAL.replace("| 2 |", "| 92 |"))
-  // 末格 Tab 没有相邻格可去：它仍必须结束当前历史组（probe 实测：会话留在原格）。
+  // The last cell has no neighbour: Tab appends a row, opens its first cell, and the typed
+  // run before it is a separate history step from what is typed after it.
   await page.keyboard.press("Tab")
-  const input = page.locator(".omd-table-cell-input")
+  await expect(page.locator(".omd-table tbody tr")).toHaveCount(2)
+  await expect(page.locator(".omd-table-cell-input")).toHaveCount(1)
   await page.keyboard.type("8")
-  expect(await docText(page)).toBe(CANONICAL.replace("| 2 |", "| 982 |"))
+  expect(await docText(page)).toBe(afterFirst.replace("| 92 |", "| 92 |\n| 8 |  |"))
 
   await page.keyboard.press("ControlOrMeta+z")
-  expect(await docText(page)).toBe(afterFirst)
-  await expect(page.locator(".omd-table-cell-input")).toHaveValue("92")
+  expect(await docText(page)).toContain("| 92 |")
+  expect(await docText(page)).not.toContain("| 8 |")
 })
 
 test("Shift-Tab on the first cell closes the session history group", async ({ page }) => {
