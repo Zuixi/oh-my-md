@@ -1,7 +1,7 @@
 {
   "name": "oh-my-md",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.8",
   "packageManager": "pnpm@11.22.0",
   "scripts": {
     "dev": "node scripts/task.mjs dev",

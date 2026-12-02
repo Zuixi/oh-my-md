@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented here, generated from conventional commits.
 
+## v0.1.8 - 2026-12-02
+
+### Features
+
+- **Table cell editing & keyboard workflow**: Added full in-cell keyboard navigation (`Enter` moves down and exits after the last row, `Shift+Enter` inserts `<br>` line breaks in both Live Preview and Source Mode, `Tab` past the final cell appends a new row, `ArrowUp`/`ArrowDown` step across `<br>` lines before crossing rows, `ArrowLeft`/`ArrowRight` cross cell edges, `Escape` returns focus cleanly while respecting active IME composition, and `Ctrl+Y` redo support) (#95).
+- **Table toolbar & layout improvements**: Added Insert Row Above, Insert Column Left (supporting piped and pipeless tables), and Delete Table controls, synchronized toolbar targets and disabled states with active cells and the floating source toolbar, and preserved full single-line height on empty cells and appended rows (#95).
+- **Mermaid rendering & full-screen zoom UX**: Added WCAG-accessible light/dark Mermaid palettes, scrolling figure cards with a pinned top-right toolbar (zoom, copy source, view source), localized empty/loading/syntax-error states, and a seamless full-screen zoom canvas with fine wheel zoom (`Shift`) and fit-width (`W`) (#94).
+
+### Bug Fixes & Engineering
+
+- **Table cell click placement & selection guards**: Clicking trailing space past plain or formatted text now lands at the cell end via native `caretPositionFromPoint` and per-line `getClientRects()` geometry; editing or pasting over partial rendered-table selections preserves pipes and converts pasted newlines to `<br>` while full-table selections (`Ctrl+A` + Delete) delete the table normally; preserved raw cell padding on first edit (#95).
+- **Offline KaTeX export**: Embedded KaTeX CSS and single `woff2` font data URLs inline during export (omitted when the document contains no math) so exported HTML/PDF renders math reliably offline (#94).
+
+---
+
+### 新功能 (Features)
+
+- **表格单元格直接编辑与键盘流升级**：补齐实时预览单元格完整键盘操作（`Enter` 下移/末行退出、`Shift+Enter` 在实时预览与源码态均支持格内 `<br>` 换行、末格 `Tab` 自动追加新行、`↑`/`↓` 优先在多行 `<br>` 格内移动再跨表行、`←`/`→` 边缘跨格、`Escape` 归还编辑器焦点并保护中文 IME 组词、支持 `Ctrl+Y` 重做）(#95)。
+- **表格工具栏与空行排版增强**：新增「上方插入行」「左侧插入列（兼容无首尾竖线表格）」与「删除整表」操作，支持由当前编辑格同步激活工具栏与源码态浮层按钮禁用态，修复空单元格及新追加空行高度塌陷问题 (#95)。
+- **Mermaid 渲染与全屏缩放体验升级**：新增无障碍明暗配色方案、带右上角固定工具栏（缩放、复制源码、查看源码）的图表卡片、多语言空态/骨架屏/语法错误提示，以及支持精细滚轮缩放（`Shift`）与适应宽度（`W`）的无边框全屏缩放画布 (#94)。
+
+### 问题修复与工程化 (Bug Fixes & Engineering)
+
+- **表格点击落点精准化与选区防破坏守卫**：改用浏览器原生 `caretPositionFromPoint` 与逐行 `getClientRects()` 几何定位，修复点击普通或格式化文本右侧空白时光标误跳回格首的问题；跨格或表外拖入的局部选区输入/删除/粘贴自动保护竖线并将粘贴换行转为 `<br>`，全选整表删除正常放行；修复首次格内编辑丢失原始空白的问题 (#95)。
+- **离线 KaTeX 导出修复**：导出时按需内联 KaTeX 样式与 `woff2` 字体（无公式文档自动省略），确保离线 HTML/PDF 导出正确显示数学公式 (#94)。
+
 ## v0.1.7 - 2026-11-30
 
 ### Features
