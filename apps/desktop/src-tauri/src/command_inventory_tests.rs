@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const INVENTORY: &str = include_str!("../security/command-inventory.toml");
 const LIB_RS: &str = include_str!("lib.rs");
+const MENU_RS: &str = include_str!("menu.rs");
+const WINDOWS_RS: &str = include_str!("windows.rs");
 
 const HANDLER_OPEN: &str = "tauri::generate_handler![";
 /// Section headers this parser understands.
@@ -219,6 +221,143 @@ fn the_migration_allowlist_never_grows() {
         .migration_allowlist
         .iter()
         .all(|name| inventory.classes.get(name) == Some(&CommandClass::ScopedIo)));
+}
+
+#[test]
+fn window_creation_command_is_async_to_avoid_webview2_reentrancy_deadlock() {
+    // On Windows, a synchronous `#[tauri::command]` runs inline inside
+    // WebView2's `WebMessageReceived` callback; calling
+    // `WebviewWindowBuilder::build` there deadlocks `wait_with_pump` (wry#583).
+    assert!(
+        tauri_command_is_async(LIB_RS, "create_editor_window"),
+        "`create_editor_window` in lib.rs must be an `async fn` `#[tauri::command]` (wry#583)"
+    );
+}
+
+#[test]
+fn event_callbacks_never_call_synchronous_create_editor_window() {
+    // Native event callbacks (`on_menu_event`, single-instance `WM_COPYDATA`,
+    // macOS `Opened`/`Reopen`) run on the main thread and must create windows
+    // through `spawn_editor_window`, never synchronously (wry#583).
+    let menu_code = strip_rust_comments(MENU_RS);
+    assert!(
+        !menu_code.contains("create_editor_window("),
+        "menu.rs must use `spawn_editor_window` instead of synchronous `create_editor_window`"
+    );
+
+    let windows_code = strip_rust_comments(WINDOWS_RS);
+    for fn_name in ["pub fn route_open_file(", "pub fn ensure_window("] {
+        let body = fn_slice(&windows_code, fn_name)
+            .unwrap_or_else(|| panic!("expected `{fn_name}` in windows.rs"));
+        assert!(
+            !body.contains("create_editor_window("),
+            "`{fn_name}` in windows.rs must use `spawn_editor_window`, not synchronous `create_editor_window`"
+        );
+    }
+}
+
+#[test]
+fn tauri_command_async_checker_handles_comments_and_rejects_sync_commands() {
+    let async_src = "#[tauri::command]\n/* note */\nasync fn create_editor_window() {}\n";
+    assert!(tauri_command_is_async(async_src, "create_editor_window"));
+
+    let sync_src =
+        "#[tauri::command]\nfn create_editor_window() {}\n// async fn create_editor_window(\n";
+    assert!(!tauri_command_is_async(sync_src, "create_editor_window"));
+
+    let plain_helper = "async fn create_editor_window() {}\n";
+    assert!(!tauri_command_is_async(
+        plain_helper,
+        "create_editor_window"
+    ));
+}
+
+fn strip_rust_comments(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    let mut block_depth = 0usize;
+    while i < bytes.len() {
+        if block_depth > 0 {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth += 1;
+                i += 2;
+            } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            block_depth = 1;
+            i += 2;
+            continue;
+        }
+        let ch = source[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn tauri_command_is_async(source: &str, name: &str) -> bool {
+    let stripped = strip_rust_comments(source);
+    let target = format!("async fn {name}(");
+    let mut saw_command_attr = false;
+    for raw in stripped.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "#[tauri::command]" {
+            saw_command_attr = true;
+            continue;
+        }
+        if saw_command_attr {
+            if line.starts_with("#[") {
+                continue;
+            }
+            if line.contains(&target) {
+                return true;
+            }
+            saw_command_attr = false;
+        }
+    }
+    false
+}
+
+fn fn_slice<'a>(code: &'a str, signature_prefix: &str) -> Option<&'a str> {
+    let start = code.find(signature_prefix)?;
+    let rest = &code[start..];
+    let mut depth = 0usize;
+    let mut seen_open = false;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '{' => {
+                depth += 1;
+                seen_open = true;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if seen_open && depth == 0 {
+                    return Some(&rest[..=idx]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[test]

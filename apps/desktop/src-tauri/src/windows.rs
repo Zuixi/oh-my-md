@@ -4,7 +4,7 @@
 //! itself so behavior is unit-testable on any host.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 use tauri::{Emitter, Manager};
@@ -42,6 +42,10 @@ pub struct WindowRegistry {
     labels: Vec<String>,
     mru: Vec<String>,
     metas: HashMap<String, WindowMeta>,
+    /// Labels reserved on the calling thread for an off-thread `spawn_editor_window`
+    /// whose webview has not yet attached. Routing hits these as pending targets so
+    /// a multi-file open burst coalesces into one window instead of spawning N.
+    pending_creates: HashSet<String>,
     counter: u64,
 }
 
@@ -64,6 +68,7 @@ impl WindowRegistry {
         self.labels.retain(|l| l != label);
         self.mru.retain(|l| l != label);
         self.metas.remove(label);
+        self.pending_creates.remove(label);
     }
 
     pub fn note_focused(&mut self, label: &str) {
@@ -80,6 +85,41 @@ impl WindowRegistry {
 
     pub fn next_label(&self) -> String {
         format!("editor-{}", self.counter + 1)
+    }
+
+    /// Atomically reserves a label before `WebviewWindowBuilder::build()` runs.
+    /// Concurrent async window creations otherwise read the same `next_label()`
+    /// and collide on `"editor-N"`. Rejects an already-registered explicit
+    /// label so a duplicate request can never roll back an existing window's
+    /// state. Callers must call `rollback_failed_window` on pre-build or
+    /// enqueue failures.
+    pub fn reserve_label(&mut self, requested: Option<&str>) -> Result<String, String> {
+        if let Some(label) = requested {
+            if self.labels.iter().any(|l| l == label) {
+                return Err(format!("window label already registered: {label}"));
+            }
+            self.register(label);
+            return Ok(label.to_string());
+        }
+        let label = self.next_label();
+        self.register(&label);
+        Ok(label)
+    }
+
+    /// Reserves a label for an asynchronous off-thread window build and marks
+    /// it pending until `build()` attaches the handle (or rolls back on error).
+    pub fn reserve_pending_label(&mut self, requested: Option<&str>) -> Result<String, String> {
+        let label = self.reserve_label(requested)?;
+        self.pending_creates.insert(label.clone());
+        Ok(label)
+    }
+
+    pub fn clear_pending_create(&mut self, label: &str) {
+        self.pending_creates.remove(label);
+    }
+
+    pub fn is_pending_create(&self, label: &str) -> bool {
+        self.pending_creates.contains(label)
     }
 
     pub fn set_meta(&mut self, label: &str, meta: WindowMeta) {
@@ -255,24 +295,60 @@ pub struct CreateWindowOptions {
     pub maximized: bool,
 }
 
-/// Creates an editor window, registers it, and queues any initial opens.
-/// Called by the `new-window` menu item now; window restore (later tasks)
-/// supplies a session label/bounds/paths instead of the defaults.
-pub fn create_editor_window<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    opts: &CreateWindowOptions,
-) -> tauri::Result<String> {
-    let label = opts.label.clone().unwrap_or_else(|| {
+/// Reverts pre-build window side effects (`auth_scope` and pending open queue).
+/// Kept separate from `WindowRegistry::unregister` so callers drop the registry
+/// mutex before touching other global locks.
+fn rollback_window_side_effects(label: &str) {
+    crate::auth_scope::revoke_window(label);
+    drop_pending(label);
+}
+
+fn rollback_failed_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str) {
+    {
         let registry = app.state::<Mutex<WindowRegistry>>();
-        let guard = registry.lock().unwrap_or_else(|e| e.into_inner());
-        guard.next_label()
-    });
+        registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unregister(label);
+    }
+    rollback_window_side_effects(label);
+}
+
+/// Authorizes and queues trusted native initial opens for `label` before its
+/// webview can mount and drain `take_pending`.
+fn prime_trusted_initial_opens(label: &str, initial_paths: &[String]) {
+    for path in initial_paths {
+        if let Err(error) =
+            crate::auth_scope::authorize_document_file(label, std::path::Path::new(path))
+        {
+            log::warn!("initial open authorization failed: {error}");
+        }
+        queue_open_file(label, path);
+    }
+}
+
+/// Builds the native window for an already-reserved `label`. Must not run
+/// synchronously inside a WebView2 IPC or Win32 event callback on Windows
+/// (wry#583); callers outside `.setup()` run via `spawn_blocking`.
+///
+/// Off the main thread, `builder.build()` returns once `CreateWindow` is
+/// enqueued on the event loop; `rollback_failed_window` therefore handles
+/// pre-build and enqueue failures (not asynchronous native creation failures
+/// that happen later on the event-loop thread).
+fn build_editor_window<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+    opts: &CreateWindowOptions,
+) -> tauri::Result<()> {
+    let theme = crate::startup_window_theme(&crate::workspace::get_settings().unwrap_or_default());
     let mut builder =
-        tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()))
-            .title("oh-my-md");
-    // WebView2 全局姿态：HideCursorWhileTyping 修“键入时隐藏指针”把光标藏进另存为对话框；
-    // msWebOOUI/msPdfOOUI/msSmartScreenProtection 关 WebView2 内嵌下载/PDF UI 与信誉检查，
-    // 对本地编辑器无意义但属全局放宽（对所有导航生效），改动前先在 Windows 实机复核。
+        tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))
+            .title("oh-my-md")
+            .theme(theme);
+    // Match `main`'s WebView2 browser flags so secondary windows reuse the same
+    // environment: HideCursorWhileTyping keeps the pointer visible in Save-As
+    // dialogs, and disabling msWebOOUI/msPdfOOUI/msSmartScreenProtection trims
+    // browser UI unnecessary for a local editor (re-verify on Windows before changing).
     #[cfg(target_os = "windows")]
     if let Some(args) = &app.config().app.windows[0].additional_browser_args {
         builder = builder.additional_browser_args(args);
@@ -287,70 +363,183 @@ pub fn create_editor_window<R: tauri::Runtime>(
         None => builder = builder.inner_size(800.0, 600.0),
     }
     builder = builder.maximized(opts.maximized);
-    let window = builder.build()?;
-    // Match the no-flash startup theme (same source of truth as setup):
-    // "system"/missing → None keeps following the OS appearance.
-    if let Err(e) = window.set_theme(crate::startup_window_theme(
-        &crate::workspace::get_settings().unwrap_or_default(),
-    )) {
-        log::warn!("new window theme failed: {e}");
+    if let Err(error) = builder.build() {
+        rollback_failed_window(app, label);
+        return Err(error);
     }
-    {
+    Ok(())
+}
+
+/// Creates an editor window, reserving its label and priming any trusted native
+/// initial opens before building so the new webview never races `take_pending`.
+/// Safe to call directly in `.setup()`; event callbacks must use
+/// [`spawn_editor_window`] so Windows never re-enters WebView2/Win32 loops.
+pub fn create_editor_window<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    opts: &CreateWindowOptions,
+) -> tauri::Result<String> {
+    let label = {
         let registry = app.state::<Mutex<WindowRegistry>>();
-        registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .register(&label);
+        let mut guard = registry.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reserve_label(opts.label.as_deref()).map_err(|_| {
+            tauri::Error::WindowLabelAlreadyExists(opts.label.clone().unwrap_or_default())
+        })?
+    };
+    prime_trusted_initial_opens(&label, &opts.initial_paths);
+    build_editor_window(app, &label, opts)?;
+    Ok(label)
+}
+
+/// Creates an editor window requested by an existing renderer window via IPC.
+/// Validates caller authority before reserving a label, copies grants and
+/// queues `paths` before `build()`, and rolls back pre-build/enqueue failures.
+pub fn create_editor_window_for_caller<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    caller: &str,
+    paths: &[String],
+) -> Result<String, String> {
+    // Pre-validate before reserving so a refused handoff never advances the
+    // label counter; `copy_authorized_files_to_window` re-validates atomically
+    // in case the caller window was revoked concurrently.
+    for path in paths {
+        crate::auth_scope::assert_file_or_workspace_authorized(Some(caller), Path::new(path))?;
     }
-    for path in &opts.initial_paths {
-        // The new window's own scope starts empty: the path the caller handed
-        // over must be granted here, or the tab it opens could never be read.
-        if let Err(error) =
-            crate::auth_scope::authorize_document_file(&label, std::path::Path::new(path))
-        {
-            log::warn!("initial open authorization failed: {error}");
-        }
+    let label = {
+        let registry = app.state::<Mutex<WindowRegistry>>();
+        let mut guard = registry.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reserve_label(None)?
+    };
+    if let Err(error) = crate::auth_scope::copy_authorized_files_to_window(caller, &label, paths) {
+        rollback_failed_window(app, &label);
+        return Err(error);
+    }
+    for path in paths {
         queue_open_file(&label, path);
     }
+    build_editor_window(app, &label, &CreateWindowOptions::default())
+        .map_err(|error| error.to_string())?;
     Ok(label)
+}
+
+/// Spawns editor-window creation off the event-loop thread. Reserves the label
+/// and primes initial opens synchronously on the calling thread so rapid native
+/// bursts (macOS `RunEvent::Opened`, multi-arg `single_instance`, repeated Dock
+/// clicks) immediately see the in-flight window instead of spawning duplicates.
+pub fn spawn_editor_window<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    opts: CreateWindowOptions,
+) {
+    let label = {
+        let registry = app.state::<Mutex<WindowRegistry>>();
+        let mut guard = registry.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.reserve_pending_label(opts.label.as_deref()) {
+            Ok(label) => label,
+            Err(error) => {
+                log::warn!("create editor window failed: {error}");
+                return;
+            }
+        }
+    };
+    prime_trusted_initial_opens(&label, &opts.initial_paths);
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || match build_editor_window(&app, &label, &opts) {
+        Ok(()) => {
+            let registry = app.state::<Mutex<WindowRegistry>>();
+            registry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_pending_create(&label);
+        }
+        Err(error) => log::warn!("create editor window failed: {error}"),
+    });
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OpenFileRoute {
+    LiveWindow(String),
+    PendingWindow(String),
+    SpawnNew,
+}
+
+fn decide_open_file_route(
+    registry: &WindowRegistry,
+    path: &str,
+    mut is_live: impl FnMut(&str) -> bool,
+) -> OpenFileRoute {
+    let target = pick_window(registry, path)
+        .map(str::to_string)
+        .or_else(|| registry.focused().map(str::to_string));
+    match target {
+        Some(label) if is_live(&label) => OpenFileRoute::LiveWindow(label),
+        Some(label) if registry.is_pending_create(&label) => OpenFileRoute::PendingWindow(label),
+        _ => OpenFileRoute::SpawnNew,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EnsureWindowAction {
+    FocusLive(String),
+    WaitPending,
+    SpawnNew,
+}
+
+fn decide_ensure_window(
+    registry: &WindowRegistry,
+    mut is_live: impl FnMut(&str) -> bool,
+) -> EnsureWindowAction {
+    match registry.focused().map(str::to_string) {
+        Some(label) if is_live(&label) => EnsureWindowAction::FocusLive(label),
+        Some(label) if registry.is_pending_create(&label) => EnsureWindowAction::WaitPending,
+        _ => EnsureWindowAction::SpawnNew,
+    }
 }
 
 /// Routes one open-file request to the best window: the pick_window score,
 /// falling back to the focused (MRU) window when nothing scores. The chosen
 /// window is shown and focused, the path is queued (the webview may not have
 /// its listener registered yet), and a targeted event pokes already-running
-/// webviews. With no live window at all (macOS after closing everything), a
-/// new window is created carrying the file as its initial tab.
+/// webviews. With an in-flight window creation already reserved, the path
+/// joins that window's queue instead of spawning a second window; with no live
+/// or pending window at all, a new window is spawned carrying the file.
 pub fn route_open_file(app: &tauri::AppHandle, path: &str) {
-    let target = {
+    let decision = {
         let registry = app.state::<Mutex<WindowRegistry>>();
         let guard = registry.lock().unwrap_or_else(|e| e.into_inner());
-        pick_window(&guard, path)
-            .map(str::to_string)
-            .or_else(|| guard.focused().map(str::to_string))
+        decide_open_file_route(&guard, path, |label| {
+            app.get_webview_window(label).is_some()
+        })
     };
-    match target.and_then(|label| app.get_webview_window(&label)) {
-        Some(window) => {
-            let _ = window.show();
-            let _ = window.set_focus();
-            // OS open / single-instance / drag-drop routed a path the user did
-            // not pick through this window's dialog, so the grant happens here,
-            // on the trusted Rust side.
-            if let Err(error) = crate::auth_scope::authorize_document_file(
-                window.label(),
-                std::path::Path::new(path),
-            ) {
+    match decision {
+        OpenFileRoute::LiveWindow(label) => {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.show();
+                let _ = window.set_focus();
+                // OS open / single-instance / drag-drop routed a path the user did
+                // not pick through this window's dialog, so the grant happens here,
+                // on the trusted Rust side.
+                if let Err(error) = crate::auth_scope::authorize_document_file(
+                    window.label(),
+                    std::path::Path::new(path),
+                ) {
+                    log::warn!("open-file authorization failed: {error}");
+                }
+                queue_open_file(window.label(), path);
+                let _ = app.emit_to(window.label(), OPEN_FILE_EVENT, path);
+            }
+        }
+        OpenFileRoute::PendingWindow(label) => {
+            if let Err(error) =
+                crate::auth_scope::authorize_document_file(&label, std::path::Path::new(path))
+            {
                 log::warn!("open-file authorization failed: {error}");
             }
-            queue_open_file(window.label(), path);
-            let _ = app.emit_to(window.label(), OPEN_FILE_EVENT, path);
+            queue_open_file(&label, path);
         }
-        None => {
-            // No window at all (macOS after closing all): open a new one
-            // carrying the file as its initial tab.
-            let _ = create_editor_window(
+        OpenFileRoute::SpawnNew => {
+            // No live or in-flight window: spawn off the event-loop thread.
+            spawn_editor_window(
                 app,
-                &CreateWindowOptions {
+                CreateWindowOptions {
                     initial_paths: vec![path.to_string()],
                     ..Default::default()
                 },
@@ -363,17 +552,23 @@ pub fn route_open_file(app: &tauri::AppHandle, path: &str) {
 /// Used by no-arg second launches and the macOS dock-icon Reopen event,
 /// where there is no file to route but the user expects a visible window.
 pub fn ensure_window(app: &tauri::AppHandle) {
-    let focused = {
+    let action = {
         let registry = app.state::<Mutex<WindowRegistry>>();
         let guard = registry.lock().unwrap_or_else(|e| e.into_inner());
-        guard.focused().map(str::to_string)
+        decide_ensure_window(&guard, |label| app.get_webview_window(label).is_some())
     };
-    if let Some(window) = focused.as_deref().and_then(|l| app.get_webview_window(l)) {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    } else {
-        let _ = create_editor_window(app, &CreateWindowOptions::default());
+    match action {
+        EnsureWindowAction::FocusLive(label) => {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }
+        EnsureWindowAction::WaitPending => {}
+        EnsureWindowAction::SpawnNew => {
+            spawn_editor_window(app, CreateWindowOptions::default());
+        }
     }
 }
 
@@ -411,165 +606,5 @@ pub(crate) fn resolve_open_arg(raw_arg: &str, cwd: Option<&str>) -> Option<Strin
 }
 
 #[cfg(test)]
-mod pending_tests {
-    use super::*;
-
-    #[test]
-    fn pending_queue_is_per_window_bounded_and_deduped() {
-        queue_open_file("main", "/tmp/a.md");
-        queue_open_file("main", "/tmp/a.md"); // dedupe
-        queue_open_file("editor-2", "/tmp/b.md");
-        for i in 0..(MAX_PENDING_OPEN_FILES + 5) {
-            queue_open_file("main", &format!("/tmp/m{i}.md"));
-        }
-        assert_eq!(take_pending("main").len(), MAX_PENDING_OPEN_FILES);
-        assert!(take_pending("main").is_empty(), "drain consumes");
-        assert_eq!(
-            take_pending("editor-2"),
-            vec!["/tmp/b.md".to_string()],
-            "other window's queue untouched"
-        );
-    }
-
-    #[test]
-    fn drop_pending_discards_only_that_windows_queue() {
-        // Distinct labels from the other pending test: the queue map is a
-        // shared static and cargo runs this module's tests in parallel.
-        queue_open_file("editor-31", "/tmp/a.md");
-        queue_open_file("editor-32", "/tmp/b.md");
-        drop_pending("editor-31");
-        assert!(
-            take_pending("editor-31").is_empty(),
-            "dropped queue drains nothing"
-        );
-        assert_eq!(
-            take_pending("editor-32"),
-            vec!["/tmp/b.md".to_string()],
-            "other window's queue untouched"
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn meta(paths: &[&str], folder: Option<&str>) -> WindowMeta {
-        WindowMeta {
-            open_paths: paths.iter().map(|s| s.to_string()).collect(),
-            folder: folder.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn only_non_export_labels_count_as_editor_windows() {
-        assert!(is_editor_window_label("main"));
-        assert!(is_editor_window_label("editor-12"));
-        assert!(!is_editor_window_label(
-            "omd-export-00112233445566778899aabbccddeeff"
-        ));
-        assert!(!is_editor_window_label(EXPORT_WINDOW_PREFIX));
-    }
-
-    #[test]
-    fn register_seeds_counter_from_editor_labels() {
-        let mut r = WindowRegistry::default();
-        r.register("main");
-        r.register("editor-7");
-        assert_eq!(r.next_label(), "editor-8");
-    }
-
-    #[test]
-    fn register_is_idempotent_and_unregister_prunes_everywhere() {
-        let mut r = WindowRegistry::default();
-        r.register("main");
-        r.register("main");
-        r.note_focused("main");
-        assert_eq!(r.labels(), &["main".to_string()]);
-        r.unregister("main");
-        assert!(r.labels().is_empty());
-        assert_eq!(r.focused(), None);
-        assert!(r.meta("main").is_none());
-    }
-
-    #[test]
-    fn mru_moves_focused_window_first() {
-        let mut r = WindowRegistry::default();
-        r.register("main");
-        r.register("editor-2");
-        r.register("editor-3");
-        assert_eq!(r.focused(), Some("editor-3"));
-        r.note_focused("main");
-        assert_eq!(r.focused(), Some("main"));
-        r.note_focused("unknown"); // no-op for unregistered labels
-        assert_eq!(r.focused(), Some("main"));
-    }
-
-    #[test]
-    fn pick_window_prefers_exact_match_then_folder_then_mru() {
-        let mut r = WindowRegistry::default();
-        r.register("main");
-        r.set_meta("main", meta(&["/docs/a.md"], Some("/docs")));
-        r.register("editor-2");
-        r.set_meta("editor-2", meta(&["/notes/b.md"], Some("/notes")));
-        // MRU tie-break favors editor-2
-        r.note_focused("editor-2");
-        // exact mirror match wins even unfocused
-        assert_eq!(pick_window(&r, "/docs/a.md"), Some("main"));
-        // folder containment +5 beats sibling-dir +1
-        assert_eq!(pick_window(&r, "/docs/new.md"), Some("main"));
-        // sibling dir of editor-2's open file (+1) beats nothing; MRU also editor-2
-        assert_eq!(pick_window(&r, "/notes/c.md"), Some("editor-2"));
-        // no signal at all → MRU window
-        assert_eq!(pick_window(&r, "/other/x.md"), Some("editor-2"));
-        // and an empty registry has no opinion
-        assert_eq!(pick_window(&WindowRegistry::default(), "/other/x.md"), None);
-    }
-
-    #[test]
-    fn folder_match_requires_separator_boundary() {
-        let mut r = WindowRegistry::default();
-        r.register("main");
-        r.set_meta("main", meta(&[], Some("/docs")));
-        // "/docs-extra/x.md" must NOT count as inside "/docs"; still the MRU
-        // fallback here because main is the only window
-        assert_eq!(pick_window(&r, "/docs-extra/x.md"), Some("main"));
-        // prove the +5 did not come from a prefix bug: with a competitor the
-        // boundary decides
-        r.register("editor-2");
-        r.set_meta("editor-2", meta(&["/docs-extra/y.md"], None));
-        assert_eq!(pick_window(&r, "/docs-extra/x.md"), Some("editor-2"));
-    }
-
-    #[test]
-    fn window_with_path_matches_exact_mirror_entry() {
-        let mut r = WindowRegistry::default();
-        r.register("main");
-        r.set_meta("main", meta(&["/tmp/a.md"], None));
-        r.register("editor-2");
-        r.set_meta("editor-2", meta(&[], Some("/tmp/docs")));
-        assert_eq!(r.window_with_path("/tmp/a.md"), Some("main"));
-        assert_eq!(r.window_with_path("/tmp/other.md"), None);
-    }
-
-    #[test]
-    fn meta_from_payload_parses_paths_and_folder_tolerantly() {
-        let parsed = meta_from_payload(
-            r#"{"folder":"/d","openPaths":["/a.md","/b.md"],"activePath":"/a.md"}"#,
-        );
-        assert_eq!(
-            parsed.open_paths,
-            vec!["/a.md".to_string(), "/b.md".to_string()]
-        );
-        assert_eq!(parsed.folder.as_deref(), Some("/d"));
-
-        // Malformed JSON and wrong-typed fields degrade to an empty mirror
-        // instead of panicking or guessing.
-        assert_eq!(meta_from_payload("not json"), WindowMeta::default());
-        assert_eq!(
-            meta_from_payload(r#"{"openPaths":"nope","folder":7}"#),
-            WindowMeta::default()
-        );
-        assert_eq!(meta_from_payload("{}"), WindowMeta::default());
-    }
-}
+#[path = "windows_tests.rs"]
+mod tests;
