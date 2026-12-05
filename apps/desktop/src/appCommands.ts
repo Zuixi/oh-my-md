@@ -17,7 +17,7 @@ import type { Workspace } from "./workspace"
 import type { DocumentOpen } from "./documentOpen"
 import type { DocumentSaveAppBridge } from "./documentSaveAppBridge"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
-import type { DesktopServices } from "./desktopServices"
+import { errorMessage, type DesktopServices } from "./desktopServices"
 import type { UpdateCoordinator } from "./updateCoordinator"
 import type { FindReplaceHandle } from "./useFindReplace"
 import type { WorkspaceSearchState } from "./useWorkspaceSearch"
@@ -138,7 +138,11 @@ export function buildAppCommands(ctx: AppCommandsContext): AppCommand[] {
     { id: "save-as", label: t("cmd.label.save-as"), shortcut: shortcutFor("save-as"), run: () => void saveFile(getWorkspace().activeId, "explicit", true) },
     { id: "folder", label: t("cmd.label.folder"), run: () => void chooseFolder() },
     { id: "tab", label: t("cmd.label.tab"), shortcut: shortcutFor("tab"), run: newTab },
-    { id: "new-window", label: t("cmd.label.newWindow"), shortcut: shortcutFor("new-window"), run: () => { void services.createNewWindow?.() } },
+    { id: "new-window", label: t("cmd.label.newWindow"), shortcut: shortcutFor("new-window"), run: () => {
+      void services.createNewWindow?.()?.catch(error => {
+        services.reportError(errorMessage(t("error.newWindowFailed"), error))
+      })
+    } },
     { id: "close", label: t("cmd.label.close"), shortcut: shortcutFor("close"), run: () => requestCloseTab(getWorkspace().activeId) },
     { id: "theme", label: t("cmd.label.theme"), run: () => setTheme(current => toggleTheme(current)) },
     { id: "css", label: t("cmd.label.css"), run: () => void loadCustomCss(services, setCustomCss) },

@@ -458,3 +458,40 @@ The macOS WebKit host waited a hardcoded 5 s for `__omdExportReady` while
 Windows/Linux used the shared 20 s constant (and the warning text said 5 s).
 Both now derive from `EXPORT_READY_TIMEOUT_SECS`; the native test asserts
 parity instead of pinning 5.
+
+## Never call `WebviewWindowBuilder::build()` synchronously from a Tauri command or event handler on Windows
+
+On Windows, WebView2 delivers IPC invokes inside its `WebMessageReceived` COM
+callback on the main UI thread (`wry`'s `webview2/mod.rs`). A synchronous
+`#[tauri::command]` executes inline inside that callback; calling
+`WebviewWindowBuilder::build()` there hits `tauri_runtime_wry`'s same-thread
+fast path (`current_thread().id() == main_thread_id`), creating a blank Win32
+`HWND` and entering `webview2_com::wait_with_pump` while `WebMessageReceived`
+is still on the stack. WebView2 event handlers are non-reentrant
+(`tauri-apps/wry#583`), so the new controller's completion callback never
+arrives: the new window stays permanently blank, the existing window's IPC
+stalls, and clicking `X` on the half-constructed window drops `WM_CLOSE`
+because it was never inserted into `tauri-runtime-wry`'s window map. The same
+reentrancy hazard applies to native main-thread callbacks such as
+`tauri_plugin_single_instance`'s Windows `WM_COPYDATA` `WndProc` and
+`on_menu_event`.
+
+Rules:
+
+- Window-creating IPC commands (`create_editor_window`) must be `async fn` and
+  run `WebviewWindowBuilder::build()` via `spawn_blocking` (`blocked`), never
+  synchronously on the main thread. Guarded by
+  `command_inventory_tests::window_creation_command_is_async_to_avoid_webview2_reentrancy_deadlock`.
+- Event callbacks (`menu.rs`, `route_open_file`, `ensure_window`) must create
+  windows through `windows::spawn_editor_window` (`spawn_blocking`), leaving
+  direct synchronous `windows::create_editor_window` for `.setup()` only.
+  Guarded by `command_inventory_tests::event_callbacks_never_call_synchronous_create_editor_window`.
+- Reserve the window label (`WindowRegistry::reserve_label` /
+  `reserve_pending_label`), authorize grants, and queue initial paths **before**
+  `builder.build()`, and roll back pre-build/enqueue failures (`rollback_failed_window`,
+  unlocking the registry before revoking `auth_scope` and pending queues) so
+  concurrent async creates neither collide on `"editor-N"` nor race the new
+  webview's `take_pending_open_files`, and a burst of OS open-file events with
+  no live window coalesces into one pending window instead of spawning N. Pass
+  `.theme(...)` directly on the builder instead of calling `window.set_theme`
+  afterwards.

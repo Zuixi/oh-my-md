@@ -141,37 +141,22 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Opens a fresh editor window (palette/shortcut path). Synchronous on
-/// purpose: window creation must run on the main thread, and Tauri keeps
-/// non-async commands on it.
+/// Opens a fresh editor window (palette/shortcut path). Must stay `async` and
+/// run off the main thread: on Windows, calling `WebviewWindowBuilder::build`
+/// synchronously inside a WebView2 IPC callback deadlocks `wait_with_pump`
+/// (wry#583).
 #[tauri::command]
-fn create_editor_window(
+async fn create_editor_window(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     initial_paths: Option<Vec<String>>,
 ) -> Result<String, String> {
     let paths = initial_paths.unwrap_or_default();
     let caller = window.label().to_string();
-    // Reject before the window exists so a refused handoff leaves no empty editor
-    // behind; the grants are copied to the new label below.
-    for path in &paths {
-        auth_scope::assert_file_or_workspace_authorized(Some(&caller), Path::new(path))?;
-    }
-    let label = windows::create_editor_window(
-        &app,
-        &windows::CreateWindowOptions {
-            label: None,
-            initial_paths: Vec::new(),
-            bounds: None,
-            maximized: false,
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    auth_scope::copy_authorized_files_to_window(&caller, &label, &paths)?;
-    for path in &paths {
-        windows::queue_open_file(&label, path);
-    }
-    Ok(label)
+    blocked("create editor window", move || {
+        windows::create_editor_window_for_caller(&app, &caller, &paths)
+    })
+    .await
 }
 
 // Every workspace command takes the calling webview and hands its label to

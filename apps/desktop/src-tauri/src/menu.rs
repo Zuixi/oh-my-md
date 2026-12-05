@@ -67,10 +67,11 @@ pub fn install<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
     app.on_menu_event(|handle, event| {
         let id = event.id().as_ref();
         if id == "new-window" {
-            // A failed window creation must not crash the menu handler.
-            let _ = crate::windows::create_editor_window(
+            // Run off the event-loop thread so window creation never re-enters
+            // native callbacks, and failures are logged instead of crashing.
+            crate::windows::spawn_editor_window(
                 handle,
-                &crate::windows::CreateWindowOptions::default(),
+                crate::windows::CreateWindowOptions::default(),
             );
             return;
         }

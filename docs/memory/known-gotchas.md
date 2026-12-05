@@ -175,6 +175,7 @@
 - **`tauri-plugin-log` defaults destroy evidence** — `Builder::default()` is `LevelFilter::Trace` in release too, and `KeepOne` calls `fs::remove_file` at 40 KB; set level, `max_file_size`, and `KeepSome`.
 - **A plugin `setup` failure panics before any window appears** — a file-open error propagates out of `build()`'s `initialize_plugins(handle)?`; never let a filesystem-touching plugin `setup` be load-bearing for startup.
 - **The app `.setup()` hook runs on the event loop's `Ready` event, and a non-`Ok` return becomes `panic!("Failed to setup app: {e}")`** — that is what makes late plugin registration possible *and* what makes an error from setup fatal.
+- **Never call `WebviewWindowBuilder::build()` synchronously in a command or event handler on Windows** — a sync `#[tauri::command]` runs inside WebView2's non-reentrant `WebMessageReceived` callback, deadlocking `wait_with_pump` with a permanently blank uncloseable window (`wry#583`); make window-creating commands `async` + `spawn_blocking`, spawn off-thread from event callbacks (`spawn_editor_window`), and reserve labels/grants/pending opens before `build()` with rollback on error.
 
 ## Tooling and process
 
