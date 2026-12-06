@@ -1,7 +1,8 @@
 import { history, undo } from "@codemirror/commands"
-import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
+import { defineLanguageFacet, Language, syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
 import { EditorSelection, EditorState, type Transaction, type TransactionSpec } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
+import { NodeSet, NodeType, Parser, Tree, type PartialParse } from "@lezer/common"
 import { describe, expect, it } from "vitest"
 import { makeState } from "./helpers"
 import { markdownLanguageSupport } from "../src/parse/markdown"
@@ -143,8 +144,11 @@ describe("rule 1: insertion (T1 + T2)", () => {
     expect(insertSpecOf(cursorState("\\", 1), "(")).toBeNull()
   })
 
-  it("refuses ' after an alphanumeric but pairs it after whitespace", () => {
+  it("refuses ' after an alphanumeric or Unicode letter but pairs it after whitespace", () => {
     expect(insertSpecOf(cursorState("don", 3), "'")).toBeNull()
+    expect(insertSpecOf(cursorState("café", 4), "'")).toBeNull()
+    expect(insertSpecOf(cursorState("cafe\u0301", 5), "'")).toBeNull()
+    expect(typeAll(markerState("", 0), "l'été").doc.toString()).toBe("l'été")
     const state = cursorState("don ", 4)
     expect(applySpec(state, insertSpecOf(state, "'"))).toMatchObject({ doc: "don ''", head: 5 })
   })
@@ -296,8 +300,18 @@ describe("rule 3: stateless type-over", () => {
     expect(cjkPunctuation.update(spec!).state.selection.main.head).toBe(2)
   })
 
-  // D12：跳越候选集合与插入同源 —— verbatim 里的标记不是配对符，输入不能被吞掉。
-  it("does not skip markers inside verbatim contexts (D12)", () => {
+  it("does not skip an escaped closer, but skips a closer after an escaped backslash", () => {
+    expect(typeOverSpecOf(cursorState("a\\)", 2), ")")).toBeNull()
+    expect(typeOverSpecOf(cursorState("a\\*", 2), "*")).toBeNull()
+    const evenSlashes = cursorState("a\\\\)", 3)
+    const spec = typeOverSpecOf(evenSlashes, ")")
+    expect(spec).not.toBeNull()
+    expect(evenSlashes.update(spec!).state.selection.main.head).toBe(4)
+  })
+
+  // D12: markers inside block verbatim or non-closing inline verbatim positions must not be skipped,
+  // while single-delimiter InlineCode / InlineMath closers allow typing over.
+  it("does not skip markers inside block verbatim or non-closing inline verbatim positions (D12)", () => {
     const fence = markerState("```\n`x`\n$y$\nfoo)\n```", 6)
     expect(inVerbatim(fence, 6)).toBe(true)
     expect(typeOverSpecOf(fence, "`")).toBeNull()
@@ -307,13 +321,29 @@ describe("rule 3: stateless type-over", () => {
     expect(typeOverSpecOf(math, "$")).toBeNull()
     expect(insertSpecOf(math, "$")).toBeNull()
 
+    const mathBlock = markerState("$$\n$x$\n$$", 5)
+    expect(typeOverSpecOf(mathBlock, "$")).toBeNull()
+
+    const innerStar = markerState("x`*y*`", 4)
+    expect(inVerbatim(innerStar, 4)).toBe(true)
+    expect(typeOverSpecOf(innerStar, "*")).toBeNull()
+  })
+
+  it("types over single-delimiter InlineCode and InlineMath closers without half-skipping multi-backticks", () => {
     const inline = markerState("x`y`", 3)
-    expect(inVerbatim(inline, 3)).toBe(true)
-    expect(typeOverSpecOf(inline, "`")).toBeNull()
+    const inlineSpec = typeOverSpecOf(inline, "`")
+    expect(inlineSpec).not.toBeNull()
+    expect(inline.update(inlineSpec!).state.selection.main.head).toBe(4)
 
     const inlineMath = markerState("$x$", 2)
-    expect(inVerbatim(inlineMath, 2)).toBe(true)
-    expect(typeOverSpecOf(inlineMath, "$")).toBeNull()
+    const mathSpec = typeOverSpecOf(inlineMath, "$")
+    expect(mathSpec).not.toBeNull()
+    expect(inlineMath.update(mathSpec!).state.selection.main.head).toBe(3)
+
+    // Multi-backtick InlineCode closer: never half-skip into ``a`` (which would allow ``a`b` corruption).
+    const multiTick = markerState("``a``", 3)
+    expect(typeOverSpecOf(multiTick, "`")).toBeNull()
+    expect(typeOverSpecOf(markerState("``a``", 4), "`")).toBeNull()
   })
 
   it("still skips T1 closers inside verbatim contexts (D12)", () => {
@@ -384,10 +414,10 @@ describe("rule 4: pair deletion on Backspace", () => {
 
 describe("§4.4 context matrix (D9)", () => {
   const CONTEXTS: Array<{ name: string; doc: string; pos: number }> = [
-    { name: "InlineCode", doc: "`x` tail", pos: 3 },
+    { name: "InlineCode", doc: "`x y` tail", pos: 2 },
     { name: "FencedCode", doc: "```\nx\n``` tail", pos: 9 },
     { name: "CodeBlock", doc: "    x tail", pos: 5 },
-    { name: "InlineMath", doc: "$x$ tail", pos: 3 },
+    { name: "InlineMath", doc: "$x + y$ tail", pos: 2 },
     { name: "MathBlock", doc: "$$\nm\n$$ tail", pos: 7 },
     { name: "FrontMatter", doc: "---\na: 1\n--- tail", pos: 12 },
   ]
@@ -404,6 +434,45 @@ describe("§4.4 context matrix (D9)", () => {
       expect(insertSpecOf(state, '"')).not.toBeNull()
     })
   }
+
+  it("pairs markers immediately after closed InlineCode or InlineMath", () => {
+    const afterCode = markerState("`x`", 3)
+    expect(inVerbatim(afterCode, 3)).toBe(false)
+    expect(applySpec(afterCode, insertSpecOf(afterCode, "*"))).toMatchObject({ doc: "`x`**", head: 4 })
+
+    const afterMath = markerState("$x$", 3)
+    expect(inVerbatim(afterMath, 3)).toBe(false)
+    expect(applySpec(afterMath, insertSpecOf(afterMath, "*"))).toMatchObject({ doc: "$x$**", head: 4 })
+  })
+
+  it("keeps inVerbatim true at an InlineCode boundary nested inside a block verbatim host", () => {
+    const nodeSet = new NodeSet([
+      NodeType.define({ id: 0, name: "Document", top: true }),
+      NodeType.define({ id: 1, name: "FencedCode" }),
+      NodeType.define({ id: 2, name: "InlineCode" }),
+    ])
+    const doc = "```\n`x`\n```"
+    const tree = new Tree(
+      nodeSet.types[0],
+      [new Tree(nodeSet.types[1], [new Tree(nodeSet.types[2], [], [], 3)], [4], doc.length)],
+      [0],
+      doc.length,
+    )
+    class NestedVerbatimParser extends Parser {
+      createParse(): PartialParse {
+        return {
+          parsedPos: doc.length,
+          stoppedAt: null,
+          advance: () => tree,
+          stopAt: () => {},
+        }
+      }
+    }
+    const language = new Language(defineLanguageFacet(), new NestedVerbatimParser())
+    const state = EditorState.create({ doc, extensions: [language] })
+    // Position 7 is InlineCode.to, but still inside the outer FencedCode block.
+    expect(inVerbatim(state, 7)).toBe(true)
+  })
 
   it("pairs markers in prose", () => {
     const state = markerState("x ", 2)

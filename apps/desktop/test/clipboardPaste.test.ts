@@ -4,6 +4,7 @@ import { editorExtensions } from "@omd/engine"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { clipboardPasteExtension, pasteFromSystemClipboard, type ClipboardPasteOptions } from "../src/clipboardPaste"
 import { pasteBookmarkExtension } from "../src/pasteBookmark"
+import { t } from "../src/i18n"
 import type { SystemClipboardReader } from "../src/clipboardPayload"
 import type { PasteAssetStore, PasteAssetWrite } from "../src/pasteAssets"
 
@@ -187,5 +188,118 @@ describe("plain clipboard text with Windows line endings", () => {
     expect(ctx.view.state.doc.toString()).toBe("x\nyabx\ny")
     expect(ctx.view.state.selection.ranges.map(r => r.head)).toEqual([3, 8])
     expect(ctx.errors).toEqual([])
+  })
+})
+
+describe("clipboard paste edge cases", () => {
+  it("honors shouldUsePlainText in pasteFromSystemClipboard and blocks image paste inside verbatim code", async () => {
+    const store: PasteAssetStore = {
+      write: vi.fn(async () => ({ batchId: "b", items: [], failures: [] })),
+      commit: vi.fn(async () => undefined),
+      discard: vi.fn(async () => undefined),
+    }
+    const ctx = setup("```js\n\n```", EditorSelection.single(6))
+    ctx.options.assetStore = store
+    await pasteFromSystemClipboard(ctx.view, reader("<b>bold</b>", "bold"), ctx.options)
+    expect(ctx.view.state.doc.toString()).toBe("```js\nbold\n```")
+
+    const imageItem: ClipboardItem = {
+      types: ["image/png"],
+      presentationStyle: "unspecified",
+      getType: vi.fn(async () => new Blob([new Uint8Array([1])], { type: "image/png" })),
+    }
+    const imageReader: SystemClipboardReader = {
+      read: vi.fn(async () => [imageItem]),
+      readText: vi.fn(async () => ""),
+    }
+    await pasteFromSystemClipboard(ctx.view, imageReader, ctx.options)
+    expect(store.write).not.toHaveBeenCalled()
+    expect(ctx.view.state.doc.toString()).toBe("```js\nbold\n```")
+  })
+
+  it("surfaces clipboard read diagnostics even when falling back to plain text", async () => {
+    const ctx = setup("")
+    const failingReader: SystemClipboardReader = {
+      read: vi.fn(async () => { throw new Error("rich blocked") }),
+      readText: vi.fn(async () => "plain fallback"),
+    }
+    await pasteFromSystemClipboard(ctx.view, failingReader, ctx.options)
+    expect(ctx.view.state.doc.toString()).toBe("plain fallback")
+    expect(ctx.notices).toContain(t("paste.notice.richUnavailable"))
+  })
+
+  it("does not stall on a large rich paste when requestAnimationFrame never fires", async () => {
+    const origRaf = window.requestAnimationFrame
+    const origCancel = window.cancelAnimationFrame
+    window.requestAnimationFrame = () => 123
+    window.cancelAnimationFrame = vi.fn()
+    try {
+      const ctx = setup("")
+      await pasteFromSystemClipboard(ctx.view, reader("x".repeat(262_145), "x"), ctx.options)
+      expect(ctx.options.onConvertingChange).toHaveBeenNthCalledWith(1, true)
+      expect(ctx.options.onConvertingChange).toHaveBeenLastCalledWith(false)
+    } finally {
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCancel
+    }
+  })
+
+  it("clears contextMenuTarget on docChanged so stale offsets are not restored on paste", () => {
+    const ctx = setup("hello world", EditorSelection.single(0))
+    vi.spyOn(ctx.view, "posAtCoords").mockReturnValue(10)
+    ctx.view.contentDOM.dispatchEvent(new MouseEvent("contextmenu", { clientX: 50, clientY: 10, bubbles: true }))
+    // Shrink the doc without emitting a separate selectionSet so offset 10 is now past EOF.
+    ctx.view.dispatch({ changes: { from: 0, to: 11, insert: "hi" } })
+
+    const paste = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent
+    Object.defineProperty(paste, "clipboardData", {
+      value: {
+        getData: (type: string) => (type === "text/plain" ? "!" : ""),
+        items: [],
+        files: [],
+      },
+    })
+    expect(() => ctx.view.contentDOM.dispatchEvent(paste)).not.toThrow()
+  })
+
+  it("localizes the save-before-inserting-image error on unsaved clipboard image paste", async () => {
+    const ctx = setup("")
+    ctx.setPath(null)
+    const imageItem: ClipboardItem = {
+      types: ["image/png"],
+      presentationStyle: "unspecified",
+      getType: vi.fn(async () => new Blob([new Uint8Array([1])], { type: "image/png" })),
+    }
+    const imageReader: SystemClipboardReader = {
+      read: vi.fn(async () => [imageItem]),
+      readText: vi.fn(async () => ""),
+    }
+    await pasteFromSystemClipboard(ctx.view, imageReader, ctx.options)
+    expect(ctx.errors).toEqual([t("image.error.saveBeforeInsert")])
+  })
+
+  it("falls back to timeout cleanly in waitForNextFrame when requestAnimationFrame is unavailable", async () => {
+    const ctx = setup("")
+    const originalRaf = window.requestAnimationFrame
+    const originalCancel = window.cancelAnimationFrame
+    Object.defineProperty(window, "requestAnimationFrame", { value: undefined, configurable: true })
+    Object.defineProperty(window, "cancelAnimationFrame", { value: undefined, configurable: true })
+    try {
+      const largeHtml = `<p>${"hello ".repeat(3_000)}</p>`
+      const reader: SystemClipboardReader = {
+        read: vi.fn(async () => [{
+          types: ["text/html", "text/plain"],
+          presentationStyle: "unspecified",
+          getType: vi.fn(async (type: string) => new Blob([type === "text/html" ? largeHtml : "hello"], { type })),
+        } as unknown as ClipboardItem]),
+        readText: vi.fn(async () => "hello"),
+      }
+      await pasteFromSystemClipboard(ctx.view, reader, ctx.options)
+      expect(ctx.errors).toEqual([])
+      expect(ctx.view.state.doc.toString()).toContain("hello")
+    } finally {
+      Object.defineProperty(window, "requestAnimationFrame", { value: originalRaf, configurable: true })
+      Object.defineProperty(window, "cancelAnimationFrame", { value: originalCancel, configurable: true })
+    }
   })
 })

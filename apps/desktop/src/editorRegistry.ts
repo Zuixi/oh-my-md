@@ -9,23 +9,31 @@
  * `DocumentStore`) and rebuilt on return. A plain HTML host div stays mounted so
  * React keeps its DOM position; only the CodeMirror view and its DOM are released.
  */
-import { EditorState } from "@codemirror/state"
+import { EditorState, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { isLivePreview, setLivePreview } from "@omd/engine"
+
+/**
+ * Clean documents larger than this threshold drop their detached `EditorState`
+ * on eviction (releasing the parse tree, history, and decoration fields) while
+ * keeping the immutable `Text` rope so revive avoids re-splitting a huge string.
+ */
+export const MAX_DETACHED_STATE_CHARS = 2_000_000
 
 export interface EvictedViewState {
   readonly anchor: number
   readonly head: number
   readonly scrollTop: number
   /**
-   * The tab's own `EditorState`, kept across eviction so Undo/Redo history, the
-   * text rope, selection, source/live mode, ordered-list normalization and every
-   * bound view callback survive the round trip. Absent for the plain fake views
-   * used by unit tests, which are rebuilt through the `create` callback. A
-   * document reload that can reach an evicted tab must drop this entry
-   * (`destroy(tabId)`), or the preserved text would win over the new one.
+   * The tab's own `EditorState`, kept across eviction for tabs at or below
+   * `MAX_DETACHED_STATE_CHARS` so Undo/Redo history, the text rope, selection,
+   * source/live mode, ordered-list normalization and every bound view callback
+   * survive the round trip. Absent for large tabs (which keep `detachedDoc`)
+   * and plain fake views used by unit tests.
    */
   readonly detachedState?: EditorState
+  /** Immutable `Text` rope retained when a large tab drops `detachedState`. */
+  readonly detachedDoc?: Text
   /** Whether the tab was in Live mode when it was evicted (decorations stripped). */
   readonly wasLive?: boolean
 }
@@ -44,10 +52,17 @@ export interface EditorRegistry {
   readonly getView: (tabId: number) => EditorView | undefined
   readonly getActiveView: () => EditorView | null
   readonly setActiveView: (tabId: number) => void
+  /** Captures a tab's scrollTop before its host is hidden (`display: none` zeroes scrollTop). */
+  readonly saveScrollTop: (tabId: number) => void
+  /** Re-applies the tab's saved scrollTop after React clears `hidden` on its host. */
+  readonly restoreScrollTop: (tabId: number) => void
   readonly views: () => ReadonlyMap<number, EditorView>
   readonly add: (tabId: number, view: EditorView) => void
   /** Rebuilds an evicted tab into its mounted host, restoring caret + scroll. */
-  readonly revive: (tabId: number, create: (host: HTMLDivElement) => EditorView) => EditorView | null
+  readonly revive: (
+    tabId: number,
+    create: (host: HTMLDivElement, detachedDoc?: Text) => EditorView,
+  ) => EditorView | null
   /** Whether a tab's view was released and must be revived before use. */
   readonly isEvicted: (tabId: number) => boolean
   /**
@@ -60,11 +75,13 @@ export interface EditorRegistry {
   readonly destroyAll: () => void
   /**
    * Tears down clean background views beyond the live budget. `flush` receives
-   * the tab's final text so a pending edit is never lost with the view.
+   * the tab's final text so a pending edit is never lost with the view; when
+   * `needsFlush` returns `false`, the expensive `doc.toString()` is skipped.
    */
   readonly evictOverBudget: (input: {
     readonly activeTabId: number
     readonly isEvictable: (tabId: number) => boolean
+    readonly needsFlush?: (tabId: number) => boolean
     readonly flush: (tabId: number, contents: string) => void
     readonly maxLiveViews?: number
   }) => void
@@ -74,12 +91,24 @@ export function createEditorRegistry(): EditorRegistry {
   const hosts = new Map<number, HTMLDivElement>()
   const views = new Map<number, EditorView>()
   const lastActivatedAt = new Map<number, number>()
+  const scrollTops = new Map<number, number>()
   const evicted = new Map<number, EvictedViewState>()
   let activationClock = 0
   let activeViewId: number | null = null
 
   const touch = (tabId: number): void => {
     lastActivatedAt.set(tabId, ++activationClock)
+  }
+
+  const saveScrollTop = (tabId: number): void => {
+    const top = views.get(tabId)?.scrollDOM?.scrollTop
+    if (typeof top === "number") scrollTops.set(tabId, top)
+  }
+
+  const restoreScrollTop = (tabId: number): void => {
+    const saved = scrollTops.get(tabId)
+    const scrollDOM = views.get(tabId)?.scrollDOM
+    if (saved !== undefined && scrollDOM) scrollDOM.scrollTop = saved
   }
 
   const restore = (view: EditorView, state: EvictedViewState): void => {
@@ -93,6 +122,13 @@ export function createEditorRegistry(): EditorRegistry {
       })
     } catch {
       /* a view that rejects selection still shows the restored text */
+    }
+    if (state.wasLive === false) {
+      try {
+        view.dispatch(setLivePreview(false))
+      } catch {
+        /* fake views without live preview state ignore mode restoration */
+      }
     }
     if (view.scrollDOM) view.scrollDOM.scrollTop = state.scrollTop
   }
@@ -109,6 +145,8 @@ export function createEditorRegistry(): EditorRegistry {
       activeViewId = tabId
       touch(tabId)
     },
+    saveScrollTop,
+    restoreScrollTop,
     views: () => views,
     add: (tabId, view) => {
       views.set(tabId, view)
@@ -119,6 +157,7 @@ export function createEditorRegistry(): EditorRegistry {
       if (!host) return null
       const state = evicted.get(tabId)
       evicted.delete(tabId)
+      if (state) scrollTops.set(tabId, state.scrollTop)
       if (state?.detachedState) {
         // Re-mount the preserved state directly: it already carries the tab's
         // extensions, undo history, mode and callbacks, so `create` (which would
@@ -132,7 +171,7 @@ export function createEditorRegistry(): EditorRegistry {
         if (view.scrollDOM) view.scrollDOM.scrollTop = state.scrollTop
         return view
       }
-      const view = create(host)
+      const view = create(host, state?.detachedDoc)
       views.set(tabId, view)
       touch(tabId)
       if (state) restore(view, state)
@@ -143,6 +182,7 @@ export function createEditorRegistry(): EditorRegistry {
       if (!evicted.has(tabId)) return
       // Keep the entry: `isEvicted` still routes activation through `revive`.
       evicted.set(tabId, { anchor: 0, head: 0, scrollTop: 0 })
+      scrollTops.delete(tabId)
     },
     destroy: tabId => {
       if (activeViewId === tabId) activeViewId = null
@@ -150,16 +190,18 @@ export function createEditorRegistry(): EditorRegistry {
       if (view) view.destroy()
       views.delete(tabId)
       lastActivatedAt.delete(tabId)
+      scrollTops.delete(tabId)
       evicted.delete(tabId)
     },
     destroyAll: () => {
       for (const view of views.values()) view.destroy()
       views.clear()
       lastActivatedAt.clear()
+      scrollTops.clear()
       evicted.clear()
       activeViewId = null
     },
-    evictOverBudget: ({ activeTabId, isEvictable, flush, maxLiveViews }) => {
+    evictOverBudget: ({ activeTabId, isEvictable, needsFlush, flush, maxLiveViews }) => {
       const budget = maxLiveViews ?? MAX_LIVE_EDITOR_VIEWS
       if (views.size <= budget) return
       const candidates = [...views.keys()]
@@ -169,8 +211,10 @@ export function createEditorRegistry(): EditorRegistry {
         if (views.size <= budget) return
         const view = views.get(tabId)
         if (!view) continue
-        flush(tabId, view.state.doc.toString())
-        evicted.set(tabId, detachSnapshot(view))
+        if (!needsFlush || needsFlush(tabId)) {
+          flush(tabId, view.state.doc.toString())
+        }
+        evicted.set(tabId, detachSnapshot(view, scrollTops.get(tabId)))
         view.destroy()
         views.delete(tabId)
         lastActivatedAt.delete(tabId)
@@ -180,23 +224,27 @@ export function createEditorRegistry(): EditorRegistry {
 }
 
 /**
- * Snapshot for eviction. A real CodeMirror view keeps its `EditorState` with the
- * live-preview decorations stripped: a large document's decoration set (and the
- * block widgets' DOM) is the expensive half, while the rope, undo history,
- * mode facets and callbacks are cheap. `setLivePreview(false)` is a pure effect
- * transaction — it adds no history entry — so Undo/Redo still crosses the
- * eviction boundary, and `revive` restores Live mode when it was on.
+ * Snapshot for eviction. Ordinary CodeMirror views keep their `EditorState` with
+ * live-preview decorations stripped so Undo/Redo history, rope, and mode survive
+ * eviction. Clean large documents above `MAX_DETACHED_STATE_CHARS` drop the full
+ * `EditorState` (releasing parse trees and history) and keep only the immutable
+ * `Text` rope plus mode/selection/scroll so revive stays fast without leaking memory.
  */
-function detachSnapshot(view: EditorView): EvictedViewState {
+function detachSnapshot(view: EditorView, savedScrollTop?: number): EvictedViewState {
   const length = docLength(view)
+  const liveScrollTop = view.scrollDOM?.scrollTop ?? 0
   const base: EvictedViewState = {
     anchor: clampToDoc(view.state.selection?.main.anchor ?? 0, length),
     head: clampToDoc(view.state.selection?.main.head ?? 0, length),
-    // Fake views in tests have no scrollDOM; production ones always do.
-    scrollTop: view.scrollDOM?.scrollTop ?? 0,
+    // A hidden background tab has its DOM `scrollTop` clamped to 0 by the browser;
+    // prefer the pre-hide snapshot captured before `display: none` took effect.
+    scrollTop: liveScrollTop > 0 ? liveScrollTop : (savedScrollTop ?? 0),
   }
   if (!(view.state instanceof EditorState)) return base
   const wasLive = view.state.field(isLivePreview, false) === true
+  if (length > MAX_DETACHED_STATE_CHARS) {
+    return { ...base, detachedDoc: view.state.doc, wasLive }
+  }
   const detachedState = wasLive ? view.state.update(setLivePreview(false)).state : view.state
   return { ...base, detachedState, wasLive }
 }

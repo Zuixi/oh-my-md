@@ -65,6 +65,31 @@ describe("editing-state code chrome (fence-line widget)", () => {
     expect(specs.find(s => s.tag === "replace:CloseFence")).toBeUndefined()
   })
 
+  it("keeps code editing active on Shift+ArrowRight from FencedCode.from", () => {
+    const fenced = "intro\n\n```js\nlet x = 1\n```\n\ntail"
+    const blockStart = fenced.indexOf("```js")
+    let state = makeState(fenced, [editorExtensions()])
+    state = state.update({ selection: { anchor: blockStart } }).state
+    state = state.update({ selection: { anchor: blockStart, head: blockStart + 1 } }).state
+    const specs = collectDecorationSpecs(state, 0, state.doc.length)
+    expect(specs.some(s => s.tag === "widget:block:code")).toBe(false)
+    expect(specs.some(s => s.tag === "line:omd-codeblock-num")).toBe(true)
+  })
+
+  it("folds only '> ' and preserves code indentation inside quoted editing codeblocks", () => {
+    const quoted = "> ```js\n>     indented()\n> ```"
+    let state = makeState(quoted)
+    state = state.update({ selection: { anchor: quoted.indexOf("indented") + 2 } }).state
+    const specs = collectDecorationSpecs(state, 0, state.doc.length)
+    const contentLine = state.doc.line(2)
+    const quoteReplace = specs.find(
+      s => s.tag === "replace:QuoteMark" && s.from === contentLine.from,
+    )
+    expect(quoteReplace).toBeTruthy()
+    // Only "> " (2 chars) is hidden; the 4 spaces of code indentation remain visible.
+    expect(quoteReplace!.to).toBe(contentLine.from + 2)
+  })
+
   it("mermaid editing state stays plain (no code chrome)", () => {
     const mdoc = "intro\n\n```mermaid\ngraph TD; A-->B\n```\n\ntail"
     let state = makeState(mdoc)

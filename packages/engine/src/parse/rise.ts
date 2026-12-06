@@ -1,5 +1,5 @@
 import type { InlineContext, MarkdownConfig } from "@lezer/markdown"
-import { isEscaped } from "./scan"
+import { isEscaped, skipInlineCode } from "./scan"
 import {
   CHAR_CARET,
   CHAR_NEWLINE,
@@ -13,7 +13,15 @@ import {
 function findClose(cx: InlineContext, open: number, close: number): number {
   let i = open + 1
   while (i < cx.end) {
-    if (isEscaped(cx, i)) { i += 2; continue }
+    if (isEscaped(cx, i)) { i++; continue }
+    const skipped = skipInlineCode(cx, i)
+    if (skipped != i) {
+      for (let k = i; k < skipped; k++) {
+        if (cx.char(k) == CHAR_NEWLINE) return -1
+      }
+      i = skipped
+      continue
+    }
     const c = cx.char(i)
     if (c == CHAR_NEWLINE) return -1
     if (c == close) {

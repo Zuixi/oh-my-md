@@ -36,6 +36,20 @@ export function skipInlineCode(cx: InlineContext, pos: number): number {
 const isTagSpace = (ch: number) =>
   ch == CHAR_SPACE || ch == CHAR_TAB || ch == CHAR_NEWLINE || ch == CHAR_CARRIAGE_RETURN
 
+// `<tag\s*>` — the fixed no-attribute open shape, case-insensitive and scanned
+// character by character (never a regex over the remaining document).
+// Returns the open tag's length, or -1.
+function matchOpenTag(cx: InlineContext, pos: number, tag: string): number {
+  if (cx.char(pos) != CHAR_LT) return -1
+  let i = pos + 1
+  for (let t = 0; t < tag.length; t++, i++) {
+    const ch = cx.char(i)
+    if (ch < 0 || String.fromCharCode(ch).toLowerCase() != tag[t]) return -1
+  }
+  while (isTagSpace(cx.char(i))) i++
+  return cx.char(i) == CHAR_GT ? i + 1 - pos : -1
+}
+
 // `</tag\s*>` — the fixed no-attribute close shape, case-insensitive and scanned
 // character by character (never a regex over the remaining document).
 // Returns the close tag's length, or -1.
@@ -58,9 +72,9 @@ export function parseHtmlPair(
   mark: string,
 ): number {
   if (isEscaped(cx, pos)) return -1
-  const open = new RegExp(`^<${tag}\\s*>`, "i").exec(cx.slice(pos, cx.end))
-  if (!open) return -1
-  const contentStart = pos + open[0].length
+  const openLen = matchOpenTag(cx, pos, tag)
+  if (openLen < 0) return -1
+  const contentStart = pos + openLen
   // Iterative close search: skips escaped chars and complete inline-code spans, so a
   // same-name closing tag inside code never terminates the pair early.
   let contentEnd = -1

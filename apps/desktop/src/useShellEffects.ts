@@ -7,7 +7,7 @@
  * All of them are "state in, side effect out" with no orchestration, so they
  * live together instead of padding the composition root.
  */
-import { useEffect } from "react"
+import { useEffect, useLayoutEffect } from "react"
 import { applyTheme, type AppTheme } from "./theme"
 import type { DesktopServices } from "./desktopServices"
 import type { EditorStatusStore } from "./editorStatusStore"
@@ -88,6 +88,12 @@ export function useShellEffects(host: ShellEffectsHost): void {
     window.addEventListener("resize", onWindowResize)
     return () => window.removeEventListener("resize", onWindowResize)
   }, [])
+
+  // Restore the active tab's scrollTop after React clears `hidden` on its host;
+  // browsers clamp scrollTop to 0 while an ancestor is `display: none`.
+  useLayoutEffect(() => {
+    registry.restoreScrollTop(activeTabId)
+  }, [activeTabId, registry])
 
   // Mirror the active tab's editor mode into React so the native View menu can
   // reflect it. The active view is read, not tracked per tab.

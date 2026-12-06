@@ -19,7 +19,7 @@ import { persistSettingsChange } from "./settingsPersistence"
 import { createTransientStatusNotifier } from "./transientStatus"
 import { createSkippedStatusNotifier } from "./normalizationCoordinator"
 import { forEachLiveView } from "./documentViews"
-import { setEditorAutoPair, setEditorSpellcheck } from "./Editor"
+import { setEditorAutoPair, setEditorSpellcheck, setEditorTabSize } from "./Editor"
 import { readOutlineOpenPreference, readSidebarOpenPreference } from "./useShellEffects"
 import { readSidebarWidth } from "./sidebarResize"
 import { setLocale } from "./i18n"
@@ -44,6 +44,7 @@ export interface AppChromeState {
   /** Editor-wide pushes used when settings load or change. */
   readonly applySpellcheck: (on: boolean) => void
   readonly applyAutoPair: (next: AutoPairOptions) => void
+  readonly applyTabSize: (tabSize: number) => void
   readonly settingsOpen: boolean
   readonly setSettingsOpen: Dispatch<SetStateAction<boolean>>
   readonly aboutOpen: boolean
@@ -74,8 +75,8 @@ export interface AppChromeState {
   readonly setPaletteOpen: Dispatch<SetStateAction<boolean>>
   readonly quickOpenState: QuickOpenState
   readonly setQuickOpenState: Dispatch<SetStateAction<QuickOpenState>>
-  readonly largeDocNotice: LargeDocNotice | null
-  readonly setLargeDocNotice: Dispatch<SetStateAction<LargeDocNotice | null>>
+  readonly largeDocNotices: Readonly<Record<number, LargeDocNotice>>
+  readonly setLargeDocNotice: (notice: LargeDocNotice | null, tabId?: number) => void
   readonly conflictFocusToken: number
   readonly setConflictFocusToken: Dispatch<SetStateAction<number>>
   readonly skippedMarkersMessage: string | null
@@ -120,7 +121,33 @@ export function useAppChrome(input: {
   const [quickOpenState, setQuickOpenState] = useState<QuickOpenState>(
     { open: false, files: [], truncated: false, loading: false },
   )
-  const [largeDocNotice, setLargeDocNotice] = useState<LargeDocNotice | null>(null)
+  const [largeDocNotices, setLargeDocNotices] = useState<Readonly<Record<number, LargeDocNotice>>>({})
+  const setLargeDocNotice = (notice: LargeDocNotice | null, tabId?: number): void => {
+    const key = tabId ?? notice?.sessionId
+    if (key === undefined) {
+      if (notice === null) setLargeDocNotices({})
+      return
+    }
+    setLargeDocNotices(prev => {
+      const existing = prev[key]
+      if (notice === null) {
+        if (existing === undefined) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      if (
+        existing
+        && existing.sessionId === notice.sessionId
+        && existing.lines === notice.lines
+        && existing.safeMode === notice.safeMode
+        && existing.readonly === notice.readonly
+      ) {
+        return prev
+      }
+      return { ...prev, [key]: notice }
+    })
+  }
   const [conflictFocusToken, setConflictFocusToken] = useState(0)
   const [skippedMarkersMessage, setSkippedMarkersMessage] = useState<string | null>(null)
   const skippedStatusTimerRef = useRef<number | null>(null)
@@ -137,6 +164,10 @@ export function useAppChrome(input: {
     forEachLiveView(registry, view => setEditorAutoPair(view, next))
   }
 
+  function applyTabSize(tabSize: number): void {
+    forEachLiveView(registry, view => setEditorTabSize(view, tabSize))
+  }
+
   function handleSaveSettings(next: UserSettings): void {
     const sanitized = persistSettingsChange({
       current: settingsRef.current,
@@ -149,6 +180,9 @@ export function useAppChrome(input: {
     }
     if (!sameAutoPair(sanitized.autoPair, settingsRef.current.autoPair)) {
       applyAutoPair(sanitized.autoPair)
+    }
+    if (sanitized.tabSize !== settingsRef.current.tabSize) {
+      applyTabSize(sanitized.tabSize)
     }
     const localeChanged = sanitized.locale !== settingsRef.current.locale
     setSettings(sanitized)
@@ -173,6 +207,7 @@ export function useAppChrome(input: {
     handleSaveSettings,
     applySpellcheck,
     applyAutoPair,
+    applyTabSize,
     settingsOpen,
     setSettingsOpen,
     aboutOpen,
@@ -203,7 +238,7 @@ export function useAppChrome(input: {
     setPaletteOpen,
     quickOpenState,
     setQuickOpenState,
-    largeDocNotice,
+    largeDocNotices,
     setLargeDocNotice,
     conflictFocusToken,
     setConflictFocusToken,

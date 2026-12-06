@@ -958,9 +958,9 @@ describe("App product shell", () => {
     fireEvent.keyDown(window, { key: "f", metaKey: true })
     fireEvent.change(screen.getByLabelText("Find"), { target: { value: "line 50009" } })
 
-    // 安全模式门控：find 打开也不跑全文正则扫描，计数显示占位。
+    // Safe mode counts asynchronously via startSearchCount (never collectMatches or toString).
     expect(spy).not.toHaveBeenCalled()
-    expect(document.querySelector(".find-replace-status")?.textContent).toBe("—")
+    await waitFor(() => { expect(document.querySelector(".find-replace-status")?.textContent).toBe("1 matches") })
 
     // 点击 Next 使用 currentDocumentSearch 树游标定位，绝不调用 collectMatches 或 doc.toString()。
     fireEvent.keyDown(screen.getByLabelText("Find"), { key: "Enter" })

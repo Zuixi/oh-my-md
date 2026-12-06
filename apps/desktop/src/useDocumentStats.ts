@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { documentStats } from "@omd/engine"
-import { useActiveTabDoc, useStatsEpoch, type DocumentStore } from "./documentStore"
+import { useStatsEpoch, useWorkspace, type DocumentStore } from "./documentStore"
 
 /** `documentStats` scans the whole document; keep it off the per-keystroke path. */
 export const STATS_DEBOUNCE_MS = 250
+
+const NOOP_UNSUBSCRIBE = (): void => {}
 
 export interface DocumentStatsSnapshot {
   readonly words: number
@@ -31,25 +33,47 @@ export function useDocumentStats(input: {
    */
   readonly isSafeMode: () => boolean
 }): DocumentStatsController {
-  const doc = useActiveTabDoc(input.store)
+  const workspace = useWorkspace(input.store)
   const statsEpoch = useStatsEpoch(input.store)
-  const [deferredDoc, setDeferredDoc] = useState(doc)
-  const [statsRequested, setStatsRequested] = useState(0)
+  const [requested, setRequested] = useState<{ readonly tabId: number; readonly epoch: number } | null>(null)
+  const statsRequested = requested !== null
+    && requested.tabId === workspace.activeId
+    && requested.epoch === statsEpoch
 
-  // A scale-tier flip or a whole-document reload retires an on-demand count:
-  // the number the user asked for belonged to a different document.
-  useEffect(() => { setStatsRequested(0) }, [statsEpoch])
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDeferredDoc(doc), STATS_DEBOUNCE_MS)
-    return () => window.clearTimeout(timer)
-  }, [doc])
+  // A tab switch, scale-tier flip, or whole-document reload retires an on-demand
+  // count so the number asked for on one document cannot bleed into another.
+  useEffect(() => { setRequested(null) }, [workspace.activeId, statsEpoch])
 
   const safeMode = input.isSafeMode()
+  const enabled = !safeMode || statsRequested
+
+  const subscribeDoc = useCallback(
+    (listener: () => void) => (enabled ? input.store.subscribeState(listener) : NOOP_UNSUBSCRIBE),
+    [input.store, enabled],
+  )
+  const getDocSnapshot = useCallback(
+    () => (enabled ? input.store.getTabDoc(input.store.getWorkspace().activeId) : ""),
+    [input.store, enabled],
+  )
+  const doc = useSyncExternalStore(subscribeDoc, getDocSnapshot, getDocSnapshot)
+  const [deferredDoc, setDeferredDoc] = useState(doc)
+
+  useEffect(() => {
+    if (!enabled) return
+    const timer = window.setTimeout(() => setDeferredDoc(doc), STATS_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+  }, [doc, enabled])
+
   const stats = useMemo(
-    () => (safeMode && statsRequested === 0 ? null : documentStats(deferredDoc)),
-    [deferredDoc, safeMode, statsRequested],
+    () => (!enabled ? null : documentStats(deferredDoc)),
+    [deferredDoc, enabled],
   )
 
-  return { stats, requestStats: () => setStatsRequested(count => count + 1) }
+  const requestStats = useCallback(() => {
+    const activeId = input.store.getWorkspace().activeId
+    setDeferredDoc(input.store.getTabDoc(activeId))
+    setRequested({ tabId: activeId, epoch: input.store.getStatsEpoch() })
+  }, [input.store])
+
+  return { stats, requestStats }
 }

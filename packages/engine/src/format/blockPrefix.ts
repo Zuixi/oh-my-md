@@ -8,6 +8,7 @@
 import type { EditorState, Line } from "@codemirror/state"
 import type { SyntaxNode } from "@lezer/common"
 import { syntaxTree } from "@codemirror/language"
+import { ORDERED_MARKER_MAX } from "../lists/ordered"
 
 const MARK_NAMES = new Set(["QuoteMark", "ListMark", "TaskMarker"])
 
@@ -134,10 +135,7 @@ export function continuePrefixText(prefix: BlockPrefix, keep: number = prefix.ma
   }).join("")
 }
 
-/** CommonMark 有序 marker 只允许 1–9 位数字（`1000000000.` 不是 marker）。 */
-const ORDERED_MARKER_MAX = 999_999_999
-
-/** 新条目的列表标记：有序 marker 递增（保留 `)` 分隔符），其余原样复制。 */
+/** Next list marker for a continued item: increments ordered markers up to ORDERED_MARKER_MAX. */
 function nextListMark(text: string): string {
   const ordered = /^(\d+)([.)])[ \t]*$/.exec(text)
   if (!ordered) return text

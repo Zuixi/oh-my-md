@@ -79,6 +79,12 @@ describe("subscript / superscript parsing", () => {
     expect(t).toContain("mark:omd-sub")
     expect(t).toContain("mark:omd-sup")
   })
+
+  it("handles escaped chars and inline code spans inside subscript and superscript", () => {
+    expect(nodeText("~a\\b~", "Subscript")).toEqual(["~a\\b~"])
+    expect(nodeText("~a `b~c` d~", "Subscript")).toEqual(["~a `b~c` d~"])
+    expect(nodeText("^x\\y^", "Superscript")).toEqual(["^x\\y^"])
+  })
 })
 
 describe("LaTeX-style math delimiters still parse", () => {

@@ -52,6 +52,17 @@ describe("headings", () => {
     expect(next.doc.toString()).toBe("> ## one\n> ## two")
   })
 
+  it("skips blank lines in a multi-line heading toggle while still toggling a single blank line", () => {
+    const doc = "one\n\ntwo"
+    const on = run(toggleHeading(2), doc, { from: 0, to: doc.length })
+    expect(on.doc.toString()).toBe("## one\n\n## two")
+    const off = runOn(toggleHeading(2), on)
+    expect(off.doc.toString()).toBe(doc)
+
+    const singleBlank = run(toggleHeading(2), "", { from: 0 })
+    expect(singleBlank.doc.toString()).toBe("## ")
+  })
+
   it("fails closed for Setext headings and block-verbatim content", () => {
     const setext = makeState("title\n=====").update({
       selection: { anchor: 0, head: 11 },
@@ -122,6 +133,25 @@ describe("lists", () => {
       selection: { anchor: doc.indexOf("-"), head: doc.indexOf("code") },
     }).state
     expect(attempt(toggleUnorderedList, state).handled).toBe(false)
+  })
+
+  it("strips the task marker along with the bullet when toggling a task item off", () => {
+    expect(run(toggleUnorderedList, "- [ ] task", { from: 6 }).doc.toString()).toBe("task")
+    expect(run(toggleUnorderedList, "- [x] done", { from: 6 }).doc.toString()).toBe("done")
+    expect(run(toggleUnorderedList, "> - [ ] quoted", { from: 8 }).doc.toString()).toBe("> quoted")
+  })
+
+  it("skips blank lines in multi-line list toggles while still toggling a single blank line", () => {
+    const doc = "one\n\ntwo"
+    const ulOn = run(toggleUnorderedList, doc, { from: 0, to: doc.length })
+    expect(ulOn.doc.toString()).toBe("- one\n\n- two")
+    expect(runOn(toggleUnorderedList, ulOn).doc.toString()).toBe(doc)
+
+    const olOn = run(toggleOrderedList, doc, { from: 0, to: doc.length })
+    expect(olOn.doc.toString()).toBe("1. one\n\n2. two")
+    expect(runOn(toggleOrderedList, olOn).doc.toString()).toBe(doc)
+
+    expect(run(toggleUnorderedList, "", { from: 0 }).doc.toString()).toBe("- ")
   })
 })
 

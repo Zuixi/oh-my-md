@@ -343,3 +343,29 @@ test("opens the About dialog with icon, build date, and project link", async ({ 
   await dialog.getByRole("button", { name: "Close" }).click()
   await expect(dialog).toHaveCount(0)
 })
+
+test("preserves tab scrollTop across hidden host switches in a real browser", async ({ page }) => {
+  await openHarness(page)
+  const longDoc = `# Long Roadmap\n\n${Array.from({ length: 120 }, (_, i) => `Paragraph line ${i + 1} with enough content to scroll.`).join("\n\n")}\n`
+  await setDiskExternal(page, ROADMAP_PATH, longDoc)
+  await roadmapTreeItem(page).click()
+  await expect(page.locator(".topbar-file")).toHaveText("roadmap.md")
+  await expect(activeEditor(page)).toContainText("Paragraph line 1")
+
+  const scroller = page.locator(".editor-host:not([hidden]) .cm-scroller")
+  const scrolledTo = await scroller.evaluate(el => {
+    el.scrollTop = 480
+    return el.scrollTop
+  })
+  expect(scrolledTo).toBeGreaterThanOrEqual(300)
+
+  // Switch away (hides roadmap host with `display: none`, which zeroes DOM scrollTop in Chromium)
+  await page.getByRole("tab", { name: /welcome\.md/i }).click()
+  await expect(page.locator(".topbar-file")).toHaveText("welcome.md")
+
+  // Switch back: useLayoutEffect must restore scrollTop after `hidden` clears.
+  await page.getByRole("tab", { name: /roadmap\.md/i }).click()
+  await expect(page.locator(".topbar-file")).toHaveText("roadmap.md")
+  await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThanOrEqual(scrolledTo - 2)
+  expect(await appErrors(page)).toEqual([])
+})

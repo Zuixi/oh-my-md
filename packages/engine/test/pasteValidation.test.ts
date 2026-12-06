@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { EditorState } from "@codemirror/state"
+import { syntaxTree } from "@codemirror/language"
 import {
+  enclosingTopBlock,
   pasteValidationTestParseCalls,
   setPasteValidationTestSeams,
   validatePasteCandidate,
@@ -349,5 +351,46 @@ describe("validatePasteCandidate: serializer round trip", () => {
     // 文档开头的 `---` 是 FrontMatter，不是 HorizontalRule：块种类必须不符。
     const rule: PasteDocument = doc({ type: "horizontalRule" })
     rejected(run("", 0, 0, "---\n", OPAQUE, structured(rule)), "blockKind")
+  })
+})
+
+describe("enclosingTopBlock", () => {
+  it("resolves doc start, middle, nested blocks, gap lines, exact child.to, and doc.length identically to half-open scan", () => {
+    const source = "# Heading\n\nParagraph **bold** text\n\n- item one\n- item two\n\n> quoted"
+    const state = makeState(source)
+    const tree = syntaxTree(state)
+
+    // Reference half-open top-level child scan across every offset including doc.length and out-of-bounds
+    const expectedAt = (pos: number) => {
+      if (pos < 0 || pos > tree.length) return null
+      for (let child = tree.topNode.firstChild; child !== null; child = child.nextSibling) {
+        if (child.from > pos) return null
+        if (child.from <= pos && pos < child.to) return child
+      }
+      return null
+    }
+
+    for (let pos = -1; pos <= source.length + 1; pos++) {
+      const actual = enclosingTopBlock(tree, pos)
+      const expected = expectedAt(pos)
+      expect(actual?.name ?? null, `pos=${pos}`).toBe(expected?.name ?? null)
+      expect(actual?.from ?? null, `pos=${pos}`).toBe(expected?.from ?? null)
+      expect(actual?.to ?? null, `pos=${pos}`).toBe(expected?.to ?? null)
+    }
+
+    // Explicitly verify key boundaries:
+    // 1) doc start (inside ATXHeading1)
+    expect(enclosingTopBlock(tree, 0)?.name).toBe("ATXHeading1")
+    // 2) exact child.to of heading (gap line) -> null
+    const headingTo = "# Heading".length
+    expect(enclosingTopBlock(tree, headingTo)).toBeNull()
+    // 3) blank gap line -> null
+    expect(enclosingTopBlock(tree, headingTo + 1)).toBeNull()
+    // 4) nested inline strong inside paragraph -> climbs to Paragraph
+    expect(enclosingTopBlock(tree, source.indexOf("bold"))?.name).toBe("Paragraph")
+    // 5) nested bullet list item -> climbs to BulletList
+    expect(enclosingTopBlock(tree, source.indexOf("item two"))?.name).toBe("BulletList")
+    // 6) exact doc.length (EOF after final block) -> null (no side=-1 pullback)
+    expect(enclosingTopBlock(tree, source.length)).toBeNull()
   })
 })

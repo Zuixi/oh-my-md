@@ -180,6 +180,43 @@ describe("live view budget", () => {
     expect(harness.registry.views().size).toBe(MAX_LIVE_EDITOR_VIEWS)
     expect(harness.registry.getView(tabs[tabs.length - 1].id)).toBeDefined()
   })
+
+  it("refuses to evict a clean tab with pending unmaterialized edits", () => {
+    const tabs = Array.from({ length: MAX_LIVE_EDITOR_VIEWS + 1 }, (_, index) => createSession(index + 1))
+    const harness = makeHarness({ tabs, activeId: tabs[tabs.length - 1].id })
+    for (const tab of tabs) harness.mountView(tab.id, "")
+    // Coldest background tab (1) is still clean in the store, but has unmaterialized edits queued.
+    harness.materializer.queue(1)
+    expect(harness.store.isTabDirty(1)).toBe(false)
+    expect(harness.materializer.hasPending(1)).toBe(true)
+
+    harness.lifecycle.evictOverBudget()
+
+    expect(harness.registry.isEvicted(1)).toBe(false)
+    expect(harness.registry.getView(1)).toBeDefined()
+    // Next coldest clean tab (2) was evicted instead.
+    expect(harness.registry.isEvicted(2)).toBe(true)
+  })
+
+  it("skips doc.toString() and bumpDocVersion when evicting a clean already-stored tab", () => {
+    const tabs = Array.from({ length: MAX_LIVE_EDITOR_VIEWS + 1 }, (_, index) => createSession(index + 1))
+    const harness = makeHarness({ tabs, activeId: tabs[tabs.length - 1].id })
+    const toStringSpies = new Map<number, ReturnType<typeof vi.fn>>()
+    for (const tab of tabs) {
+      const view = harness.mountView(tab.id, "saved")
+      const spy = vi.fn(() => "saved")
+      ;(view.state.doc as { toString: () => string }).toString = spy
+      toStringSpies.set(tab.id, spy)
+      harness.store.setTabDoc(tab.id, "")
+    }
+    const versionBefore = harness.store.getDocVersion(1)
+
+    harness.lifecycle.evictOverBudget()
+
+    expect(harness.registry.isEvicted(1)).toBe(true)
+    expect(toStringSpies.get(1)).not.toHaveBeenCalled()
+    expect(harness.store.getDocVersion(1)).toBe(versionBefore)
+  })
 })
 
 describe("closing the active tab", () => {

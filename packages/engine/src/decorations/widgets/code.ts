@@ -77,11 +77,13 @@ export function buildCodeChromeControls(view: EditorView, opts: CodeChromeOption
  * （fence info 写入走 posAtDOM 解析出的当前 FencedCode 范围），代码内容是原生
  * CM 行 —— 与 b9dec44 拆掉的 widget 内 contenteditable 完全无关。 */
 export class CodeChromeWidget extends WidgetType {
+  private pickerDestroy: (() => void) | null = null
+  private currentDom: HTMLElement | null = null
+
   constructor(
     readonly lang: string,
     readonly title: string,
-    private readonly onPickerDestroy?: (destroy: () => void) => void,
-    /** 引用/列表嵌入：chrome 整行替换掉了围栏行，行装饰不再负责画引用条。 */
+    /** Embed context: chrome replaces the opening fence line, so it draws quote/list bars itself. */
     private readonly embed: BlockEmbed = EMPTY_EMBED,
   ) { super() }
 
@@ -92,19 +94,20 @@ export class CodeChromeWidget extends WidgetType {
       && this.embed.quoteInList === other.embed.quoteInList
   }
 
-  // 围栏行替换块：标题输入行比普通文本行高，给一行的实测量级（见 widgetHeights.ts）。
   override get estimatedHeight() { return CODE_CHROME_ESTIMATE_PX }
 
   toDOM(view: EditorView) {
+    this.pickerDestroy?.()
+    this.pickerDestroy = null
     const header = buildCodeChromeControls(view, {
       title: this.title,
       lang: this.lang,
       onCommitInfo: (title, lang, header) => commitChromeInfo(view, header, title, lang, this.lang),
-      onPickerDestroy: this.onPickerDestroy,
+      onPickerDestroy: destroy => { this.pickerDestroy = destroy },
     })
-    // 刻意不加 omd-block（那是给独立块 widget 的 padding/定位用的，加到行内 chrome
-    // 上会撑高围栏行）：只补嵌入类，引用条由 background-image 在 chrome 自身上画。
+    // Omit omd-block padding so the chrome matches the opening fence row; apply only embed classes.
     applyBlockEmbed(header, this.embed)
+    this.currentDom = header
     return header
   }
 
@@ -114,8 +117,12 @@ export class CodeChromeWidget extends WidgetType {
     return false
   }
 
-  override destroy() {
-    this.onPickerDestroy?.(() => {})
+  override destroy(dom?: HTMLElement) {
+    if (!dom || dom === this.currentDom) {
+      this.pickerDestroy?.()
+      this.pickerDestroy = null
+      this.currentDom = null
+    }
   }
 }
 
@@ -261,6 +268,18 @@ export class CodeWidget extends BlockWidget {
     })
 
     this.activateDom(wrap)
+    if (this.codePending) {
+      dropPendingBlockRender(this.codePending)
+      this.codePending = null
+    }
+    const resolvedLang = resolveCodeLanguage(this.lang)
+    const cachedHtml = resolvedLang ? htmlCache.get(`${resolvedLang}:${this.src}`) : undefined
+    if (cachedHtml !== undefined) {
+      body.innerHTML = cachedHtml
+      body.dataset.omdHighlight = "shiki"
+      registerBlockWidget(this, wrap, view)
+      return wrap
+    }
     this.renderPlaceholder(body)
     const start = () => Promise.resolve()
       .then(() => this.renderInto(body))
@@ -279,7 +298,7 @@ export class CodeWidget extends BlockWidget {
       this.codePending = { widget: this, view, pos: this.pos, start }
       deferBlockRender(this.codePending)
     }
-    registerBlockWidget(this, wrap)
+    registerBlockWidget(this, wrap, view)
     return wrap
   }
 
@@ -344,10 +363,16 @@ export class CodeWidget extends BlockWidget {
     const drag = targetDom ? wrapDragHandles.get(targetDom) : undefined
     if (drag && !drag.dragging) drag.cancel()
     if (targetDom) wrapDragHandles.delete(targetDom)
-    if (this.copyReset) clearTimeout(this.copyReset)
-    this.langPickerDestroy?.()
-    this.langPickerDestroy = null
-    if (this.codePending) dropPendingBlockRender(this.codePending)
+    if (!dom || dom === this.currentDom) {
+      if (this.copyReset) clearTimeout(this.copyReset)
+      this.copyReset = null
+      this.langPickerDestroy?.()
+      this.langPickerDestroy = null
+      if (this.codePending) {
+        dropPendingBlockRender(this.codePending)
+        this.codePending = null
+      }
+    }
     super.destroy(dom)
   }
 

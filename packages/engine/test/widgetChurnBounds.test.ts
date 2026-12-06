@@ -92,8 +92,10 @@ describe("block widget churn keeps engine state bounded", () => {
     const rangesDecl = source.match(/const liveRanges = new [A-Za-z]+</)?.[0] ?? ""
     expect(rangesDecl).toBe("const liveRanges = new WeakMap<")
     expect(source).toContain("WeakMap<HTMLElement, { from: number; to: number }>")
-    // liveWraps 仍需可遍历（清扫死 DOM 条目），不能跟着改弱。
-    expect(source).toMatch(/const liveWraps = new Map<BlockWidget, HTMLElement>/)
+    // Per-view wrap registry is keyed weakly by EditorView (so destroyed views GC
+    // cleanly) while holding an iterable Map per live view to sweep disconnected DOM.
+    expect(source).toMatch(/const viewWraps = new WeakMap<EditorView, Map<BlockWidget, HTMLElement>>/)
+    expect(source).toMatch(/const widgetOwners = new WeakMap<BlockWidget, EditorView \| null>/)
   })
 })
 

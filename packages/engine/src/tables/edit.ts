@@ -6,6 +6,64 @@ export interface TableSourceChange {
   readonly insert: string
 }
 
+export interface PipelessCellEdit {
+  readonly column: number
+  readonly from: number
+  readonly to: number
+  readonly insert: string
+  readonly leavesEmpty: boolean
+}
+
+export interface PipelessBoundaryResult {
+  readonly changes: readonly TableSourceChange[]
+  /** Extra characters prepended before the first edit in this row (0 or 2 for `"| "`). */
+  readonly leadingPrefixLength: number
+}
+
+/** Index of the last non-null cell actually present on a (possibly ragged) row. */
+export function lastPresentCellColumn(row: TableRowData): number {
+  for (let index = row.cells.length - 1; index >= 0; index--) {
+    if (row.cells[index] !== null) return index
+  }
+  return -1
+}
+
+/**
+ * Clearing an outer cell on a pipeless row (`A | B` -> ` | B`, or ragged
+ * `1 | 2` -> `1 | `) turns the inner delimiter into a boundary pipe and drops a
+ * column in GFM. Add only the missing outer pipe(s) on this row while keeping
+ * every returned range strictly disjoint.
+ */
+export function ensurePipelessBoundaryPipes(
+  row: TableRowData,
+  edits: readonly PipelessCellEdit[],
+  baseOffset = 0,
+): PipelessBoundaryResult {
+  if (edits.length === 0) return { changes: [], leadingPrefixLength: 0 }
+  const lastColumn = lastPresentCellColumn(row)
+  const firstEdit = edits[0]
+  const lastEdit = edits[edits.length - 1]
+  const needLeading = firstEdit.column === 0 && firstEdit.leavesEmpty && !row.leadingPipe
+  const needTrailing = lastEdit.column === lastColumn && lastEdit.leavesEmpty && !row.trailingPipe
+  if (!needLeading && !needTrailing) {
+    return {
+      changes: edits.map(({ from, to, insert }) => ({ from, to, insert })),
+      leadingPrefixLength: 0,
+    }
+  }
+  const leadingPrefix = "| "
+  const changes = edits.map((edit, index): TableSourceChange => {
+    const addLead = needLeading && index === 0
+    const addTrail = needTrailing && index === edits.length - 1
+    return {
+      from: addLead ? baseOffset + row.from : edit.from,
+      to: addTrail ? baseOffset + row.to : edit.to,
+      insert: `${addLead ? leadingPrefix : ""}${edit.insert}${addTrail ? " |" : ""}`,
+    }
+  })
+  return { changes, leadingPrefixLength: needLeading ? leadingPrefix.length : 0 }
+}
+
 /** Blank source slot inserted for new cells/rows so Lezer still sees a cell. */
 const BLANK_CELL = "  "
 /** Alignment marker padded like a piped separator row (` | --- |`). */

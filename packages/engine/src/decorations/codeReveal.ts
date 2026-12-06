@@ -8,12 +8,20 @@ export interface CodeEditingRange {
   readonly to: number
 }
 
-function fencedCodeAt(state: EditorState, pos: number): CodeEditingRange | null {
-  if (!syntaxTreeAvailable(state, Math.min(pos + 1, state.doc.length))) return null
-  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1)
+function fencedCodeFromSide(
+  state: EditorState,
+  pos: number,
+  side: -1 | 1,
+): CodeEditingRange | null {
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side)
   while (node && node.name !== "FencedCode") node = node.parent
   if (!node || pos < node.from || pos > node.to) return null
   return { from: node.from, to: node.to }
+}
+
+function fencedCodeAt(state: EditorState, pos: number): CodeEditingRange | null {
+  if (!syntaxTreeAvailable(state, Math.min(pos + 1, state.doc.length))) return null
+  return fencedCodeFromSide(state, pos, -1) ?? fencedCodeFromSide(state, pos, 1)
 }
 
 /**

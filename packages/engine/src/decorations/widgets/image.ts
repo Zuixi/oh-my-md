@@ -34,6 +34,7 @@ export const imageBrokenLabel = Facet.define<(src: string) => string, (src: stri
 })
 
 export class ImageWidget extends WidgetType {
+  private currentDom: HTMLElement | null = null
   constructor(
     readonly src: string,
     readonly alt: string,
@@ -47,6 +48,10 @@ export class ImageWidget extends WidgetType {
       this.title === other.title
   }
   toDOM(view: EditorView) {
+    // Keep a stable wrapper as CodeMirror's tile.dom so onerror can swap the
+    // inner <img> for a broken-image label without detaching the widget root.
+    const wrap = document.createElement("span")
+    wrap.className = "omd-image-wrap"
     const img = document.createElement("img")
     img.src = this.resolvedSrc
     img.alt = this.alt
@@ -60,14 +65,17 @@ export class ImageWidget extends WidgetType {
       img.width = cachedDims.width
       img.height = cachedDims.height
     }
+    wrap.appendChild(img)
+    this.currentDom = wrap
     img.onload = () => {
+      if (wrap !== this.currentDom || !wrap.isConnected) return
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
         imageDimensionsCache.set(this.resolvedSrc, {
           width: img.naturalWidth,
           height: img.naturalHeight,
         })
       }
-      if (img.isConnected && typeof view?.requestMeasure === "function") view.requestMeasure()
+      if (typeof view?.requestMeasure === "function") view.requestMeasure()
     }
     img.addEventListener("mousedown", event => {
       if (!isInspectPointerEvent(event)) return
@@ -76,10 +84,10 @@ export class ImageWidget extends WidgetType {
       event.preventDefault()
       event.stopPropagation()
       trackInspectClick(event, () => {
-        if (!img.isConnected || !view.dom?.isConnected) return
+        if (!wrap.isConnected || !view.dom?.isConnected) return
         const editSource = view.state.readOnly ? undefined : () => {
-          if (!img.isConnected || !view.dom?.isConnected) return
-          const pos = view.posAtDOM(img)
+          if (!wrap.isConnected || !view.dom?.isConnected) return
+          const pos = view.posAtDOM(wrap)
           view.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
           view.focus()
         }
@@ -94,14 +102,18 @@ export class ImageWidget extends WidgetType {
       })
     })
     img.onerror = () => {
+      if (wrap !== this.currentDom || !wrap.isConnected) return
       const label = view.state.facet(imageBrokenLabel)(this.src)
       const span = Object.assign(document.createElement("span"), {
         className: "omd-image-broken", textContent: label,
       })
       img.replaceWith(span)
       // The broken label replaces an unsized <img>: re-measure where the swap happened.
-      if (span.isConnected && typeof view?.requestMeasure === "function") view.requestMeasure()
+      if (wrap.isConnected && typeof view?.requestMeasure === "function") view.requestMeasure()
     }
-    return img
+    return wrap
+  }
+  destroy(dom: HTMLElement) {
+    if (!dom || dom === this.currentDom) this.currentDom = null
   }
 }

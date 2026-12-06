@@ -62,7 +62,7 @@ function styleEditingCodeblock(
       from: openLine.from,
       to: openLine.to,
       tag: "widget:block:code-chrome",
-      deco: Decoration.replace({ widget: new CodeChromeWidget(langToken, title, undefined, embed), block: true }),
+      deco: Decoration.replace({ widget: new CodeChromeWidget(langToken, title, embed), block: true }),
     })
   }
   for (let number = firstContent; number <= lastContent; number++) {
@@ -74,8 +74,12 @@ function styleEditingCodeblock(
     if (embed.quoteDepth > 0) {
       const prefix = blockPrefixOf(state, line)
       for (const mark of prefix?.marks ?? []) {
-        if (mark.kind !== "quote" || cursorInside(state, mark.from, mark.to)) continue
-        out.push({ from: mark.from, to: mark.to, tag: "replace:QuoteMark", deco: REPLACE_MARK })
+        if (mark.kind !== "quote") continue
+        const end = mark.markTo < line.to && line.text[mark.markTo - line.from] === " "
+          ? mark.markTo + 1
+          : mark.markTo
+        if (cursorInside(state, mark.from, end)) continue
+        out.push({ from: mark.from, to: end, tag: "replace:QuoteMark", deco: REPLACE_MARK })
       }
     }
     out.push({

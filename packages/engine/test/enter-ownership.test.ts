@@ -7,7 +7,13 @@ import { describe, expect, it } from "vitest"
 // 先经 helpers→build 进入模块图（既有 ESM 环，见 tableUpdateDOM.test.ts 注释）。
 import { makeState } from "./helpers"
 import { editorExtensions } from "../src/index"
-import { codeContentLine, continueCodeLineSpec, indentCodeLineSpec, outdentCodeLineSpec } from "../src/format/codeLines"
+import {
+  codeContentLine,
+  continueCodeLineSpec,
+  indentCodeLineSpec,
+  outdentCodeLine,
+  outdentCodeLineSpec,
+} from "../src/format/codeLines"
 
 // 归属测试：断言「只有引擎命令能产出的结果」，而不是两条实现都一致的可见结果。
 //
@@ -145,6 +151,25 @@ describe("Enter ownership through the real keymap chain", () => {
     expect(view.state.doc.toString()).toBe("```c\nfdaf\n\n```\n")
     expect(caret(view)).toMatchObject({ line: 5, offset: 0, text: "" })
     view.destroy()
+  })
+
+  it("removes only the blank line created by double-Enter exit while keeping pre-existing blank lines", () => {
+    const doc = "```c\nfdaf\n```"
+    const view = viewWith(doc, doc.indexOf("fdaf") + 4)
+    press(view, "Enter")
+    expect(view.state.doc.toString()).toBe("```c\nfdaf\n\n```")
+    press(view, "Enter")
+    expect(view.state.doc.toString()).toBe("```c\nfdaf\n```\n")
+    expect(caret(view)).toMatchObject({ line: 4, offset: 0, text: "" })
+    view.destroy()
+
+    const quoted = "> ```c\n> fdaf\n> ```"
+    const quotedView = viewWith(quoted, quoted.indexOf("fdaf") + 4)
+    press(quotedView, "Enter")
+    press(quotedView, "Enter")
+    expect(quotedView.state.doc.toString()).toBe("> ```c\n> fdaf\n> ```\n> ")
+    expect(caret(quotedView)).toMatchObject({ line: 4, offset: 2, text: "> " })
+    quotedView.destroy()
   })
 
   it("keeps an empty code line editable when content still follows it", () => {
@@ -514,7 +539,24 @@ describe("code content line detection and indentation commands", () => {
     expect(outdent && state(doc, head).update(outdent).state.doc.toString())
       .toBe("> ```js\n> return 0\n> ```")
 
-    // 无缩进可退 → null（放行 Shift-Tab 给列表反缩进等后续键位）
+    // No indentation left to remove -> pure spec returns null
     expect(outdentCodeLineSpec(state("```js\nconst a = 1\n```", 10))).toBeNull()
+  })
+
+  it("strips a single tab (not two) on outdentCodeLineSpec and consumes Shift-Tab at 0 indent", () => {
+    const tabbed = "```js\n\t\treturn 0\n```"
+    const tabbedState = state(tabbed, tabbed.indexOf("return"))
+    const outdent = outdentCodeLineSpec(tabbedState)
+    expect(outdent && tabbedState.update(outdent).state.doc.toString()).toBe("```js\n\treturn 0\n```")
+
+    const zeroIndent = state("```js\nconst a = 1\n```", 10)
+    let dispatched = false
+    const fakeView = { state: zeroIndent, dispatch: () => { dispatched = true } } as unknown as EditorView
+    expect(outdentCodeLine(fakeView)).toBe(true)
+    expect(dispatched).toBe(false)
+
+    const readonlyZero = makeState("```js\nconst a = 1\n```", [EditorState.readOnly.of(true)], { anchor: 10 })
+    expect(outdentCodeLine({ state: readonlyZero, dispatch: () => { dispatched = true } } as unknown as EditorView))
+      .toBe(false)
   })
 })

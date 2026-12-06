@@ -108,11 +108,22 @@ export const markdownKeyBindings: readonly MarkdownKeyBinding[] = [
 
 // Hosts register the generic defaultKeymap before editorExtensions(). At equal
 // precedence that map shadows several formatting shortcuts (notably Mod-i and
-// Mod-Shift-k), so formatting bindings must opt into a higher precedence. The
-// specialized block/table keymaps use Prec.highest for their own keys and still
-// win where their semantics are more specific.
+// Mod-Shift-k), so formatting bindings must opt into a higher precedence and
+// consume owned shortcuts even when a command declines to edit (e.g. inside
+// read-only, tables, quotes, or fenced code), preventing fallthrough to
+// defaultKeymap's deleteLine or selectParentSyntax. The specialized block/table
+// keymaps use Prec.highest for their own keys and still win where their
+// semantics are more specific.
 export const markdownKeymap = Prec.high(
-  keymap.of(markdownKeyBindings.map(({ key, run }) => ({ key, run }))),
+  keymap.of(
+    markdownKeyBindings.map(({ key, run }) => ({
+      key,
+      run: target => {
+        run(target)
+        return true
+      },
+    })),
+  ),
 )
 
 export const markdownShortcutLabels: Readonly<Record<string, string>> = Object.fromEntries(

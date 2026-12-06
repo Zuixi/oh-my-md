@@ -5,6 +5,7 @@ import { getTableEditSession } from "../../tables/directEdit"
 import { tableAt, type TableContext } from "../../tables/navigate"
 import { applyTableToolAt } from "../../tables/sourceToolbar"
 import { tableCellDataRows } from "./tableCell"
+import { stepOverHiddenCellMarks } from "./tableCellProjection"
 
 /**
  * Keyboard model of a live in-cell session (the `<input>` of `table.ts`). A single-line input
@@ -134,13 +135,29 @@ export function cellKeyIntent(event: CellKeyEvent, ctx: CellKeyContext): CellKey
   }
   if (!collapsed) return null
   const leading = ctx.value.length - ctx.value.trimStart().length
-  if (event.key === "ArrowLeft" && ctx.start <= leading) {
-    const prev = neighbor(ctx, -1)
-    return prev && { kind: "move", ...prev, caret: clampCaret(ctx.cell(prev.row, prev.column), Infinity) }
+  if (event.key === "ArrowLeft") {
+    if (ctx.start <= leading) {
+      const prev = neighbor(ctx, -1)
+      return prev && { kind: "move", ...prev, caret: clampCaret(ctx.cell(prev.row, prev.column), Infinity) }
+    }
+    const step = stepOverHiddenCellMarks(ctx.value, ctx.start, -1)
+    if (step?.kind === "edge") {
+      const prev = neighbor(ctx, -1)
+      return prev && { kind: "move", ...prev, caret: clampCaret(ctx.cell(prev.row, prev.column), Infinity) }
+    }
+    if (step?.kind === "move") return { kind: "move-caret", caret: step.caret }
   }
-  if (event.key === "ArrowRight" && ctx.start >= ctx.value.trimEnd().length) {
-    const next = neighbor(ctx, 1)
-    return next && { kind: "move", ...next }
+  if (event.key === "ArrowRight") {
+    if (ctx.start >= ctx.value.trimEnd().length) {
+      const next = neighbor(ctx, 1)
+      return next && { kind: "move", ...next }
+    }
+    const step = stepOverHiddenCellMarks(ctx.value, ctx.start, 1)
+    if (step?.kind === "edge") {
+      const next = neighbor(ctx, 1)
+      return next && { kind: "move", ...next }
+    }
+    if (step?.kind === "move") return { kind: "move-caret", caret: step.caret }
   }
   return null
 }
@@ -254,8 +271,14 @@ export function handleCellKeyDown(event: KeyboardEvent, deps: CellKeyDeps): void
   }
   if (key === "Escape") {
     event.preventDefault()
+    const tableFrom = getTableEditSession(view.state)?.target.tableFrom
     deps.close()
-    // Closing destroys the focused input; hand focus back so later typing is not lost.
+    // Anchor outer selection at `table.from` so later typing stays at the table
+    // instead of jumping scroll back to wherever the document caret sat earlier.
+    // `table.from` keeps the table rendered and will not re-trigger `tableCaretFollower`.
+    if (tableFrom !== undefined && tableFrom >= 0 && tableFrom <= view.state.doc.length) {
+      view.dispatch({ selection: { anchor: tableFrom }, scrollIntoView: false })
+    }
     view.focus()
     return
   }

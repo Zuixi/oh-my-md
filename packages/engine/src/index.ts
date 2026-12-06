@@ -120,7 +120,7 @@ export { markdownKeyBindings, markdownKeymap, markdownShortcutBindings, markdown
 export { continueList, indentList, listKeymap, outdentList } from "./format/lists"
 export { blockPrefixOf, continuePrefixText, markRemovalRange } from "./format/blockPrefix"
 export { continueQuote, continueQuoteSpec, quoteKeymap } from "./format/quotes"
-export { caretClampHandlers, caretClampKeymap } from "./navigation/caretClamp"
+export { caretClampHandlers, caretClampKeymap, homeToContentStart } from "./navigation/caretClamp"
 export {
   codeContentLine,
   continueCodeLine,

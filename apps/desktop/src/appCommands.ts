@@ -8,6 +8,7 @@ import { exportDiagnostics, openLogFolder } from "./appDiagnosticsActions"
 import { exportCurrent, loadCustomCss, type ExportRenderOptions } from "./appExportActions"
 import { documentTitle } from "./exportPolicy"
 import { pastePlainText } from "./pastePlainText"
+import { pasteViewDestroyed } from "./pasteBookmark"
 import { pasteFromSystemClipboard, type ClipboardPasteOptions } from "./clipboardPaste"
 import { systemClipboardReader } from "./clipboardPayload"
 import { makeExportImageResolver } from "./exportImages"
@@ -81,28 +82,53 @@ export function buildAppCommands(ctx: AppCommandsContext): AppCommand[] {
   }
 
   /** Menu copy/cut read the editor selection into the system clipboard; cut
-   * deletes only after the write succeeds. Best-effort — clipboard access can
-   * fail in restricted webviews, and the native Ctrl+C/X path stays primary. */
+   * deletes only after the write succeeds and target identity is revalidated.
+   * Best-effort — clipboard access can fail in restricted webviews, and the
+   * native Ctrl+C/X path stays primary. */
   const runClipboardCopy = (cut: boolean): (() => void) => () => {
     const view = getView()
     if (!view) return
+    const active = getSession()
+    const tabId = active.id
+    const docId = active.documentId
     let text = ""
     let from = 0
     let to = 0
+    let docBefore: unknown = null
     try {
+      if (cut && view.state.readOnly) return
       const selection = view.state.selection.main
       from = selection.from
       to = selection.to
+      if (from === to) return
+      docBefore = view.state.doc
       text = view.state.sliceDoc(from, to)
     } catch {
       return // mock views
     }
+    if (text === "") return
     const write = navigator.clipboard?.writeText(text)
     if (!write) return
     void write.then(
       () => {
-        if (!cut || text === "") return
-        try { view.dispatch({ changes: { from, to, insert: "" } }) } catch { /* mock views */ }
+        if (!cut) return
+        try {
+          if (
+            pasteViewDestroyed(view)
+            || getView() !== view
+            || getWorkspace().activeId !== tabId
+            || tabById(tabId)?.documentId !== docId
+            || view.state.readOnly
+            || view.state.doc !== docBefore
+          ) return
+          const current = view.state.selection.main
+          if (current.from !== from || current.to !== to) return
+          view.dispatch({
+            changes: { from, to, insert: "" },
+            userEvent: "delete.cut",
+            scrollIntoView: true,
+          })
+        } catch { /* mock views */ }
       },
       () => undefined,
     )

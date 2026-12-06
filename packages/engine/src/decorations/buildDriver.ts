@@ -210,12 +210,39 @@ class LiveBuildDriver {
   private lastWindowed: boolean
   private lastWindowChars: number
   private lastPruneMarginChars: number
+  private lastVisibleKey: string
 
   constructor(private readonly view: EditorView) {
     this.lastWindowed = this.windowed(view.state)
     this.lastWindowChars = this.windowChars(view.state)
     this.lastPruneMarginChars = this.pruneMarginChars(view.state)
+    this.lastVisibleKey = this.visibleRangesKey()
     this.arm()
+  }
+
+  private visibleRangesKey(): string {
+    const ranges = this.view.visibleRanges
+    if (ranges.length === 0) return ""
+    let key = ""
+    for (let i = 0; i < ranges.length; i++) {
+      if (i > 0) key += ","
+      key += `${ranges[i].from}:${ranges[i].to}`
+    }
+    return key
+  }
+
+  private selectionNeedsWindowCheck(update: ViewUpdate): boolean {
+    const visible = this.view.visibleRanges
+    if (visible.length === 0) return true
+    const sel = update.state.selection.main
+    const inVisible = visible.some(range => sel.from >= range.from && sel.to <= range.to)
+    if (!inVisible) return true
+    const live = update.state.field(livePreviewField, false)
+    if (!live || live.pending.length === 0) return false
+    const radius = this.windowChars(update.state)
+    const probeFrom = Math.max(0, sel.from - radius)
+    const probeTo = Math.min(update.state.doc.length, sel.to + radius)
+    return live.pending.some(range => range.from <= probeTo && range.to >= probeFrom)
   }
 
   // 对任意 update 重新检查（docChanged/viewportChanged/selectionSet/reconfigure 都
@@ -245,7 +272,18 @@ class LiveBuildDriver {
     }
     this.lastWindowChars = windowChars
     this.lastPruneMarginChars = pruneMarginChars
-    if (isWindowed && (update.viewportChanged || update.docChanged || update.selectionSet)) {
+    const nextVisibleKey = this.visibleRangesKey()
+    const visibleChanged = nextVisibleKey !== this.lastVisibleKey
+    this.lastVisibleKey = nextVisibleKey
+    if (
+      isWindowed
+      && (
+        update.viewportChanged
+        || visibleChanged
+        || update.docChanged
+        || (update.selectionSet && this.selectionNeedsWindowCheck(update))
+      )
+    ) {
       this.windowDirty = true
     }
     this.arm()

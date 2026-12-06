@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { cellAt, nextCell, tableAt, tableStartAt } from "../src/tables/navigate"
+import { cellAt, cellBelow, cellBelowFromHit, nextCell, nextCellFromHit, tableAt, tableStartAt } from "../src/tables/navigate"
 import { makeState } from "./helpers"
 
 const DOC = ["Intro.", "", "| A | B |", "| --- | --- |", "| a | b |", "", "Outro."].join("\n")
@@ -85,6 +85,61 @@ describe("nextCell", () => {
   it("returns null past the last cell", () => {
     const state = makeState(DOC)
     expect(nextCell(state, at("b"), 1)).toBeNull()
+  })
+
+  it("handles header, first/last cell, and ragged rows without off-by-one", () => {
+    const ragged = [
+      "| H1 | H2 | H3 |",
+      "| --- | --- | --- |",
+      "| r1c1 | r1c2 |",
+      "| r2c1 | r2c2 | r2c3 |",
+    ].join("\n")
+    const state = makeState(ragged)
+    const posOf = (needle: string) => ragged.indexOf(needle)
+
+    // Header (row 0) boundaries
+    expect(nextCell(state, posOf("H1"), -1)).toBeNull()
+    expect(nextCell(state, posOf("H3"), 1)).toMatchObject({ row: 1, col: 0 })
+
+    // Ragged row 1 (missing col 2) jumps directly to row 2 col 0 and back
+    expect(nextCell(state, posOf("r1c2"), 1)).toMatchObject({ row: 2, col: 0 })
+    expect(nextCell(state, posOf("r2c1"), -1)).toMatchObject({ row: 1, col: 1 })
+    expect(nextCell(state, posOf("r2c3"), 1)).toBeNull()
+
+    // Reuse hit directly via nextCellFromHit
+    const hit = cellAt(state, posOf("r1c2"))!
+    expect(nextCellFromHit(hit, 1)).toMatchObject({ row: 2, col: 0 })
+    expect(nextCellFromHit(hit, -1)).toMatchObject({ row: 1, col: 0 })
+  })
+})
+
+describe("cellBelow", () => {
+  it("moves vertically across header (row 0) and data rows (rows[row - 1]) including ragged rows", () => {
+    const ragged = [
+      "| H1 | H2 | H3 |",
+      "| --- | --- | --- |",
+      "| r1c1 | r1c2 |",
+      "| r2c1 | r2c2 | r2c3 |",
+    ].join("\n")
+    const state = makeState(ragged)
+    const posOf = (needle: string) => ragged.indexOf(needle)
+
+    // Above header is null; below header col 0 is row 1 col 0
+    expect(cellBelow(state, posOf("H1"), -1)).toBeNull()
+    expect(cellBelow(state, posOf("H1"), 1)).toMatchObject({ row: 1, col: 0 })
+    // Below header col 2 hits missing ragged cell -> null
+    expect(cellBelow(state, posOf("H3"), 1)).toBeNull()
+    // Above row 1 col 1 is header col 1; below row 1 col 1 is row 2 col 1
+    expect(cellBelow(state, posOf("r1c2"), -1)).toMatchObject({ row: 0, col: 1 })
+    expect(cellBelow(state, posOf("r1c2"), 1)).toMatchObject({ row: 2, col: 1 })
+    // Above row 2 col 2 hits missing ragged cell -> null; below last row -> null
+    expect(cellBelow(state, posOf("r2c3"), -1)).toBeNull()
+    expect(cellBelow(state, posOf("r2c2"), 1)).toBeNull()
+
+    // Reuse hit directly via cellBelowFromHit
+    const hit = cellAt(state, posOf("r1c2"))!
+    expect(cellBelowFromHit(hit, -1)).toMatchObject({ row: 0, col: 1 })
+    expect(cellBelowFromHit(hit, 1)).toMatchObject({ row: 2, col: 1 })
   })
 })
 

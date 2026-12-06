@@ -252,6 +252,25 @@ describe("inline mark toggles", () => {
     expect(boldOff.doc.toString()).toBe("<u>皆源于真</u>")
   })
 
+  it("preserves a collapsed caret when stacking onto an existing inline node", () => {
+    const stackedEmphasis = run(toggleBold, "*word*", { from: 3 })
+    expect(stackedEmphasis.doc.toString()).toBe("***word***")
+    expect(cursor(stackedEmphasis)).toEqual({ from: 5, to: 5 })
+
+    const stackedUnderline = run(toggleBold, "<u>word</u>", { from: 5 })
+    expect(stackedUnderline.doc.toString()).toBe("<u>**word**</u>")
+    expect(cursor(stackedUnderline)).toEqual({ from: 7, to: 7 })
+  })
+
+  it("validates canWrapInline when stacking inside an underline node", () => {
+    const padded = makeState("<u> text </u>").update({
+      selection: { anchor: 3, head: 9 },
+    }).state
+    const result = attempt(toggleBold, padded)
+    expect(result.handled).toBe(false)
+    expect(result.next.doc.toString()).toBe("<u> text </u>")
+  })
+
   it("composes every pair of distinct inline dimensions reversibly", () => {
     const dimensions = [
       ["bold", toggleBold],
@@ -352,6 +371,20 @@ describe("inline mark toggles", () => {
       selection: { anchor: math.indexOf("x"), head: math.indexOf("+") },
     }).state
     expect(attempt(toggleItalic, inlineMath).handled).toBe(false)
+  })
+
+  it("formats text immediately following closed InlineCode or InlineMath", () => {
+    const codeBold = run(toggleBold, "`code`word", { from: 6, to: 10 })
+    expect(codeBold.doc.toString()).toBe("`code`**word**")
+
+    const codeItalic = run(toggleItalic, "`code`word", { from: 6, to: 10 })
+    expect(codeItalic.doc.toString()).toBe("`code`*word*")
+
+    const mathBold = run(toggleBold, "$x$中文", { from: 3, to: 5 })
+    expect(mathBold.doc.toString()).toBe("$x$**中文**")
+
+    const mathItalic = run(toggleItalic, "$x$中文", { from: 3, to: 5 })
+    expect(mathItalic.doc.toString()).toBe("$x$*中文*")
   })
 
   it("fails closed when the syntax tree has not reached the selection", () => {

@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url"
 import { beforeAll, describe, expect, it } from "vitest"
 import { type ChangeDesc, EditorState, StateEffect } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { forceParsing, syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
+import { ensureSyntaxTree, forceParsing, syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
 import { editorExtensions } from "../src/index"
-import { buildLiveDecorations, drainPendingLiveBuild, livePreviewField } from "../src/decorations/build"
+import { buildLiveDecorations, drainPendingLiveBuild, livePruneOutside, livePreviewField } from "../src/decorations/build"
 import { codeEditingField } from "../src/decorations/codeReveal"
 import { blockSelectionOverlay } from "../src/decorations/blockSelectionOverlay"
 import { blockWidgetSelectionExtension } from "../src/decorations/blockSelectionLayer"
@@ -24,8 +24,13 @@ function specKeys(state: EditorState) {
 }
 
 // Decoration keys from a full rebuild on the same state — the ground truth the
-// incremental field should match after an update.
+// incremental field should match after an update. Complete the post-edit tree
+// before building the reference so parallel Vitest CPU load cannot truncate the
+// reference tree mid-document.
 function freshKeys(state: EditorState) {
+  while (!syntaxTreeAvailable(state, state.doc.length)) {
+    ensureSyntaxTree(state, state.doc.length, 10_000)
+  }
   return buildLiveDecorations(state).specs
     .map(spec => `${spec.tag}:${spec.from}:${spec.to}`)
     .sort()
@@ -282,6 +287,59 @@ describe("incremental live decorations", () => {
     expect(view.state.field(livePreviewField).treeLength).toBe(doc.length)
     view.destroy()
     parent.remove()
+  })
+
+  it("rebuilds FencedCode and SetextHeading when moving the caret to or from node.to", () => {
+    const fencedDoc = "```js\nconst a = 1\n```\nnext"
+    const fencedEnd = fencedDoc.indexOf("\nnext")
+    let state = liveState(fencedDoc, { anchor: fencedDoc.length })
+    state = state.update({ selection: { anchor: fencedEnd } }).state
+    expect(specKeys(state)).toEqual(freshKeys(state))
+    state = state.update({ selection: { anchor: fencedDoc.length } }).state
+    expect(specKeys(state)).toEqual(freshKeys(state))
+
+    const setextDoc = "Title\n=====\nnext"
+    const setextEnd = setextDoc.indexOf("\nnext")
+    let setextState = liveState(setextDoc, { anchor: setextDoc.length })
+    setextState = setextState.update({ selection: { anchor: setextEnd } }).state
+    expect(specKeys(setextState)).toEqual(freshKeys(setextState))
+    setextState = setextState.update({ selection: { anchor: setextDoc.length } }).state
+    expect(specKeys(setextState)).toEqual(freshKeys(setextState))
+  })
+
+  it("preserves livePreviewField object identity on plain-text caret moves and keeps blockSpecs in sync", () => {
+    const doc = [
+      "plain paragraph one with no cursor-sensitive syntax",
+      "",
+      "```js",
+      "const x = 1",
+      "```",
+      "",
+      "| A | B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "",
+      "plain paragraph two at the end",
+    ].join("\n")
+    const state = liveState(doc, { anchor: 0 })
+    const before = state.field(livePreviewField)
+    expect(before.blockSpecs).toEqual(before.specs.filter(s => s.tag.startsWith("widget:block:")))
+    expect(before.blockSpecs.length).toBeGreaterThanOrEqual(2)
+
+    // Pure caret move inside plain prose must short-circuit and keep the exact LiveDeco reference.
+    const moved = state.update({ selection: { anchor: 10 } }).state
+    expect(moved.field(livePreviewField)).toBe(before)
+
+    // Editing a block updates blockSpecs accurately.
+    const edited = moved.update({ changes: { from: 0, insert: "X" } }).state
+    const afterEdit = edited.field(livePreviewField)
+    expect(afterEdit.blockSpecs).toEqual(afterEdit.specs.filter(s => s.tag.startsWith("widget:block:")))
+
+    // Pruning outside a window keeps blockSpecs in sync with specs.
+    const pruned = edited.update({ effects: livePruneOutside.of([{ from: 0, to: 10 }]) }).state
+    const afterPrune = pruned.field(livePreviewField)
+    expect(afterPrune.blockSpecs).toEqual(afterPrune.specs.filter(s => s.tag.startsWith("widget:block:")))
+    expect(afterPrune.blockSpecs).toEqual([])
   })
 
   it("keeps block decorations on a StateField and non-block plugins on ViewPlugins", () => {

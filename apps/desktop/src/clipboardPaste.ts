@@ -23,6 +23,8 @@ import { isWindows } from "./platform"
 import { t } from "./i18n"
 import { SMART_PASTE_STATUS_CHARS } from "./constants"
 
+const CONVERTING_PAINT_TIMEOUT_MS = 50
+
 export type ClipboardPasteOptions = ImagePasteOptions & PasteJobOptions & {
   readonly onNotice: (message: string) => void
   readonly onConvertingChange: (active: boolean) => void
@@ -32,7 +34,12 @@ export function clipboardPasteExtension(options: ClipboardPasteOptions): Extensi
   let contextMenuTarget: { from: number; to: number } | null = null
   return [
     EditorView.updateListener.of(update => {
-      if (!contextMenuTarget || !update.selectionSet) return
+      if (!contextMenuTarget) return
+      if (update.docChanged) {
+        contextMenuTarget = null
+        return
+      }
+      if (!update.selectionSet) return
       const selection = update.state.selection.main
       if (selection.from !== contextMenuTarget.from || selection.to !== contextMenuTarget.to) {
         contextMenuTarget = null
@@ -87,7 +94,9 @@ export function pasteFromSystemClipboard(
   options: ClipboardPasteOptions,
 ): Promise<void> {
   return runPasteJob(view, options, () => readClipboardPayload(reader), async (payload, currentTarget) => {
-    await applyPayload(view, payload, options, currentTarget, false)
+    const target = currentTarget()
+    const forcePlain = target.kind === "active" && shouldUsePlainText(view, target.ranges)
+    await applyPayload(view, payload, options, currentTarget, forcePlain)
   })
 }
 
@@ -115,19 +124,19 @@ async function applyPayload(
   // normalized, and re-normalizing keeps one rule for both entry points.
   const payload = withoutInternalHtml(rawPayload)
 
+  for (const diagnostic of payload.diagnostics) {
+    options.onNotice(diagnostic === "richReadFailed"
+      ? t("paste.notice.richUnavailable")
+      : t("paste.notice.flavorUnavailable"))
+  }
+
   if (forcePlain || target.ranges.length > 1 || !payload.html) {
-    if (!payload.html && payload.images.length > 0 && target.ranges.length === 1) {
+    if (!forcePlain && !payload.html && payload.images.length > 0 && target.ranges.length === 1) {
       await pasteClipboardImages(view, payload.images, options, currentTarget)
       return
     }
     dispatchText(view, target, payload.plainText)
     return
-  }
-
-  for (const diagnostic of payload.diagnostics) {
-    options.onNotice(diagnostic === "richReadFailed"
-      ? t("paste.notice.richUnavailable")
-      : t("paste.notice.flavorUnavailable"))
   }
 
   let plan: SmartPastePlan | null = null
@@ -136,7 +145,7 @@ async function applyPayload(
   const showConverting = payload.html.length >= SMART_PASTE_STATUS_CHARS
   if (showConverting) {
     options.onConvertingChange(true)
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    await waitForNextFrame()
   }
   try {
     let prepared: ReturnType<typeof prepareSmartPaste> | null = null
@@ -216,7 +225,7 @@ async function pasteClipboardImages(
 ): Promise<void> {
   const documentPath = options.getDocPath()
   if (!documentPath) {
-    options.onError("Save the file before inserting an image")
+    options.onError(t("image.error.saveBeforeInsert"))
     return
   }
   const assets = await Promise.all(files.map((file, index) =>
@@ -244,10 +253,33 @@ async function pasteClipboardImages(
   }
 }
 
-function shouldUsePlainText(view: EditorView): boolean {
-  return view.state.selection.ranges.some(range =>
+function waitForNextFrame(): Promise<void> {
+  return new Promise<void>(resolve => {
+    let settled = false
+    let raf: number | null = null
+    const done = () => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      if (raf !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(raf)
+      }
+      resolve()
+    }
+    const timer = window.setTimeout(done, CONVERTING_PAINT_TIMEOUT_MS)
+    if (typeof window.requestAnimationFrame === "function") {
+      raf = window.requestAnimationFrame(done)
+    }
+  })
+}
+
+function shouldUsePlainText(
+  view: EditorView,
+  ranges: ReadonlyArray<{ readonly from: number; readonly to: number }> = view.state.selection.ranges,
+): boolean {
+  return ranges.some(range =>
     inVerbatim(view.state, range.from) ||
-    (!range.empty && inVerbatim(view.state, range.to - 1)))
+    (range.to > range.from && inVerbatim(view.state, range.to - 1)))
 }
 
 /**

@@ -14,6 +14,7 @@ import {
   replaceTabSession, type Workspace,
 } from "./workspace"
 import { clearTabNormalization, type NormalizationByTab } from "./normalizationState"
+import { flattenDoc } from "./normalizationCoordinator"
 import { initialSaveState, removeTabSaveState, type SaveStateByTab } from "./documentSaveState"
 import type { EditorView } from "@codemirror/view"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
@@ -52,6 +53,8 @@ export interface TabLifecycleDeps {
   readonly rememberRecent: (path: string) => void
   /** Cancels one tab's own autosave timer (tab closed or became clean). */
   readonly cancelAutosave: (tabId: number) => void
+  /** Drops any per-tab large-doc notice when a tab is closed. */
+  readonly clearTabNotice?: (tabId: number) => void
 }
 
 export interface TabLifecycle {
@@ -81,7 +84,9 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     registry.evictOverBudget({
       activeTabId,
       isEvictable: tabId => !store.isTabDirty(tabId)
+        && !materializer.hasPending(tabId)
         && store.getNormalizationByTab()[tabId] === undefined,
+      needsFlush: tabId => !store.docs().has(tabId),
       flush: (tabId, contents) => {
         store.setTabDoc(tabId, contents)
         store.bumpDocVersion(tabId)
@@ -91,6 +96,9 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
 
   function activateTab(id: number): void {
     const activeBefore = store.getActiveSession()
+    // Capture the outgoing tab's scroll position synchronously before
+    // `commitWorkspace` hides its host (`display: none` zeroes `scrollTop`).
+    if (activeBefore.id !== id) registry.saveScrollTop(activeBefore.id)
     // Leaving a tab only needs materialization when edits are still pending.
     // Flushing through the materializer (instead of writing the store directly)
     // also persists crash recovery and arms that tab's own autosave, so a tab
@@ -108,7 +116,10 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       void loadLazyTab(tab)
       return
     }
-    views.syncDoc(store.getTabDoc(id) || nextView.state.doc.toString(), id)
+    views.syncDoc(
+      store.docs().has(id) ? store.getTabDoc(id) : flattenDoc(nextView.state.doc),
+      id,
+    )
     deps.refreshOutline(nextView)
     views.jumpPending()
     views.focusPendingEditor()
@@ -120,9 +131,9 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     const tab = tabById(tabId)
     if (!tab) return null
     const text = deps.documentScaleRegistry.takeText(tabId)
-    const view = registry.revive(tabId, host => createEditor(
+    const view = registry.revive(tabId, (host, detachedDoc) => createEditor(
       host,
-      views.editorOptions(store.getTabDoc(tab.id), tab.id, tab.documentId, text),
+      views.editorOptions(store.getTabDoc(tab.id), tab.id, tab.documentId, text ?? detachedDoc),
     ))
     if (view) {
       deps.applyScalePolicy(view, tabId)
@@ -197,6 +208,7 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
   }
 
   function newTab(contents = ""): void {
+    registry.saveScrollTop(store.getActiveSession().id)
     const tab = createSession(store.getWorkspace().nextId)
     store.setTabDoc(tab.id, contents)
     mountNewTab(tab.id)
@@ -238,6 +250,7 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       deps.tabSaveQueues.delete(id)
       materializer.discard(id)
       deps.cancelAutosave(id)
+      deps.clearTabNotice?.(id)
       deps.documentScaleRegistry.remove(id)
       registry.destroy(id)
     }
@@ -253,7 +266,9 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       return !closed.tabs.some(item => item.id === id)
     }
     views.syncDoc(
-      store.getTabDoc(active.id) || (nextView ? nextView.state.doc.toString() : ""),
+      store.docs().has(active.id)
+        ? store.getTabDoc(active.id)
+        : (nextView ? flattenDoc(nextView.state.doc) : ""),
       active.id,
     )
     if (nextView) deps.refreshOutline(nextView)

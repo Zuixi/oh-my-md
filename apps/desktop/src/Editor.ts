@@ -1,5 +1,5 @@
 import { EditorView, keymap, dropCursor, highlightActiveLine, type ViewUpdate } from "@codemirror/view"
-import { Compartment, EditorState, Facet, type ChangeDesc, type Text } from "@codemirror/state"
+import { Compartment, EditorState, Facet, Prec, type ChangeDesc, type Text } from "@codemirror/state"
 import { history, defaultKeymap, historyKeymap } from "@codemirror/commands"
 import {
   classifyLink,
@@ -8,6 +8,7 @@ import {
   footnoteAt,
   footnoteDefinitionPosition,
   headingPositionForAnchor,
+  homeToContentStart,
   getPendingOrderedListNormalization,
   isLivePreview,
   linkAt,
@@ -22,6 +23,7 @@ import { imagePasteHandler } from "./imagePaste"
 import { clipboardPasteExtension } from "./clipboardPaste"
 import { clipboardCopyExtension } from "./clipboardCopy"
 import { pasteBookmarkExtension } from "./pasteBookmark"
+import { searchHighlightExtension } from "./searchHighlight"
 import { pastePlainText } from "./pastePlainText"
 import { typewriterExtension } from "./typewriter"
 import { tightSelection } from "./tightSelection"
@@ -182,11 +184,12 @@ function reportEditorUpdate(options: CreateEditorOptions, update: ViewUpdate): v
   })
 }
 
-function reportModeChange(options: CreateEditorOptions, update: ViewUpdate): void {
-  if (!options.onModeChange) return
+function reportModeChange(options: CreateEditorOptions, update: ViewUpdate): boolean {
   const before = update.startState.field(isLivePreview)
   const after = update.state.field(isLivePreview)
-  if (before !== after) options.onModeChange(after)
+  if (before === after) return false
+  options.onModeChange?.(after)
+  return true
 }
 
 function createStatusReporter(options: CreateEditorOptions) {
@@ -201,6 +204,7 @@ function createStatusReporter(options: CreateEditorOptions) {
 }
 
 const spellcheckCompartment = new Compartment()
+const tabSizeCompartment = new Compartment()
 
 function spellcheckAttr(on: boolean) {
   return EditorView.contentAttributes.of({ spellcheck: on ? "true" : "false" })
@@ -208,6 +212,10 @@ function spellcheckAttr(on: boolean) {
 
 export function setEditorSpellcheck(view: EditorView, on: boolean): void {
   view.dispatch({ effects: spellcheckCompartment.reconfigure(spellcheckAttr(on)) })
+}
+
+export function setEditorTabSize(view: EditorView, tabSize: number): void {
+  view.dispatch({ effects: tabSizeCompartment.reconfigure(EditorState.tabSize.of(tabSize)) })
 }
 
 /** Hot-applies the engine's auto pair toggles to a mounted view (settings modal). */
@@ -224,14 +232,21 @@ function createEditorState(
     extensions: [
       EditorView.lineWrapping,
       spellcheckCompartment.of(spellcheckAttr(options.spellcheck === true)),
-      options.tabSize ? EditorState.tabSize.of(options.tabSize) : [],
+      tabSizeCompartment.of(options.tabSize ? EditorState.tabSize.of(options.tabSize) : []),
       options.readOnly ? EditorState.readOnly.of(true) : [],
       history(),
       tightSelection(),
       dropCursor(),
       highlightActiveLine(),
       keymap.of([...defaultKeymap, ...historyKeymap]),
+      ...(isMacOS()
+        ? [Prec.high(keymap.of([
+            { key: "Mod-ArrowLeft", run: homeToContentStart(false) },
+            { key: "Shift-Mod-ArrowLeft", run: homeToContentStart(true) },
+          ]))]
+        : []),
       pasteBookmarkExtension,
+      searchHighlightExtension,
       clipboardCopyExtension(),
       clipboardPasteExtension({
         getTabId: options.getTabId ?? (() => options.tabId),
@@ -254,6 +269,7 @@ function createEditorState(
         },
       }]),
       imagePasteHandler({
+        getTabId: options.getTabId ?? (() => options.tabId),
         getDocPath: options.getDocPath,
         getDocumentId: options.getDocumentId,
         onError: options.onError,
@@ -294,8 +310,10 @@ function createEditorState(
         // consumers (outline) before `reportStatus` publishes the new `head`, so
         // current-section lookup compares against offsets in the same coordinate space.
         reportEditorUpdate(options, update)
-        reportModeChange(options, update)
-        reportStatus(update.view)
+        const modeChanged = reportModeChange(options, update)
+        if (update.docChanged || update.selectionSet || modeChanged) {
+          reportStatus(update.view)
+        }
       }),
       EditorView.theme({
         "&": { height: "100%", fontSize: "15px" },

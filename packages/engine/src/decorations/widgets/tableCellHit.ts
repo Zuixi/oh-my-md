@@ -7,10 +7,9 @@
  * DOM test environments.
  */
 
-export interface DomCaretPoint {
-  readonly node: Node
-  readonly offset: number
-}
+import { domCaretPoint, type DomCaretPoint } from "./blockDragController"
+
+export { domCaretPoint, type DomCaretPoint }
 
 interface LineBox {
   readonly span: HTMLElement
@@ -19,20 +18,6 @@ interface LineBox {
   readonly lineCount: number
   readonly vertical: number
   readonly horizontal: number
-}
-
-/** `caretPositionFromPoint` (Firefox/Chrome) with the WebKit `caretRangeFromPoint` fallback. */
-export function domCaretPoint(doc: Document, x: number, y: number): DomCaretPoint | null {
-  const withPosition = doc as Document & {
-    caretPositionFromPoint?: (px: number, py: number) => { offsetNode: Node; offset: number } | null
-  }
-  const position = withPosition.caretPositionFromPoint?.(x, y)
-  if (position?.offsetNode) return { node: position.offsetNode, offset: position.offset }
-  const withRange = doc as Document & {
-    caretRangeFromPoint?: (px: number, py: number) => Range | null
-  }
-  const range = withRange.caretRangeFromPoint?.(x, y)
-  return range ? { node: range.startContainer, offset: range.startOffset } : null
 }
 
 function isVoidElement(span: HTMLElement): boolean {

@@ -109,7 +109,14 @@ export function AppCanvas(props: {
       {props.transientStatus ? (
         <p className="save-transient-status" role="status">{props.transientStatus}</p>
       ) : null}
-      <FindBarHost store={store} find={props.find} isSafeMode={props.isSafeMode} />
+      <FindBarHost
+        store={store}
+        find={props.find}
+        isSafeMode={props.isSafeMode}
+        getView={() => props.registry.getActiveView()}
+        activeTabId={props.activeTabId}
+        readOnly={Boolean(props.activeView?.state?.readOnly)}
+      />
       <div className="editor-stack">
         {props.tabs.map(tab => (
           <div

@@ -115,6 +115,10 @@ interface FakeViewSpec {
    * list-indent / syntax folds still in the document selection).
    */
   hiddenPrefixChars?: number
+  /** Custom class + padding-left for `.cm-line` nodes placed in `contentDOM`. */
+  domLines?: ReadonlyArray<{ className: string; paddingLeft: number }>
+  /** Overrides `view.visibleRanges` directly (e.g. mid-line hidden range). */
+  visibleRanges?: ReadonlyArray<{ from: number; to: number }>
   /**
    * Line-box height (px) per 1-based line number; lines without an entry use
    * LINE_H. Models headings and block widgets, whose boxes are taller than
@@ -268,9 +272,6 @@ function makeFakeView(spec: FakeViewSpec): EditorView {
     new DOMRect(CONTENT_LEFT, CONTENT_TOP, CONTENT_RIGHT - CONTENT_LEFT, 300)
   const contentDOM = document.createElement("div")
   contentDOM.getBoundingClientRect = fakeRect
-  const lineElt = document.createElement("div")
-  lineElt.className = "cm-line"
-  contentDOM.appendChild(lineElt)
   const fakeStyle = (paddingLeft: number, paddingRight: number) => ({
     paddingLeft: String(paddingLeft),
     paddingRight: String(paddingRight),
@@ -278,8 +279,20 @@ function makeFakeView(spec: FakeViewSpec): EditorView {
   } as CSSStyleDeclaration)
   const styles = new Map<Element, CSSStyleDeclaration>([
     [contentDOM, fakeStyle(CONTENT_PAD_LEFT, CONTENT_PAD_RIGHT)],
-    [lineElt, fakeStyle(spec.linePaddingLeft ?? 0, 0)],
   ])
+  if (spec.domLines) {
+    for (const entry of spec.domLines) {
+      const el = document.createElement("div")
+      el.className = entry.className
+      contentDOM.appendChild(el)
+      styles.set(el, fakeStyle(entry.paddingLeft, 0))
+    }
+  } else {
+    const lineElt = document.createElement("div")
+    lineElt.className = "cm-line"
+    contentDOM.appendChild(lineElt)
+    styles.set(lineElt, fakeStyle(spec.linePaddingLeft ?? 0, 0))
+  }
   window.getComputedStyle = ((elt: Element) =>
     styles.get(elt) ?? nativeGetComputedStyle(elt)) as typeof window.getComputedStyle
   const scrollDOM = document.createElement("div")
@@ -290,13 +303,13 @@ function makeFakeView(spec: FakeViewSpec): EditorView {
   const dom = document.createElement("div")
   dom.getBoundingClientRect = fakeRect
   const hiddenPrefix = spec.hiddenPrefixChars ?? 0
-  const visibleRanges = hiddenPrefix > 0
+  const visibleRanges = spec.visibleRanges ?? (hiddenPrefix > 0
     ? lines.flatMap(line => {
         const skip = Math.min(hiddenPrefix, line.length)
         const from = line.from + skip
         return from < line.to ? [{ from, to: line.to }] : []
       })
-    : [{ from: 0, to: doc.length }]
+    : [{ from: 0, to: doc.length }])
   return {
     state,
     viewport: { from: 0, to: doc.length },
@@ -491,6 +504,31 @@ describe("tightSelection geometry (fake view)", () => {
     const markers = tightSelectionMarkers(view)
     const middle = markers[1]
     expect(middle.left).toBe(CONTENT_PAD_LEFT + 48)
+  })
+
+  it("samples plain .cm-line padding rather than a leading blockquote/list line", () => {
+    const markers = tightSelectionMarkers(makeFakeView({
+      doc: "> q\nplain\nend",
+      anchor: 1,
+      head: 12,
+      domLines: [
+        { className: "cm-line omd-blockquote", paddingLeft: 24 },
+        { className: "cm-line", paddingLeft: 0 },
+      ],
+    }))
+    expect(markers[1].left).toBe(CONTENT_PAD_LEFT)
+  })
+
+  it("mid-line hidden-range fallback starts at the selection start, not line.from", () => {
+    const markers = tightSelectionMarkers(makeFakeView({
+      doc: "abcdefghij",
+      anchor: 5,
+      head: 8,
+      visibleRanges: [{ from: 0, to: 4 }],
+    }))
+    expect(markers).toHaveLength(1)
+    expect(markers[0].left).toBe(textX(5))
+    expect(rightEdge(markers[0])).toBe(textX(8))
   })
 
   it("multi-line range: per-line markers fill the line box and abut with no vertical gaps", () => {

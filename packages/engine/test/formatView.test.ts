@@ -223,4 +223,42 @@ describe("formatting shortcuts in a real editor", () => {
       cleanup()
     }
   })
+
+  it("consumes Mod-Shift-k without falling through to defaultKeymap deleteLine", () => {
+    const tableDoc = "| a | b |\n| --- | --- |\n| 1 | 2 |"
+    const quoteDoc = "> quoted line\nnext"
+    const cases: Array<{ doc: string; anchor: number; extra?: Extension[] }> = [
+      { doc: tableDoc, anchor: tableDoc.indexOf("1") },
+      { doc: quoteDoc, anchor: quoteDoc.indexOf("quoted") },
+      { doc: "hello world\nsecond", anchor: 3, extra: [EditorState.readOnly.of(true)] },
+    ]
+    for (const { doc, anchor, extra } of cases) {
+      const { view, cleanup } = mount(doc, anchor, extra)
+      try {
+        press(view, "K", { shiftKey: true, keyCode: 75 })
+        expect(view.state.doc.toString()).toBe(doc)
+      } finally {
+        cleanup()
+      }
+    }
+  })
+
+  it("consumes Mod-i without falling through to defaultKeymap selectParentSyntax", () => {
+    const fencedDoc = "```\nhello world\n```"
+    const cases: Array<{ doc: string; anchor: number; extra?: Extension[] }> = [
+      { doc: fencedDoc, anchor: fencedDoc.indexOf("hello") + 2 },
+      { doc: "hello world", anchor: 6, extra: [EditorState.readOnly.of(true)] },
+    ]
+    for (const { doc, anchor, extra } of cases) {
+      const { view, cleanup } = mount(doc, anchor, extra)
+      try {
+        press(view, "i")
+        expect(view.state.doc.toString()).toBe(doc)
+        expect(view.state.selection.main.from).toBe(anchor)
+        expect(view.state.selection.main.to).toBe(anchor)
+      } finally {
+        cleanup()
+      }
+    }
+  })
 })

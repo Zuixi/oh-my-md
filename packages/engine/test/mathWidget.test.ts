@@ -3,6 +3,7 @@ import { EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { MathBlockWidget, mathEditorTexOf, mathTexOf, rebuildMathSrc } from "../src/decorations/widgets/math"
 import { applyBlockEmbed } from "../src/decorations/blockWidget"
+import { mountedBlockWidgets } from "../src/decorations/blockSelectionOverlay"
 
 // MathBlockWidget's base imports the live decoration field, which is irrelevant to these tests.
 vi.mock("../src/decorations/build", () => ({
@@ -127,5 +128,44 @@ describe("MathBlockWidget widget-reuse contract", () => {
 
     await tick()
     wrap.remove()
+  })
+
+  it("rotates liveWraps and currentDom in updateDOM and cancels pending rAF on destroy", () => {
+    const cancelSpy = vi.spyOn(globalThis, "cancelAnimationFrame")
+    const fakeView = { requestMeasure: () => {} } as unknown as EditorView
+    const w1 = new MathBlockWidget("$$a$$", 0)
+    const dom = w1.toDOM(fakeView)
+    document.body.appendChild(dom)
+    try {
+      const w2 = new MathBlockWidget("$$b$$", 0)
+      expect(w2.updateDOM(dom, fakeView, w1)).toBe(true)
+      expect(w2.isActive(dom)).toBe(true)
+
+      // Mounted widget lookup for w2 must resolve dom (not only w1).
+      const lookupView = {
+        state: {
+          field: () => ({
+            specs: [{ from: 0, to: 5, tag: "widget:block:math", deco: { spec: { widget: w2 } } }],
+          }),
+        },
+      } as unknown as EditorView
+      expect(mountedBlockWidgets(lookupView).map(m => m.dom)).toEqual([dom])
+
+      // Also verify w1 is no longer registered in liveWraps.
+      const staleLookup = {
+        state: {
+          field: () => ({
+            specs: [{ from: 0, to: 5, tag: "widget:block:math", deco: { spec: { widget: w1 } } }],
+          }),
+        },
+      } as unknown as EditorView
+      expect(mountedBlockWidgets(staleLookup)).toEqual([])
+
+      w2.destroy(dom)
+      expect(cancelSpy).toHaveBeenCalled()
+    } finally {
+      dom.remove()
+      cancelSpy.mockRestore()
+    }
   })
 })

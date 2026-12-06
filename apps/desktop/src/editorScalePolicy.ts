@@ -27,9 +27,17 @@ export interface LargeDocNotice {
 
 export interface EditorScalePolicyHost {
   registry: DocumentScaleRegistry
-  setNotice(notice: LargeDocNotice | null): void
+  setNotice(notice: LargeDocNotice | null, tabId?: number): void
   /** Asks the stats panel for a fresh computation (count = reset trigger). */
   requestStats(): void
+}
+
+type NoticeTier = "none" | "large" | "safe" | "readonly"
+
+function noticeTierFor(lines: number, safeMode: boolean, readonly: boolean): NoticeTier {
+  if (readonly) return "readonly"
+  if (safeMode) return "safe"
+  return lines > LARGE_DOC_LINES ? "large" : "none"
 }
 
 function noticeFor(
@@ -76,21 +84,26 @@ export interface EditorScalePolicyApplier {
 export function createEditorScalePolicyApplier(
   host: EditorScalePolicyHost,
 ): EditorScalePolicyApplier {
+  const tierByTab = new Map<number, NoticeTier>()
   const apply: EditorScalePolicyApplier = (view, tabId) => {
     const lines = view.state.doc.lines
     const { safeMode, readOnly } = host.registry.classify(tabId, lines, docCharLength(view))
     pushPerformancePolicy(view, host.registry, tabId)
-    host.setNotice(noticeFor(tabId, lines, safeMode, readOnly))
+    tierByTab.set(tabId, noticeTierFor(lines, safeMode, readOnly))
+    host.setNotice(noticeFor(tabId, lines, safeMode, readOnly), tabId)
     host.requestStats()
   }
   apply.refresh = (view, tabId) => {
     if (!view) return
     const wasSafeMode = host.registry.isSafeMode(tabId)
+    const previousTier = tierByTab.get(tabId) ?? (wasSafeMode ? "safe" : "none")
     const lines = view.state.doc.lines
     const { safeMode, readOnly } = host.registry.classify(tabId, lines, docCharLength(view))
     pushPerformancePolicy(view, host.registry, tabId)
-    if (safeMode === wasSafeMode) return
-    host.setNotice(noticeFor(tabId, lines, safeMode, readOnly))
+    const nextTier = noticeTierFor(lines, safeMode, readOnly)
+    tierByTab.set(tabId, nextTier)
+    if (nextTier === previousTier) return
+    host.setNotice(noticeFor(tabId, lines, safeMode, readOnly), tabId)
     host.requestStats()
   }
   return apply

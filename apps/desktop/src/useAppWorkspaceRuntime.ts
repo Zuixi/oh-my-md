@@ -13,7 +13,7 @@ import { createEditorScalePolicyApplier } from "./editorScalePolicy"
 import type { DocumentStore } from "./documentStore"
 import type { EditorRegistry } from "./editorRegistry"
 import type { OutlineController } from "./outlineController"
-import { createDocumentViews } from "./documentViews"
+import { createDocumentViews, type PendingJumpTarget } from "./documentViews"
 import { createTabLifecycle } from "./appTabs"
 import { createAutosaveScheduler } from "./autosaveScheduler"
 import type { EditorSession } from "./session"
@@ -86,7 +86,7 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
   const treePollInFlightRef = useRef(false)
   const pendingListDirsRef = useRef(new Set<string>())
   const recentsRef = useRef<string[]>([])
-  const pendingJumpRef = useRef<number | null>(null)
+  const pendingJumpRef = useRef<PendingJumpTarget | null>(null)
   const pendingFocusRef = useRef(false)
   const tabSaveQueuesRef = useRef<TabSaveQueues>(new Map())
   const operationSeqRef = useRef(0)
@@ -106,6 +106,8 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
   const expandToPathRef = useRef<(path: string) => Promise<void>>(async () => {})
 
   function commitWorkspace(next: Workspace): void {
+    const previousActiveId = store.getWorkspace().activeId
+    if (next.activeId !== previousActiveId) registry.saveScrollTop(previousActiveId)
     store.setWorkspace(next)
     sessionRef.current = activeSession(next)
   }
@@ -226,6 +228,7 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     revealFolder,
     rememberRecent,
     cancelAutosave: tabId => autosave.cancel(tabId),
+    clearTabNotice: tabId => setLargeDocNotice(null, tabId),
   }), [])
   resetTabDocumentRef.current = views.resetTabDocument
   activateTabRef.current = tabs.activateTab

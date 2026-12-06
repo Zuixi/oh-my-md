@@ -1,5 +1,40 @@
 export type Match = { from: number; to: number }
 
+export interface RegexMatchCaptures {
+  readonly length: number
+  readonly [index: number]: string | undefined
+  readonly groups?: Readonly<Record<string, string | undefined>>
+}
+
+// Supports $$, $&, $<name>, and $1..$99. Keeps $` and $' literal so replacements
+// never slice the entire document prefix/suffix.
+const REPLACEMENT_REFERENCE = /\$(?:\$|&|<([^>]+)>|(\d{1,2}))/g
+
+function captureValue(captures: RegexMatchCaptures, digits: string): string | null {
+  const index = Number(digits)
+  if (index === 0) return null
+  if (index < captures.length) return captures[index] ?? ""
+  if (digits.length < 2) return null
+  const single = captureValue(captures, digits[0])
+  return single === null ? null : single + digits[1]
+}
+
+export function expandReplacement(captures: RegexMatchCaptures, replacement: string): string {
+  return replacement.replace(
+    REPLACEMENT_REFERENCE,
+    (token: string, named?: string, digits?: string) => {
+      if (token === "$$") return "$"
+      if (token === "$&") return captures[0] ?? ""
+      if (named !== undefined) {
+        if (captures.groups === undefined) return token
+        return captures.groups[named] ?? ""
+      }
+      const value = digits === undefined ? null : captureValue(captures, digits)
+      return value === null ? token : value
+    },
+  )
+}
+
 export interface FindQuery {
   readonly query: string
   readonly caseSensitive: boolean

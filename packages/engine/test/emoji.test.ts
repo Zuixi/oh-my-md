@@ -17,7 +17,7 @@ import { emojiCompletions } from "../src/parse/emojiComplete"
 // interaction delay after a list opens. Wait past that threshold only after
 // observing the active result, never as a proxy for "completion has opened".
 const COMPLETION_KEY_DELAY_MS = 100
-import { resolveEmoji } from "../src/parse/emoji"
+import { resolveEmoji, suggestEmoji } from "../src/parse/emoji"
 import { makeState } from "./helpers"
 
 function nodeNames(doc: string) {
@@ -105,6 +105,16 @@ describe("github emoji shortcodes", () => {
     const smile = result?.options.find(option => option.label === ":smile:")
     expect(smile?.apply).toBe("😄")
     expect(result?.from).toBe(0)
+  })
+
+  it("respects limit and ranks prefix matches before substring matches in sorted order", () => {
+    const limited = suggestEmoji("smile", 3)
+    expect(limited).toHaveLength(3)
+    expect(limited.every(item => item.alias.startsWith("smile"))).toBe(true)
+    const aliases = limited.map(item => item.alias)
+    expect(aliases).toEqual([...aliases].sort())
+    expect(suggestEmoji("", 5)).toHaveLength(5)
+    expect(suggestEmoji("smile", 0)).toEqual([])
   })
 
   it("does not complete inside a time, a word, or inline code", () => {

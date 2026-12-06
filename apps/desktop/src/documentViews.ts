@@ -12,7 +12,7 @@ import type { EditorView } from "@codemirror/view"
 import type { ChangeDesc, Text } from "@codemirror/state"
 import type { MediaInspectTarget } from "@omd/engine"
 import {
-  createEditor, resetEditorDocument, setEditorAutoPair, setEditorSpellcheck,
+  createEditor, resetEditorDocument, setEditorAutoPair, setEditorSpellcheck, setEditorTabSize,
   type CreateEditorOptions, type EditorDocumentUpdate,
 } from "./Editor"
 import type { EditorStatusStore } from "./editorStatusStore"
@@ -20,9 +20,10 @@ import type { DocumentScaleRegistry } from "./documentScaleRegistry"
 import {
   clearTabNormalization, projectNormalizationNotice, type NormalizationByTab,
 } from "./normalizationState"
+import { flattenDoc } from "./normalizationCoordinator"
 import { replaceTabSession } from "./workspace"
 import type { Workspace } from "./workspace"
-import { recoveryKey, sessionPath, type EditorSession } from "./session"
+import { advanceDocumentIdentity, recoveryKey, sessionPath, type EditorSession } from "./session"
 import type { RecoveryWriter } from "./recoveryWriter"
 import { createDocumentMaterializer, type DocumentMaterializer } from "./documentMaterializer"
 import type { EditorScalePolicyApplier, LargeDocNotice } from "./editorScalePolicy"
@@ -36,6 +37,12 @@ import type { ClipboardPasteOptions } from "./clipboardPaste"
 import { resolveMarkdownHref } from "./workspace"
 import { t } from "./i18n"
 
+export interface PendingJumpTarget {
+  readonly line: number
+  readonly tabId?: number
+  readonly path?: string
+}
+
 export interface DocumentViewsDeps {
   readonly services: DesktopServices
   readonly store: DocumentStore
@@ -46,7 +53,7 @@ export interface DocumentViewsDeps {
   readonly getSettings: () => UserSettings
   readonly getOpenCoordinator: () => DocumentOpen
   readonly applyScalePolicy: EditorScalePolicyApplier
-  readonly setNotice: (notice: LargeDocNotice | null) => void
+  readonly setNotice: (notice: LargeDocNotice | null, tabId?: number) => void
   readonly setSourceMode: (source: boolean) => void
   readonly setTransientStatus: (message: string | null) => void
   readonly reportError: (message: string) => void
@@ -58,8 +65,8 @@ export interface DocumentViewsDeps {
   readonly invalidateOutline: (tabId: number) => void
   /** Advances tracked outline heading positions through an incoming edit. */
   readonly mapOutlineChanges?: (tabId: number, changes: ChangeDesc) => void
-  /** Pending line jump / focus requests handed over once a view exists. */
-  readonly pendingJump: { current: number | null }
+  /** Pending line jump / focus requests handed over once the target view is active. */
+  readonly pendingJump: { current: PendingJumpTarget | null }
   readonly pendingFocus: { current: boolean }
   /** Pull-based materialization trailing window (0 = synchronous, tests). */
   readonly materializeDelayMs: number
@@ -108,7 +115,10 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
 
   const materializer = createDocumentMaterializer({
     delayMs: deps.materializeDelayMs,
-    readViewText: tabId => registry.getView(tabId)?.state.doc.toString() ?? null,
+    readViewText: tabId => {
+      const doc = registry.getView(tabId)?.state.doc
+      return doc ? flattenDoc(doc) : null
+    },
     materialize: (tabId, contents) => {
       syncDoc(contents, tabId)
       const tab = store.getWorkspace().tabs.find(item => item.id === tabId)
@@ -137,6 +147,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
   }
 
   const imageInsertOptions = (tabId: number, documentId: number): ImagePasteOptions => ({
+    getTabId: () => store.getWorkspace().activeId ?? tabId,
     getDocPath: () => {
       const tab = store.getWorkspace().tabs.find(item => item.id === tabId)
       return tab ? sessionPath(tab) : null
@@ -201,10 +212,11 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
 
   const syncEditorSettings = (view: EditorView): void => {
     const settings = deps.getSettings()
-    // Fake views created by unit tests may reject both reconfigurations.
+    // Fake views created by unit tests may reject these reconfigurations.
     try {
       setEditorSpellcheck(view, settings.spellcheck)
       setEditorAutoPair(view, settings.autoPair)
+      setEditorTabSize(view, settings.tabSize)
     } catch {
       /* a view without the settings compartments (test doubles) */
     }
@@ -217,11 +229,27 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
   ): boolean => {
     const view = registry.getView(nextSession.id)
     if (!view) {
-      // Reloading a document on an evicted tab: the new text is authoritative,
-      // so its preserved state (old rope, undo history, caret) must not win when
-      // the tab is revived. The eviction stays, so activation still rebuilds it.
-      if (registry.isEvicted(nextSession.id)) registry.discardDetachedState(nextSession.id)
-      return false
+      // Pre-mount startup tab (never mounted or evicted): return false so the
+      // caller handles workspace staging and lets `ensureViews` create the view.
+      if (!registry.isEvicted(nextSession.id)) return false
+      // Evicted tab: commit the full replacement state while keeping the tab
+      // evicted so the next activation revives it with authoritative content.
+      const previousWorkspace = store.getWorkspace()
+      const existing = previousWorkspace.tabs.find(item => item.id === nextSession.id)
+      const committed = existing && existing.documentId === nextSession.documentId
+        ? advanceDocumentIdentity(nextSession)
+        : nextSession
+      deps.commitWorkspace(replaceTabSession(previousWorkspace, committed))
+      deps.commitNormalization(clearTabNormalization(store.getNormalizationByTab(), committed.id))
+      store.setDocVersion(committed.id, 0)
+      deps.invalidateOutline(committed.id)
+      registry.discardDetachedState(committed.id)
+      documentScaleRegistry.takeText(committed.id)
+      documentScaleRegistry.resetLiveBytes(committed.id)
+      if (docText) documentScaleRegistry.stashText(committed.id, docText)
+      materializer.discard(committed.id)
+      syncDoc(contents, committed.id)
+      return true
     }
     const previousWorkspace = store.getWorkspace()
     const previousNormalization = store.getNormalizationByTab()
@@ -242,8 +270,10 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       syncDoc(previousDoc, nextSession.id)
       throw error
     }
-    // The view consumed the Text directly: drop any staging left for it.
+    // The view consumed the Text directly: drop any staging left for it and
+    // clear latched live bytes so reloading a small file can exit Safe Mode.
     documentScaleRegistry.takeText(nextSession.id)
+    documentScaleRegistry.resetLiveBytes(nextSession.id)
     deps.applyScalePolicy(view, nextSession.id)
     // Reloaded content is authoritative: drop pending so an older view text
     // cannot overwrite it (Spec 05a).
@@ -278,15 +308,21 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     focusPendingEditor()
   }
 
-  /** Views exist only after ensureViews/activateTab, so focus waits on a flag. */
+  /** Views exist only after ensureViews/activateTab, so jumps wait for the target tab. */
   const jumpPending = (): void => {
-    const lineNo = deps.pendingJump.current
+    const pending = deps.pendingJump.current
     const view = registry.getActiveView()
-    if (!lineNo || !view) return
+    if (!pending || !view) return
+    const activeTab = store.getActiveSession()
+    if (pending.tabId !== undefined && activeTab.id !== pending.tabId) return
+    if (pending.path !== undefined && sessionPath(activeTab) !== pending.path) return
     deps.pendingJump.current = null
     try {
-      const line = view.state.doc.line(lineNo)
-      view.dispatch({ selection: { anchor: line.from } })
+      const totalLines = view.state.doc.lines
+      if (totalLines <= 0) return
+      const clampedLine = Math.max(1, Math.min(pending.line, totalLines))
+      const line = view.state.doc.line(clampedLine)
+      view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true })
     } catch {
       /* mock views */
     }

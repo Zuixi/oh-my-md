@@ -103,11 +103,12 @@ describe("normalizeBlockPaste with a host boundary", () => {
     expect(inserted("hello world", 5, 5, String.raw`\*x\*`, BLOCK)).toBe("\n\n" + String.raw`\*x\*` + "\n\n")
   })
 
-  it("keeps one blank line before a block at a line start whose previous line is text", () => {
-    // 遗留路径只补一个换行；边界感知模式必须补空行（表格/围栏不能打断段落）。
+  it("keeps one blank line before a block at a line start whose previous line is text without triple newlines", () => {
+    // At line start after non-blank text, the host already ends with `\n`, so prepending `\n` produces
+    // exactly one blank line (`\n\n`) instead of triple newlines (`\n\n\n`).
     expect(normalizeBlockPaste(docOf("prev\ntext"), 5, 5, "- item").text).toBe("\n- item\n\n")
-    expect(inserted("prev\ntext", 5, 5, "- item", BLOCK)).toBe("\n\n- item\n\n")
-    expect(inserted("prev\n\n", 6, 6, TABLE, OPAQUE)).toBe(`${TABLE}\n`)
+    expect(inserted("prev\ntext", 5, 5, "- item", BLOCK)).toBe("\n- item\n\n")
+    expect(inserted("prev\n\n", 6, 6, TABLE, OPAQUE)).toBe(`${TABLE}\n\n`)
   })
 
   it("isolates a block fragment inside a list item and a blockquote", () => {
@@ -115,9 +116,9 @@ describe("normalizeBlockPaste with a host boundary", () => {
     expect(inserted("> quoted", 8, 8, "# H", BLOCK)).toBe("\n\n# H")
   })
 
-  it("trusts an opaque end even when the last line looks inline", () => {
-    const text = inserted("", 0, 0, "| a |\n| --- |", OPAQUE)
-    expect(text).toBe("| a |\n| --- |\n")
+  it("ensures a blank line after an opaque end at EOF and avoids triple newlines before a following line", () => {
+    expect(inserted("", 0, 0, "| a |\n| --- |", OPAQUE)).toBe("| a |\n| --- |\n\n")
+    expect(inserted("prev\nnext", 0, 4, "| a |\n| --- |", OPAQUE)).toBe("| a |\n| --- |\n")
   })
 
   it("preserves a selected range spanning block boundaries", () => {
@@ -141,5 +142,6 @@ describe("normalizeBlockPaste with a host boundary", () => {
     expect(inserted("", 0, 0, canonical, HTML_BLOCK)).toBe(`${canonical}\n\n`)
     expect(inserted("helloworld", 5, 5, canonical, HTML_BLOCK)).toBe(`\n\n${canonical}\n\n`)
     expect(inserted("prev\n\n", 6, 6, canonical, HTML_BLOCK)).toBe(`${canonical}\n\n`)
+    expect(inserted("prev\nnext", 0, 4, canonical, HTML_BLOCK)).toBe(`${canonical}\n`)
   })
 })

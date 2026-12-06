@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { cellSourceOffsetAt, renderEditableCell } from "../src/decorations/widgets/tableCellEdit"
+import {
+  cellSourceOffsetAt,
+  mountEditableCell,
+  renderEditableCell,
+  syncEditableCell,
+} from "../src/decorations/widgets/tableCellEdit"
 
 const CODE = "use `code` here"
 const LINK = "see [a](https://e.test)"
@@ -102,5 +107,44 @@ describe("renderEditableCell", () => {
       .join("")
     expect(selectedText).toBe("llo world")
     root.remove()
+  })
+
+  it("resolves local/relative image src via options.resolveSrc inside an editable cell", () => {
+    const root = mount()
+    const resolveSrc = (src: string) => `https://resolved.local/${src}`
+    renderEditableCell(
+      root,
+      "before ![pic](images/a.png)",
+      0,
+      { pipeEscapes: "gfm-table", resolveSrc } as Parameters<typeof renderEditableCell>[3],
+    )
+    const img = root.querySelector("img")
+    expect(img).toBeTruthy()
+    expect(img?.getAttribute("src")).toBe("https://resolved.local/images/a.png")
+    root.remove()
+  })
+
+  it("syncEditableCell skips DOM rebuild when inputs are unchanged and rebuilds when any input changes", () => {
+    const cell = mount()
+    const input = document.createElement("input")
+    input.value = "hello **world**"
+    const projection = mountEditableCell(cell, input)
+    input.setSelectionRange(2, 2)
+    const resolveSrc = (src: string) => src
+    const opts = { pipeEscapes: "gfm-table" as const, resolveSrc }
+
+    syncEditableCell(projection, cell, input, opts)
+    const firstChild = projection.firstChild
+    expect(firstChild).toBeTruthy()
+
+    // Identical state must skip rebuilding the DOM.
+    syncEditableCell(projection, cell, input, opts)
+    expect(projection.firstChild).toBe(firstChild)
+
+    // Changing selection offset rebuilds.
+    input.setSelectionRange(3, 3)
+    syncEditableCell(projection, cell, input, opts)
+    expect(projection.firstChild).not.toBe(firstChild)
+    cell.remove()
   })
 })

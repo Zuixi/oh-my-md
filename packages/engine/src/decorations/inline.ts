@@ -123,11 +123,13 @@ export function inlineRules(node: SyntaxNodeRef, state: EditorState, out: DecoSp
     const active = cursorInside(state, node.from, node.to + 1)
     const classes = active ? `${headingClass} omd-h-active` : headingClass
     const lineDecos = headingLineDecos(headingClass)
+    const firstLine = state.doc.lineAt(node.from)
     out.push({
-      from: node.from, to: node.from, tag: `line:${classes}`,
+      from: firstLine.from, to: firstLine.from, tag: `line:${classes}`,
       deco: active ? lineDecos.active : lineDecos.plain,
     })
 
+    let underlineLineNumber: number | null = null
     const cursor = node.node.cursor()
     if (cursor.firstChild()) {
       do {
@@ -138,7 +140,8 @@ export function inlineRules(node: SyntaxNodeRef, state: EditorState, out: DecoSp
           // block (including trailing newline) only when no selection overlaps the
           // underline line — block-replacing an active line collapses its DOM height to
           // 0px and forces CodeMirror's `inlineDOMNearPos` onto the title line.
-          if (line.from > node.from) {
+          if (line.from > firstLine.from) {
+            underlineLineNumber = line.number
             const overlapsUnderline = state.selection.ranges.some(
               r => r.from <= line.to && r.to >= line.from,
             )
@@ -153,6 +156,17 @@ export function inlineRules(node: SyntaxNodeRef, state: EditorState, out: DecoSp
           }
         }
       } while (cursor.nextSibling())
+    }
+    // Style continuation lines of a multi-line Setext heading while keeping the
+    // `.omd-h-active` gutter badge strictly on line 1.
+    if (underlineLineNumber !== null) {
+      for (let num = firstLine.number + 1; num < underlineLineNumber; num++) {
+        const line = state.doc.line(num)
+        out.push({
+          from: line.from, to: line.from, tag: `line:${headingClass}`,
+          deco: lineDecos.plain,
+        })
+      }
     }
     return
   }

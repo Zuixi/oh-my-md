@@ -157,7 +157,11 @@ export abstract class BlockWidget extends WidgetType {
     selRange: BlockSourceRange,
   ): DOMRect[]
   // public：renderBudget 的 flush 需要检查挂起块是否已被销毁。
-  isActive(_el?: HTMLElement) { return this.alive }
+  isActive(el?: HTMLElement) {
+    if (!this.alive) return false
+    if (el && this.currentDom && !this.currentDom.contains(el)) return false
+    return true
+  }
 
   /**
    * 登记本实例当前 DOM 并重新激活：**每个 toDOM 都必须调用**。同一个实例被重新挂到
@@ -252,12 +256,15 @@ export abstract class BlockWidget extends WidgetType {
     this.activateDom(wrap)
     const renderedSynchronously = this.renderPlaceholder(body, view, wrap) === true
     if (renderedSynchronously) {
-      registerBlockWidget(this, wrap)
+      registerBlockWidget(this, wrap, view)
       return wrap
     }
 
     const start = () => Promise.resolve()
-      .then(() => this.renderInto(body))
+      .then(() => {
+        if (!this.isActive(body)) return
+        return this.renderInto(body)
+      })
       .then(() => {
         if (this.isActive(body)) {
           view.requestMeasure()
@@ -282,13 +289,17 @@ export abstract class BlockWidget extends WidgetType {
           view.dispatch({ effects: measureBlockWidget.of({ pos }) })
         }
       })
-    // 预算外（距光标远且不在视口）挂起，由 renderBudgetFlush 在光标/视口接近时补渲。
+    // Drop any stale deferred render left from an earlier tile before creating the new one.
+    if (this.pendingEntry) {
+      dropPendingBlockRender(this.pendingEntry)
+      this.pendingEntry = null
+    }
     if (withinRenderBudget(view, this.pos)) start()
     else {
       this.pendingEntry = { widget: this, view, pos: this.pos, start }
       deferBlockRender(this.pendingEntry)
     }
-    registerBlockWidget(this, wrap)
+    registerBlockWidget(this, wrap, view)
     return wrap
   }
 
@@ -299,14 +310,18 @@ export abstract class BlockWidget extends WidgetType {
   }
 
   destroy(dom?: HTMLElement) {
-    // tile 级事件，不是实例级：只有"当前 DOM 被丢弃"才退役实例。乱序到达的旧 tile
-    // destroy（toDOM#2 之后才收到 destroy(#1)）不得杀死已重新挂载的实例；
-    // 不传 dom 视为"这个实例不再使用"（测试与显式回收路径）。
+    // Tile-scoped event, not instance-scoped: only retire the instance, its
+    // overlay registration, and its pending render when the active tile is
+    // discarded. An out-of-order destroy(#1) after toDOM#2 must leave tile #2
+    // untouched. Calling destroy() without a dom retires the instance unconditionally.
     if (!dom || dom === this.currentDom) {
       this.alive = false
       this.currentDom = undefined
+      unregisterBlockWidget(this)
+      if (this.pendingEntry) {
+        dropPendingBlockRender(this.pendingEntry)
+        this.pendingEntry = null
+      }
     }
-    unregisterBlockWidget(this)
-    if (this.pendingEntry) dropPendingBlockRender(this.pendingEntry)
   }
 }

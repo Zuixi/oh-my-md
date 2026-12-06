@@ -9,7 +9,7 @@ import {
   type Extension,
   type TransactionSpec,
 } from "@codemirror/state"
-import { replaceTableCell } from "./edit"
+import { ensurePipelessBoundaryPipes, replaceTableCell } from "./edit"
 import type { TableCellData, TableRowData } from "./model"
 import { tableAt, type TableContext } from "./navigate"
 
@@ -249,19 +249,14 @@ function cellEditChange(
 ) {
   const change = replaceTableCell(table.source, cell, value)
   if (!change) return null
-  if (change.insert.trim().length > 0) return change
-  // Clearing an outer cell on a pipeless row (`A | B` → ` | B`) turns the inner
-  // delimiter into a leading/trailing pipe and drops a column in GFM; add only
-  // the missing boundary pipe on this row instead of rewriting the whole table.
-  const lastColumn = table.data.header.cells.length - 1
-  const needLeading = column === 0 && !targetRow.leadingPipe
-  const needTrailing = column === lastColumn && !targetRow.trailingPipe
-  if (!needLeading && !needTrailing) return change
-  return {
-    from: needLeading ? targetRow.from : change.from,
-    to: needTrailing ? targetRow.to : change.to,
-    insert: `${needLeading ? "| " : ""}${change.insert}${needTrailing ? " |" : ""}`,
-  }
+  const { changes } = ensurePipelessBoundaryPipes(targetRow, [{
+    column,
+    from: change.from,
+    to: change.to,
+    insert: change.insert,
+    leavesEmpty: change.insert.trim().length === 0,
+  }])
+  return changes[0] ?? null
 }
 
 export function tableCellInputSpec(

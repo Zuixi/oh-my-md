@@ -10,8 +10,9 @@
  */
 
 import type { ChangeDesc } from "@codemirror/state"
+import type { WidgetType } from "@codemirror/view"
 import type { DecoSpec } from "./types"
-import { specKept, type RebuildRange } from "./ranges"
+import { intersects, intersectsAny, specKept, type RebuildRange } from "./ranges"
 
 /**
  * Total order of a spec list: position first, then tag. The tag comparison uses
@@ -215,4 +216,130 @@ export function reconcileSpecs(input: SpecUpdateInput): ReconcileResult {
   }
   if (additions.length > 1) additions.sort(compareDecoSpecs)
   return { specs: mergeSortedSpecs(retained, additions), additions }
+}
+
+const MAX_SHORT_CIRCUIT_SCANNED = 512
+
+export function computeMaxInlineSpan(specs: readonly DecoSpec[]): number {
+  let maxSpan = 0
+  for (const spec of specs) {
+    if (spec.tag.startsWith("widget:block:")) continue
+    const span = spec.to - spec.from
+    if (span > maxSpan) maxSpan = span
+  }
+  return maxSpan
+}
+
+function lowerBoundFrom(specs: readonly DecoSpec[], from: number): number {
+  let low = 0
+  let high = specs.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (specs[mid].from < from) low = mid + 1
+    else high = mid
+  }
+  return low
+}
+
+function sameRecord(
+  a: Record<string, string> | undefined,
+  b: Record<string, string> | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
+}
+
+function sameDecoSpec(a: DecoSpec, b: DecoSpec): boolean {
+  if (a.from !== b.from || a.to !== b.to || a.tag !== b.tag) return false
+  if (a.deco === b.deco) return true
+  const specA = a.deco.spec as {
+    widget?: WidgetType
+    class?: string
+    tagName?: string
+    attributes?: Record<string, string>
+  }
+  const specB = b.deco.spec as {
+    widget?: WidgetType
+    class?: string
+    tagName?: string
+    attributes?: Record<string, string>
+  }
+  if (specA.widget || specB.widget) {
+    return Boolean(
+      specA.widget && specB.widget
+      && specA.widget.constructor === specB.widget.constructor
+      && specA.widget.eq(specB.widget),
+    )
+  }
+  return specA.class === specB.class
+    && specA.tagName === specB.tagName
+    && sameRecord(specA.attributes, specB.attributes)
+}
+
+/**
+ * O(R log N + K) equality check before `partitionSpecs`: returns `true` only
+ * when every spec intersecting `removalRanges` is identical to deduplicated
+ * `rebuilt` and no rebuilt spec outside `removalRanges` would be added.
+ */
+export function specsUnchangedInRanges(
+  specs: readonly DecoSpec[],
+  blockSpecs: readonly DecoSpec[],
+  maxInlineSpan: number,
+  removalRanges: readonly RebuildRange[],
+  rebuilt: readonly DecoSpec[],
+): boolean {
+  if (removalRanges.length === 0) return rebuilt.length === 0
+  const existing: DecoSpec[] = []
+  let lastIndex = -1
+  let scanned = 0
+  for (const range of removalRanges) {
+    const searchFrom = Math.max(0, range.from - maxInlineSpan)
+    let idx = lowerBoundFrom(specs, searchFrom)
+    if (idx <= lastIndex) idx = lastIndex + 1
+    while (idx < specs.length) {
+      const spec = specs[idx]
+      if (range.from === range.to ? spec.from > range.to : spec.from >= range.to) break
+      scanned++
+      if (scanned > MAX_SHORT_CIRCUIT_SCANNED) return false
+      if (!spec.tag.startsWith("widget:block:") && intersects(spec.from, spec.to, range)) {
+        existing.push(spec)
+        lastIndex = idx
+      }
+      idx++
+    }
+  }
+  let addedBlock = false
+  for (const block of blockSpecs) {
+    if (intersectsAny(block.from, block.to, removalRanges)) {
+      existing.push(block)
+      addedBlock = true
+    }
+  }
+  if (addedBlock && existing.length > 1) existing.sort(compareDecoSpecs)
+
+  const nextInRanges: DecoSpec[] = []
+  const seen = new Set<string>()
+  for (const spec of rebuilt) {
+    if (!intersectsAny(spec.from, spec.to, removalRanges)) {
+      if (!retainedHasSpec(specs, spec)) return false
+      continue
+    }
+    const key = `${spec.tag}:${spec.from}:${spec.to}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    nextInRanges.push(spec)
+  }
+  if (existing.length !== nextInRanges.length) return false
+  if (nextInRanges.length > 1) nextInRanges.sort(compareDecoSpecs)
+  for (let i = 0; i < existing.length; i++) {
+    if (!sameDecoSpec(existing[i], nextInRanges[i])) return false
+  }
+  return true
 }

@@ -4,6 +4,7 @@ import { EditorView, type WidgetType } from "@codemirror/view"
 import { forceParsing } from "@codemirror/language"
 import { editorExtensions } from "../src/index"
 import { drainPendingLiveBuild, livePreviewField } from "../src/decorations/build"
+import { CheckboxWidget } from "../src/decorations/widgets"
 import { measureBlockWidget } from "../src/decorations/widgetMeasure"
 import type { DecoSpec } from "../src/decorations/types"
 
@@ -86,5 +87,13 @@ describe("decoration rebuild preserves equivalent widget identity", () => {
       view.destroy()
       view.dom.remove()
     }
+  })
+
+  it("keeps CheckboxWidget.eq true when edits above shift the task item offset", () => {
+    const a = new CheckboxWidget(true, 10)
+    const b = new CheckboxWidget(true, 42)
+    const c = new CheckboxWidget(false, 42)
+    expect(a.eq(b)).toBe(true)
+    expect(b.eq(c)).toBe(false)
   })
 })

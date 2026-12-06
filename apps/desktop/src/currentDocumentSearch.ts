@@ -1,6 +1,9 @@
 import { RegExpCursor, SearchCursor } from "@codemirror/search"
 import { ChangeSet, Text } from "@codemirror/state"
 import type { ChangeSpec, EditorState, TransactionSpec } from "@codemirror/state"
+import { expandReplacement, type RegexMatchCaptures } from "./findReplace"
+
+export { expandReplacement, type RegexMatchCaptures }
 
 export interface SearchRequest {
   readonly query: string
@@ -14,6 +17,7 @@ export interface SearchMatch {
   readonly from: number
   readonly to: number
   readonly revision: number
+  readonly doc?: Text
 }
 
 export interface MatchCursor {
@@ -21,6 +25,7 @@ export interface MatchCursor {
 }
 
 export const PREVIOUS_SEARCH_INITIAL_WINDOW_CHARS = 256 * 1024
+export const MAX_REPLACE_ALL_MATCHES = 100_000
 
 const VIEWPORT_MATCH_LIMIT = 1000
 const MAX_POSITION = Number.MAX_SAFE_INTEGER
@@ -125,7 +130,7 @@ export function createMatchCursor(
     next(): SearchMatch | null {
       if (!cursor) return null
       if (!advance(cursor, doc, request)) return null
-      return { from: cursor.value.from, to: cursor.value.to, revision: request.revision }
+      return { from: cursor.value.from, to: cursor.value.to, revision: request.revision, doc }
     },
   }
 }
@@ -137,7 +142,7 @@ function firstMatch(
   to: number,
 ): SearchMatch | null {
   const located = locateMatch(doc, request, from, to)
-  return located ? { from: located.from, to: located.to, revision: request.revision } : null
+  return located ? { from: located.from, to: located.to, revision: request.revision, doc } : null
 }
 
 function lastMatch(
@@ -216,6 +221,7 @@ export function findPreviousMatch(
 
 export function matchStillValid(doc: Text, request: SearchRequest, match: SearchMatch): boolean {
   if (match.revision !== request.revision) return false
+  if (match.doc !== undefined && match.doc !== doc) return false
   if (match.from < 0 || match.to > doc.length || match.to <= match.from) return false
   const current = createMatchCursor(doc, request, match.from, match.to).next()
   return current !== null && current.from === match.from && current.to === match.to
@@ -242,31 +248,9 @@ export function collectViewportMatches(
   return matches
 }
 
-// 只认 $$ / $& / $1…$99。$`、$'、$<name> 一律保持字面量 —— 前缀/后缀替换会切片
-// 整篇文档，replace-all 时每处替换都要重扫一遍，且与「保持源文本」相悖。
-const REPLACEMENT_REFERENCE = /\$(?:\$|&|(\d{1,2}))/g
-
-function captureValue(groups: RegExpExecArray, digits: string): string | null {
-  const index = Number(digits)
-  if (index === 0) return null
-  if (index < groups.length) return groups[index] ?? ""
-  if (digits.length < 2) return null
-  const single = captureValue(groups, digits[0])
-  return single === null ? null : single + digits[1]
-}
-
-function expandReplacement(groups: RegExpExecArray, replacement: string): string {
-  return replacement.replace(REPLACEMENT_REFERENCE, (token: string, digits?: string) => {
-    if (token === "$$") return "$"
-    if (token === "$&") return groups[0]
-    const value = digits === undefined ? null : captureValue(groups, digits)
-    return value === null ? token : value
-  })
-}
-
 function replacementText(
   request: SearchRequest,
-  groups: RegExpExecArray | null,
+  groups: RegexMatchCaptures | null,
   replacement: string,
 ): string {
   if (!request.regexp || !groups) return replacement
@@ -280,7 +264,9 @@ export function replaceCurrentSpec(
   replacement: string,
 ): TransactionSpec | null {
   const doc = state.doc
-  const located = active && active.revision === request.revision
+  const located = active
+    && active.revision === request.revision
+    && (active.doc === undefined || active.doc === doc)
     ? locateMatch(doc, request, active.from, active.to)
     : null
   let target = located && active && located.from === active.from && located.to === active.to
@@ -305,17 +291,25 @@ export interface ReplaceAllResult {
   readonly changes: ChangeSet
   readonly replacements: number
   readonly revision: number
+  readonly capped: boolean
 }
 
 export function buildReplaceAll(
   doc: Text,
   request: SearchRequest,
   replacement: string,
+  maxMatches: number = MAX_REPLACE_ALL_MATCHES,
 ): ReplaceAllResult | null {
   const cursor = openCursor(doc, request, 0, doc.length)
   if (!cursor) return null
+  const limit = Number.isFinite(maxMatches) ? Math.max(1, Math.trunc(maxMatches)) : MAX_REPLACE_ALL_MATCHES
   const changes: ChangeSpec[] = []
+  let capped = false
   while (advance(cursor, doc, request)) {
+    if (changes.length >= limit) {
+      capped = true
+      break
+    }
     const groups = "match" in cursor.value ? cursor.value.match : null
     changes.push({
       from: cursor.value.from,
@@ -328,5 +322,6 @@ export function buildReplaceAll(
     changes: ChangeSet.of(changes, doc.length),
     replacements: changes.length,
     revision: request.revision,
+    capped,
   }
 }

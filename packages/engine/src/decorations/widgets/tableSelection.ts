@@ -1,5 +1,6 @@
 import type { StateEffect } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
+import { BoundedLru } from "../../cache/boundedLru"
 import { CELL_HIDDEN_NODES, cellHtmlBreakTag, cellLanguage, type CellParseOptions } from "../../parse/cell"
 import { decodeHtmlEntity } from "../../parse/entities"
 import { escapeParts } from "../../semantic/breaks"
@@ -8,9 +9,14 @@ import { linkParts } from "../../semantic/link"
 import { stringReferenceContext, type MarkdownReferenceContext } from "../../semantic/references"
 import type { TableCellData } from "../../tables/model"
 import type { TableContext } from "../../tables/navigate"
-import { widgetPointerTargetAtPoint } from "../blockSelectionLayer"
+import {
+  domCaretPoint,
+  resolveOutsideWidgetPointer,
+  startBlockSelectionDrag,
+  type BlockSelectionDragHandle,
+  type DomCaretPoint,
+} from "./blockDragController"
 import { setTableSelectionDragActive, trimmedCellCaret } from "./tableCellEdit"
-import { domCaretPoint, type DomCaretPoint } from "./tableCellHit"
 
 /**
  * Pointer selection inside a rendered GFM table.
@@ -25,6 +31,7 @@ import { domCaretPoint, type DomCaretPoint } from "./tableCellHit"
 /** Pointer travel (px) below which a table press stays a click on the cell session. */
 export const TABLE_POINTER_DRIFT_PX = 4
 const MAX_ALIGN_CACHE_ENTRIES = 256
+const MAX_ALIGN_CACHE_GLYPHS = 65_536
 
 export interface TableCellSlot {
   readonly element: HTMLTableCellElement
@@ -99,19 +106,29 @@ export interface VisibleGlyph {
   readonly end: number | undefined
 }
 
-const defaultAlignCache = new Map<string, readonly VisibleGlyph[]>()
+type AlignCache = BoundedLru<string, readonly VisibleGlyph[]>
+
+function createAlignCache(): AlignCache {
+  return new BoundedLru({
+    maxEntries: MAX_ALIGN_CACHE_ENTRIES,
+    maxSize: MAX_ALIGN_CACHE_GLYPHS,
+    sizeOf: glyphs => Math.max(1, glyphs.length),
+  })
+}
+
+const defaultAlignCache = createAlignCache()
 const refAlignCaches = new WeakMap<
   NonNullable<CellParseOptions["resolveReference"]>,
-  Map<string, readonly VisibleGlyph[]>
+  AlignCache
 >()
 
 function alignCacheFor(
   resolveReference?: CellParseOptions["resolveReference"],
-): Map<string, readonly VisibleGlyph[]> {
+): AlignCache {
   if (!resolveReference) return defaultAlignCache
   let cache = refAlignCaches.get(resolveReference)
   if (!cache) {
-    cache = new Map()
+    cache = createAlignCache()
     refAlignCaches.set(resolveReference, cache)
   }
   return cache
@@ -147,7 +164,6 @@ export function alignVisibleGlyphs(
     if (found >= 0) search = found + glyph.length
     at += glyph.length
   }
-  if (cache.size >= MAX_ALIGN_CACHE_ENTRIES) cache.clear()
   cache.set(key, glyphs)
   return glyphs
 }
@@ -312,31 +328,6 @@ function visiblePrefixLength(root: HTMLElement, point: DomCaretPoint): number {
   }
 }
 
-/**
- * Document offset under a pointer. `posAtDOM` is preferred over the height map because the
- * reveal that starts this gesture replaces a tall rendered table with Markdown rows, and
- * `posAtCoords` can still answer from pre-reveal line blocks for a frame.
- */
-function pointerOffset(view: EditorView, x: number, y: number): number {
-  const point = domCaretPoint(view.contentDOM.ownerDocument, x, y)
-  if (point && view.contentDOM.contains(point.node)) {
-    try {
-      const pos = view.posAtDOM(point.node, point.offset)
-      if (pos >= 0 && pos <= view.state.doc.length) return pos
-    } catch {
-      // Fall through: the DOM point may not belong to a document position.
-    }
-  }
-  const direct = view.posAtCoords({ x, y })
-  if (direct !== null) return direct
-  const rect = view.contentDOM.getBoundingClientRect()
-  const clamped = view.posAtCoords({
-    x: Math.max(rect.left + 1, Math.min(x, rect.right - 1)),
-    y: Math.max(rect.top + 1, Math.min(y, rect.bottom - 1)),
-  })
-  return clamped ?? view.state.selection.main.head
-}
-
 export interface TableSelectionDragOptions {
   readonly view: EditorView
   readonly event: MouseEvent
@@ -369,15 +360,7 @@ export interface TableSelectionDragOptions {
   readonly initialHead?: number
 }
 
-export interface TableSelectionDragHandle {
-  /** Remove every listener; no further selection update may be dispatched. */
-  cancel(): void
-  /** True once the gesture passed the click threshold and committed a selection. */
-  readonly dragging: boolean
-}
-
-/** At most one gesture owns the window listeners; a new press replaces the old one. */
-let activeDrag: (() => void) | null = null
+export type TableSelectionDragHandle = BlockSelectionDragHandle
 
 /**
  * Own a drag that starts on a rendered table cell.
@@ -401,93 +384,25 @@ export function startTableSelectionDrag(
     startImmediately = false,
     initialHead = anchor,
   } = options
-  if (event.button !== 0 || !view.dom.isConnected) return null
-  const document = view.state.doc
-  const origin = { x: event.clientX, y: event.clientY }
-  let dragging = startImmediately
-  let head = initialHead
-  let disposed = false
 
-  // A destroyed view (or a document that changed under the gesture) invalidates every mapped
-  // offset: stop instead of retargeting a new document.
-  const stale = (): boolean => view.state.doc !== document || !view.dom.isConnected
-
-  const select = (pos: number, effects?: readonly StateEffect<unknown>[]): void => {
-    head = pos
-    view.dispatch({ selection: { anchor, head: pos }, effects, scrollIntoView: false })
-  }
-
-  const resolvePos = (move: MouseEvent): number | null => {
-    const direct = renderedOffset(move)
-    if (direct !== null) return direct
-    if (hostWrap && typeof hostWrap.ownerDocument.elementFromPoint === "function") {
-      const hit = hostWrap.ownerDocument.elementFromPoint(move.clientX, move.clientY)
-      if (hit && hostWrap.contains(hit)) return null
-    }
-    const widget = widgetPointerTargetAtPoint(view, move.clientX, move.clientY)
-    if (widget.insideWidget) return widget.offset
-    return pointerOffset(view, move.clientX, move.clientY)
-  }
-
-  const onMove = (move: MouseEvent): void => {
-    if (stale()) {
-      cancel()
-      return
-    }
-    if (!dragging) {
-      const drift = Math.abs(move.clientX - origin.x) + Math.abs(move.clientY - origin.y)
-      if (drift <= TABLE_POINTER_DRIFT_PX) return
-      dragging = true
-      move.preventDefault()
-      // Destroy the cell input and restore the rendered cell DOM before reading hit rects.
-      onPromote?.()
-      select(resolvePos(move) ?? head, promoteEffects)
-      view.focus()
-      return
-    }
-    move.preventDefault()
-    const pos = resolvePos(move)
-    if (pos !== null && pos !== head) select(pos)
-  }
-
-  const cancel = (): void => {
-    if (disposed) return
-    disposed = true
-    window.removeEventListener("mousemove", onMove, true)
-    window.removeEventListener("mouseup", onUp, true)
-    // No capture: a capturing `blur` listener also sees every element blur, and this
-    // gesture's own cell input loses focus on promotion (`view.focus()`).
-    window.removeEventListener("blur", onDismiss)
-    window.removeEventListener("keydown", onKeyDown, true)
-    if (activeDrag === cancel) {
-      activeDrag = null
-      setTableSelectionDragActive(false)
-    }
-  }
-
-  const onUp = (up: MouseEvent): void => {
-    if (dragging) {
-      up.preventDefault()
-    } else if (!stale() && view.state.readOnly && !view.state.selection.main.empty) {
-      // Read-only presses have no cell session to collapse an existing rendered selection.
-      view.dispatch({ selection: { anchor }, scrollIntoView: false })
-    }
-    cancel()
-  }
-
-  // Releasing outside the window, alt-tabbing, or Escape must end the gesture: the
-  // listeners are gone, so a later move cannot drive this view again.
-  const onDismiss = (): void => cancel()
-  const onKeyDown = (key: KeyboardEvent): void => {
-    if (key.key === "Escape") cancel()
-  }
-
-  activeDrag?.()
-  window.addEventListener("mousemove", onMove, true)
-  window.addEventListener("mouseup", onUp, true)
-  window.addEventListener("blur", onDismiss)
-  window.addEventListener("keydown", onKeyDown, true)
-  activeDrag = cancel
-  setTableSelectionDragActive(true)
-  return { cancel, get dragging() { return dragging } }
+  return startBlockSelectionDrag({
+    view,
+    event,
+    driftPx: TABLE_POINTER_DRIFT_PX,
+    startImmediately,
+    initialAnchor: anchor,
+    initialHead,
+    resolvePosition: move => {
+      const direct = renderedOffset(move)
+      if (direct !== null) return direct
+      return resolveOutsideWidgetPointer(view, hostWrap, move.clientX, move.clientY)
+    },
+    onPromote,
+    promoteEffects,
+    allowCollapsedPromotion: true,
+    focusOnPromote: true,
+    onReadOnlyClickCollapse: () => anchor,
+    onStart: () => setTableSelectionDragActive(view, true),
+    onEnd: () => setTableSelectionDragActive(view, false),
+  })
 }
