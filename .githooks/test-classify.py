@@ -87,6 +87,24 @@ class NeededChecksTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(needed_checks([path]), ("modules",))
 
+    def test_workflow_and_dependabot_changes_run_desktop_contract_tests(self) -> None:
+        for path in [
+            ".github/dependabot.yml",
+            ".github/workflows/release.yml",
+            ".github/workflows/export-smoke-manual.yml",
+            ".github/actions/setup-rust/action.yml",
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(needed_checks([path]), ("desktop",))
+
+    def test_cargo_manifest_changes_run_both_desktop_contracts_and_rust(self) -> None:
+        for path in [
+            "apps/desktop/src-tauri/Cargo.toml",
+            "apps/desktop/src-tauri/Cargo.lock",
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(needed_checks([path]), ("desktop", "rust"))
+
 
 if __name__ == "__main__":
     unittest.main()

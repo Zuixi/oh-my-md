@@ -10,6 +10,16 @@ SOURCE_EXTENSIONS = frozenset(
 QUALITY_PATHS = frozenset(
     {"scripts/module-size-baseline.json", "package.json", ".github/workflows/ci.yml"}
 )
+DESKTOP_CONTRACT_PATHS = frozenset(
+    {
+        ".github/dependabot.yml",
+        ".github/workflows/release.yml",
+        ".github/workflows/export-smoke-manual.yml",
+        ".github/actions/setup-rust/action.yml",
+        "apps/desktop/src-tauri/Cargo.toml",
+        "apps/desktop/src-tauri/Cargo.lock",
+    }
+)
 
 
 def needed_checks(paths: Iterable[str]) -> tuple[str, ...]:
@@ -23,6 +33,8 @@ def needed_checks(paths: Iterable[str]) -> tuple[str, ...]:
             continue
         if path.rsplit(".", 1)[-1] in SOURCE_EXTENSIONS or path in QUALITY_PATHS:
             modules = True
+        if path in DESKTOP_CONTRACT_PATHS:
+            desktop = True
         if path.startswith("packages/engine/"):
             engine = True
             desktop = True

@@ -13,16 +13,28 @@ updates:
           - "*"
 
   # pnpm workspace dependencies, resolved through pnpm-lock.yaml at the root.
-  # Grouped into a single monthly minor/patch PR; major upgrades are evaluated manually.
+  # CodeMirror/Lezer form their own group (shared AST types require `pnpm dedupe`
+  # plus a `tightSelection.ts` re-diff). Tauri JS packages are ignored here and
+  # upgraded manually in lockstep with the Rust `tauri*` / FFI stack.
   - package-ecosystem: npm
     directory: "/"
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
     groups:
+      codemirror-lezer:
+        patterns:
+          - "@codemirror/*"
+          - "@lezer/*"
+        update-types:
+          - minor
+          - patch
       npm-minor-and-patch:
         patterns:
           - "*"
+        exclude-patterns:
+          - "@codemirror/*"
+          - "@lezer/*"
         update-types:
           - minor
           - patch
@@ -30,9 +42,15 @@ updates:
       - dependency-name: "*"
         update-types:
           - version-update:semver-major
+      # Intentionally pinned to 16.0.0; see test/setup.ts and gotchas-engine.md.
+      - dependency-name: "happy-dom"
+      # Wire-coupled with Rust tauri* crates; upgrade JS + Rust pairs manually.
+      - dependency-name: "@tauri-apps/*"
 
   # Rust crates for the Tauri host (Cargo.toml / Cargo.lock).
-  # Grouped into a single monthly minor/patch PR; major upgrades are evaluated manually.
+  # Routine crates update monthly in one group. The Tauri/FFI stack is ignored
+  # here because wry/tao pull 0.x native bindings (webview2-com, windows, etc.)
+  # and MSRV bumps that must be upgraded manually alongside JS `@tauri-apps/*`.
   - package-ecosystem: cargo
     directory: "/apps/desktop/src-tauri"
     schedule:
@@ -49,3 +67,10 @@ updates:
       - dependency-name: "*"
         update-types:
           - version-update:semver-major
+      - dependency-name: "tauri"
+      - dependency-name: "tauri-*"
+      - dependency-name: "wry"
+      - dependency-name: "tao"
+      - dependency-name: "muda"
+      - dependency-name: "webview2-com"
+      - dependency-name: "windows"

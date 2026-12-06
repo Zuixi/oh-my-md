@@ -241,25 +241,31 @@ test("CJK: ( before an existing ，pairs and the text lands between the halves (
 
 test("CJK: an IME composition inserts a paired key literally and commits with no stray closer", async ({ page }) => {
   await open(page, "")
-  // No real IME exists in headless Chromium, so the composition itself is driven through
-  // CDP; the keystroke and the commit below go through the normal input pipeline.
+  // No real IME exists in headless Chromium, so the composition is driven through CDP.
+  // Since @codemirror/view 6.44.0, keydown/beforeinput events with `isComposing: false`
+  // (like Playwright's synthetic `page.keyboard.type`) end an active composition as a
+  // dropped-compositionend safeguard; updating the preedit via `Input.imeSetComposition`
+  // delivers real composing input events (`isComposing: true`).
   const cdp = await page.context().newCDPSession(page)
   await cdp.send("Input.imeSetComposition", { text: "zhe shi ce shi", selectionStart: 14, selectionEnd: 14 })
   // §4.5 guards on `view.composing || view.compositionStarted`. Assert both, otherwise
   // "no stray closer" would prove nothing about the composition path.
   await expect.poll(() => page.evaluate(() => window.__view.compositionStarted && window.__view.composing))
     .toBe(true)
-  await page.keyboard.type("(")
+  await cdp.send("Input.imeSetComposition", { text: "zhe shi ce shi(", selectionStart: 15, selectionEnd: 15 })
+  expect(await page.evaluate(() => window.__view.compositionStarted && window.__view.composing)).toBe(true)
   const during = await docOf(page)
   expect(during.endsWith("("), "the paired key must be inserted literally while composing").toBe(true)
   expect(during, "§4.5: a composition must never pair").not.toContain(")")
   // Committing the candidate replaces the preedit with the chosen text.
-  await cdp.send("Input.insertText", { text: "这是测试" })
+  await cdp.send("Input.insertText", { text: "这是测试(" })
   await expect.poll(() => page.evaluate(() => window.__view.composing)).toBe(false)
   const committed = await docOf(page)
-  expect(committed, "the committed candidate replaces the preedit").toContain("这是测试")
-  expect(committed.endsWith("(")).toBe(true)
+  expect(committed, "the committed candidate replaces the preedit").toBe("这是测试(")
   expect(committed, "no stray closer after the commit either").not.toContain(")")
+  // Once composition ends, ordinary typing resumes auto-pairing on the same view.
+  await page.keyboard.type("(")
+  expect(await docOf(page)).toBe("这是测试(()")
   expect(await page.evaluate(() => window.__harnessErrors)).toEqual([])
 })
 
