@@ -6,6 +6,7 @@ authors = ["zuixi"]
 license = "Apache-2.0"
 repository = "https://github.com/Zuixi/oh-my-md"
 edition = "2021"
+rust-version = "1.90"
 # `cargo run` picks the app, not the `export-smoke` helper binary.
 default-run = "omd"
 
@@ -35,7 +36,7 @@ tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri-plugin-dialog = "2.7.2"
+tauri-plugin-dialog = "2"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-log = "2"
@@ -50,8 +51,7 @@ getrandom = "0.2"
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["time", "macros"] }
 thiserror = "2"
-# ignore 0.4.33+/globset 0.4.20+ require rustc 1.88; pinned for the 1.87 toolchain.
-ignore = "=0.4.22"
+ignore = "0.4"
 notify = "8"
 os_info = "3"
 regex = "1"
@@ -110,5 +110,7 @@ cairo-rs = { version = "0.18", features = ["png"] }
 javascriptcore-rs = "1.1"
 
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.38"
-windows = { version = "0.61", features = ["Win32_Graphics_DirectWrite", "Win32_Storage_FileSystem"] }
+# Keep major versions aligned with wry/tao in Cargo.lock so with_webview() FFI
+# types never split across two crate versions (guarded by dependencyGuards.test.ts).
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Graphics_DirectWrite", "Win32_Storage_FileSystem"] }

@@ -215,7 +215,11 @@ impl<'a> Editor<'a> {
         let copy = match self.font_copies.get(&id) {
             Some(copy) => *copy,
             None => {
-                let merged = rebuild(self.table.dict(id)?, Vec::new(), &[self.fonts.clone()])?;
+                let merged = rebuild(
+                    self.table.dict(id)?,
+                    Vec::new(),
+                    std::slice::from_ref(&self.fonts),
+                )?;
                 let copy = self.revision.reserve();
                 self.revision.object(copy, &merged);
                 self.font_copies.insert(id, copy);

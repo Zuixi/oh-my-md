@@ -23,8 +23,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: 1.87.0
       - uses: ./.github/actions/setup-pnpm
       - run: pnpm check:quality
       - run: pnpm test:engine
@@ -53,8 +51,6 @@ jobs:
             exit 1
           }
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: 1.87.0
       - name: Install macOS Rust targets
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: ./.github/actions/setup-pnpm
@@ -109,8 +105,6 @@ jobs:
             exit 1
           }
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: 1.87.0
       - uses: ./.github/actions/setup-pnpm
       - name: Validate and stage updater signing key
         shell: bash
@@ -168,8 +162,6 @@ jobs:
             exit 1
           }
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: 1.87.0
       - uses: ./.github/actions/setup-pnpm
       - name: Validate and stage updater signing key
         env:
@@ -273,7 +265,7 @@ jobs:
             --changelog CHANGELOG.md \
             --github-output "$GITHUB_OUTPUT"
       - name: Create Draft Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           draft: true
           name: "oh-my-md ${{ github.ref_name }}"

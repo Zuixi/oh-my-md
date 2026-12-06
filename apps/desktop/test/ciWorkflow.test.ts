@@ -46,4 +46,21 @@ describe("CI workflow", () => {
     expect(e2e).toContain("playwright install chromium")
     expect(e2e).toContain("test:e2e")
   })
+
+  it("runs desktop contract guards on release, Dependabot, and Cargo manifest changes without triggering E2E", () => {
+    const changes = jobBlock("changes", "engine")
+    for (const path of [
+      ".github/workflows/release.yml",
+      ".github/workflows/export-smoke-manual.yml",
+      ".github/dependabot.yml",
+      "apps/desktop/src-tauri/Cargo.toml",
+      "apps/desktop/src-tauri/Cargo.lock",
+    ]) {
+      expect(changes).toContain(`"${path}"`)
+    }
+    const desktop = jobBlock("desktop", "e2e")
+    expect(desktop).toContain("needs.changes.outputs.contracts == 'true'")
+    const e2e = jobBlock("e2e", "audit")
+    expect(e2e).not.toContain("outputs.contracts")
+  })
 })

@@ -49,6 +49,7 @@ jobs:
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
       desktop: ${{ steps.filter.outputs.desktop }}
+      contracts: ${{ steps.filter.outputs.contracts }}
       rust: ${{ steps.filter.outputs.rust }}
       shared: ${{ steps.filter.outputs.shared }}
     steps:
@@ -74,6 +75,14 @@ jobs:
               # top-level files only (package.json, tsconfig, vite.config, index.html,
               # playwright.config.ts)
               - "apps/desktop/*"
+            # Release/Dependabot/Cargo manifest changes run the desktop Vitest
+            # contract guards without paying for the browser E2E suite.
+            contracts:
+              - ".github/workflows/release.yml"
+              - ".github/workflows/export-smoke-manual.yml"
+              - ".github/dependabot.yml"
+              - "apps/desktop/src-tauri/Cargo.toml"
+              - "apps/desktop/src-tauri/Cargo.lock"
             rust:
               - "apps/desktop/src-tauri/**"
             # Workflow/dependency/script changes re-run everything.
@@ -114,7 +123,7 @@ jobs:
   desktop:
     name: Desktop (tsc + Vitest + build)
     needs: changes
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.shared == 'true' }}
+    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.contracts == 'true' || needs.changes.outputs.shared == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -184,7 +193,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: 1.87.0
           components: rustfmt, clippy
       - uses: ./.github/actions/setup-pnpm
       # `tauri::generate_context!` embeds `frontendDist`; build it so cargo test compiles.

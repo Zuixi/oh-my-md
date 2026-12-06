@@ -33,8 +33,6 @@ Fix pattern (already used by `SaveDocumentResult`): put `#[serde(rename_all = "c
 
 `search_markdown(root, query, case_sensitive)` returns `{ hits, truncated }`, not a bare array, and each `SearchHit.start`/`end` is a **UTF-16 code-unit offset** into the possibly truncated `text` so the frontend can `text.slice(start, end)` to highlight the match. Slicing by byte offset in Rust tests will fail on non-BMP text (emoji); assert with `text.encode_utf16().skip(start).take(len)` instead. `start`/`end` are plain single-word fields, so they serialize as-is, but a Rust `serde_json::to_string` test still locks the whole contract. The frontend caller must pass `caseSensitive` and destructure `.hits`/`.truncated` — an invoke missing the arg or reading the old array shape fails silently.
 
-`ignore`/`globset` are pinned (`ignore = "=0.4.22"`) because 0.4.33+/0.4.20+ require rustc 1.88; the local toolchain is 1.87. Do not `cargo update` these without also bumping the documented toolchain floor.
-
 ## The notify watcher is a hint; FSEvents latency and dropped events are expected
 
 `watcher.rs` coalesces notify events for 300 ms before emitting `workspace-changed`, and macOS FSEvents may batch or reorder paths. The webview handler therefore probes **all** open tabs (fingerprint compare in Rust decides) instead of trusting event paths, and the old poll survives as a 30 s fallback (`watchMs` default in `App.tsx`). Never make an event path the basis for a reload decision — only `read_document_version`/guarded-save comparisons may change document state. Watch paths are canonicalized on both set and update; a non-canonical path in `state.watched` would make `diff_watches` leak watches that `unwatch` can never remove.
@@ -458,6 +456,21 @@ The macOS WebKit host waited a hardcoded 5 s for `__omdExportReady` while
 Windows/Linux used the shared 20 s constant (and the warning text said 5 s).
 Both now derive from `EXPORT_READY_TIMEOUT_SECS`; the native test asserts
 parity instead of pinning 5.
+
+## Tauri, `wry`, and Windows FFI crates must upgrade in lockstep
+
+`export_windows.rs` and `export_pdf_windows.rs` accept `&ICoreWebView2` from
+`window.with_webview()` (which comes from `tauri-runtime-wry` → `wry`'s
+`webview2-com` + `windows`) and pass it to functions typed against our direct
+`Cargo.toml` dependencies. In Cargo SemVer, `0.38 -> 0.39` (`webview2-com`) and
+`0.61 -> 0.62` (`windows`) are major bumps, whereas `tauri 2.11 -> 2.12` is a
+minor bump: letting Dependabot bump `tauri` while ignoring `0.x` major bumps
+splits `Cargo.lock` into two `webview2-com`/`windows` versions and breaks
+Windows compilation with `E0308` even after satisfying MSRV. Likewise, JS
+`@tauri-apps/*` and Rust `tauri*` share IPC wire contracts and must stay on the
+same `major.minor`. Both ecosystems therefore ignore the Tauri/FFI stack in
+`.github/dependabot.yml` for manual paired upgrades, guarded by
+`apps/desktop/test/dependencyGuards.test.ts`.
 
 ## Never call `WebviewWindowBuilder::build()` synchronously from a Tauri command or event handler on Windows
 

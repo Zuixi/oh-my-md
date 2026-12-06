@@ -2,8 +2,9 @@ name: Setup Rust toolchain
 description: Rust toolchain (+ optional components), Tauri Linux system deps, Swatinem cache
 inputs:
   toolchain:
-    description: Toolchain version (e.g. 1.87.0)
-    required: true
+    description: Toolchain version (single source of truth for CI/Release; defaults to 1.98.0)
+    required: false
+    default: "1.98.0"
   components:
     description: Extra components to install (e.g. rustfmt)
     required: false
@@ -11,9 +12,9 @@ inputs:
 runs:
   using: composite
   steps:
-    # dtolnay's tags are toolchain versions; pinned by SHA with the version
-    # passed explicitly via the toolchain input.
-    - uses: dtolnay/rust-toolchain@6a393d88d2772701bf30bc3fd30f9cffa24e5a08 # 1.87.0
+    # dtolnay's branches are toolchain versions; pinned by SHA with the version
+    # kept in lockstep with the default `toolchain` input above.
+    - uses: dtolnay/rust-toolchain@516c5a67e611cdaf2ef0bb5d78620e3c7d245fe6 # 1.98.0
       with:
         toolchain: ${{ inputs.toolchain }}
         components: ${{ inputs.components }}

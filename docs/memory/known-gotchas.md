@@ -149,7 +149,8 @@
 - **macOS metadata and xattr expectations** — FinderInfo/user tags must copy on overwrite; quarantine and ACLs intentionally do not.
 - **Watcher fingerprints are hints** — probe all open tabs; never trust event paths; the version probe is stat-first with a fingerprint cache.
 - **serde enum-level `rename_all` does not rename variant fields** — put it on each struct variant; assert serialized JSON in Rust tests for every multi-word IPC field.
-- **Folder search IPC is `SearchResponse` with UTF-16 offsets** — slice with UTF-16 code units in tests; `ignore`/`globset` are pinned to the toolchain floor.
+- **Folder search IPC is `SearchResponse` with UTF-16 offsets** — slice with UTF-16 code units in tests.
+- **Tauri, `wry`, and Windows FFI crates must upgrade in lockstep** — `webview2-com`/`windows` `0.x` bumps are semver-major while `tauri` `2.x` bumps are minor; keep them single-version and JS↔Rust aligned (`dependencyGuards.test.ts`).
 - **Tauri 2 sync commands run on the Rust main thread** — IO-bound commands must be `async` + `spawn_blocking`; menu mutation stays sync.
 - **A debounced save cannot persist quit-time state** — Rust gates all three exit paths; register the ack round before emitting; ack even when persistence throws.
 - **Rust `line_count` must match CM's DefaultSplit** — lone `\r` is a separator too (`count_line_separators`).
@@ -338,3 +339,13 @@ const mod = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? { metaKey: true }
 ```
 
 Real WKWebView (macOS) and WebView2 (Windows) report proper platforms, so runtime bindings are unaffected — this is test-only. Symptom of getting it wrong: the dispatched key does nothing and the keymap "silently" never matches.
+
+## Dependabot ignores manifest exact pins and does not run `pnpm dedupe`
+
+Writing `"happy-dom": "16.0.0"` in `package.json` or `ignore = "=0.4.22"` in `Cargo.toml` blocks local `pnpm update` / `cargo update`, **not** Dependabot — Dependabot rewrites exact pins directly unless the dependency is also unconditionally listed under `ignore:` in `.github/dependabot.yml`. Similarly, Dependabot's targeted pnpm lockfile edits do not deduplicate unchanged transitive edges (leaving `@codemirror/language` on `@lezer/common@1.5.6` while direct deps moved to `1.5.7`, breaking TypeScript on `TreeCursor`'s private `stack` field).
+
+Rules (enforced by `apps/desktop/test/dependencyGuards.test.ts`):
+
+- Every exact pin in any `package.json` or `Cargo.toml` must have a matching unconditional `ignore` entry in `.github/dependabot.yml`.
+- `@lezer/common`, `@codemirror/state`, `@codemirror/view`, and `@codemirror/language` must each resolve to a single version in `pnpm-lock.yaml` (run `pnpm dedupe` after upgrading the `codemirror-lezer` group, and re-diff `tightSelection.ts` on `@codemirror/view` bumps).
+- Tauri JS (`@tauri-apps/*`) and Rust (`tauri*`/`wry`/`tao`/`muda`/`webview2-com`/`windows`) are ignored in Dependabot and upgraded manually as one cross-layer pair; `setup-rust/action.yml` is the single source of truth for the CI/Release Rust toolchain (`Cargo.toml` declares `rust-version`).
