@@ -89,14 +89,21 @@ function headingChanges(
   return true
 }
 
+function targetContexts(contexts: readonly LineContext[]): readonly LineContext[] {
+  if (contexts.length <= 1) return contexts
+  return contexts.filter(({ line }) => line.text.trim() !== "")
+}
+
 export function toggleHeadingSpec(state: EditorState, level: number): TransactionSpec | null {
   const selected = selectionLines(state)
   if (!selected) return null
-  const allTarget = selected.contexts.every(({ syntax }) =>
+  const targets = targetContexts(selected.contexts)
+  if (targets.length === 0) return null
+  const allTarget = targets.every(({ syntax }) =>
     syntax.heading !== null && syntax.headingLevel === level)
   const marker = "#".repeat(level) + " "
   const changes: ChangeSpec[] = []
-  for (const { line, syntax } of selected.contexts) {
+  for (const { line, syntax } of targets) {
     if (syntax.heading) {
       if (!headingChanges(state, line, syntax.heading, allTarget ? null : marker, changes)) return null
     } else if (!allTarget) {
@@ -183,24 +190,39 @@ function orderedMarker(
   return `${number}${delimiter} `
 }
 
+function listRemovalRange(
+  syntax: LineSyntax,
+  mark: BlockPrefixMark,
+  line: Line,
+): { from: number; to: number } {
+  const base = markRemovalRange(mark, line)
+  if (!syntax.prefix) return base
+  const markIndex = syntax.prefix.marks.indexOf(mark)
+  const nextMark = markIndex >= 0 ? syntax.prefix.marks[markIndex + 1] : undefined
+  if (nextMark?.kind !== "task") return base
+  return { from: base.from, to: markRemovalRange(nextMark, line).to }
+}
+
 export function toggleListSpec(state: EditorState, target: ListKind): TransactionSpec | null {
   const selected = selectionLines(state)
   if (!selected) return null
-  const kinds = selected.contexts.map(({ syntax }) => {
+  const targets = targetContexts(selected.contexts)
+  if (targets.length === 0) return null
+  const kinds = targets.map(({ syntax }) => {
     const mark = listMark(syntax)
     return mark ? listKind(state, mark) : null
   })
   const allTarget = kinds.every(kind => kind === target)
   const changes: ChangeSpec[] = []
   if (allTarget) {
-    for (const { line, syntax } of selected.contexts) {
+    for (const { line, syntax } of targets) {
       const mark = listMark(syntax)
       if (!mark) return null
-      const removal = markRemovalRange(mark, line)
+      const removal = listRemovalRange(syntax, mark, line)
       pushChange(changes, state, { ...removal, insert: "" })
     }
   } else if (target === "unordered") {
-    for (const { line, syntax } of selected.contexts) {
+    for (const { line, syntax } of targets) {
       const mark = listMark(syntax)
       if (!mark) {
         pushChange(changes, state, { from: syntax.contentStart, insert: "- " })
@@ -210,9 +232,9 @@ export function toggleListSpec(state: EditorState, target: ListKind): Transactio
       }
     }
   } else {
-    let next = orderedStartNumber(state, selected.contexts[0])
+    let next = orderedStartNumber(state, targets[0])
     if (next === null) return null
-    for (const { line, syntax } of selected.contexts) {
+    for (const { line, syntax } of targets) {
       const mark = listMark(syntax)
       const marker = orderedMarker(state, mark, next)
       if (mark) {

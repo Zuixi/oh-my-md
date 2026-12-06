@@ -12,11 +12,11 @@ Desktop registers `defaultKeymap` before `editorExtensions()`, and `@codemirror/
 - **Registration & fallthrough order in `editorExtensions()`:**
   `tableKeymap` → `codeLineKeymap` → `codeIndentKeymap` → `fenceKeymap` → `quoteKeymap` → `listKeymap`.
 - **Mutual exclusion (`test/enter-ownership.test.ts`, `test/tableKeymapWiring.test.ts`):**
-  - `tableKeymap` claims `Tab` / `Shift-Tab` / `Enter` / `Shift-Enter` / `Mod-Enter` **only** inside a `Table` node (or `unresolvedTableRowSpec` for `Tab`/`Shift-Tab` when the syntax tree has not yet reached a pipe row).
-  - `continueCodeLine` claims non-fence content lines inside `FencedCode` (exits after closing fence on final blank line; copies block prefix + content indent; expands `{|}` into three lines keeping existing `}`).
+  - `tableKeymap` claims `Tab` / `Shift-Tab` / `Enter` / `Shift-Enter` / `Mod-Enter` **only** inside a `Table` node (or `unresolvedTableRowSpec` for `Tab`/`Shift-Tab` when the syntax tree has not yet reached a pipe row). At cell `(0, 0)`, `Shift-Tab` returns `true` without dispatching so focus stays in the editor (while `readOnly` still returns `false`).
+  - `continueCodeLine` claims non-fence content lines inside `FencedCode` (`codeExitBlankLineField` tracks whether the trailing blank line before a closing fence was just inserted by Enter and removes only that generated line on exit; copies block prefix + content indent; expands `{|}` into three lines keeping existing `}`). `outdentCodeLine` strips a single `\t` or 1–2 spaces and consumes `Shift-Tab` at 0 indent (while `readOnly` returns `false`).
   - `continueFence` (`fences.ts`) completes an unclosed fence (single `CodeMark` child, never `node.to > line.to`) at line end, repeating any quote prefix (`> ```js`), and refuses inside list items.
   - `continueQuote` (`quotes.ts`) claims lines whose innermost non-task mark (`blockPrefix.ts::enterOwnerMark`) is `quote`.
-  - `continueList` (`lists.ts`) claims lines whose innermost non-task mark is `list` (continues non-empty item, steps out one level on empty nested item, exits on empty top-level item). List `Tab`/`Shift-Tab` must still consume the key when its pure spec returns `null` so browser focus does not leave the editor.
+  - `continueList` (`lists.ts`) claims lines whose innermost non-task mark is `list` (continues non-empty item, steps out one level on empty nested item, exits on empty top-level item). List `Tab`/`Shift-Tab` must still consume the key when its pure spec returns `null` (including top-level `Shift-Tab`) so browser focus does not leave the editor, while `readOnly` returns `false`.
 
 ## Formatting Commands
 
@@ -35,13 +35,13 @@ Desktop registers `defaultKeymap` before `editorExtensions()`, and `@codemirror/
 - **CommonMark visual columns:** List indentation uses visual columns (tab stops every 4 columns; marker content column = marker end + 1–4 spaces, fallback 1 column).
 - **Mark removal (`markRemovalRange`):** Removing a quote mark deletes `>` plus **at most one** following space; remaining whitespace is content indentation.
 - **Quote toggling (`blockCommands.ts::toggleQuoteSpec`):** All-or-nothing across selected lines (if all quoted → unquote all; otherwise quote only unquoted lines).
-- **Caret clamping (`navigation/caretClamp.ts`):** Clamp pointer mousedown, `Home`/`Shift-Home`, and `ArrowUp`/`ArrowDown` out of folded prefixes to `lineContentStart`.
+- **Caret clamping (`navigation/caretClamp.ts`):** Active in Live Preview only (no-op when `isLivePreview === false`). Clamps pointer mousedown (while allowing left-margin drag selection), `Home`/`Shift-Home` (and exported `homeToContentStart` bound to macOS `Mod-ArrowLeft`), and `ArrowUp`/`ArrowDown` (single dispatch preserving `goalColumn`/`assoc`/`bidiLevel`) out of folded prefixes to `lineContentStart`.
 
 ## Explicit Selection & Shortcut Single Source
 
 - **Explicit `selection` on every continuation spec:** Set `selection: { anchor: insertStart + insert.length }` explicitly; otherwise CodeMirror maps a collapsed caret with `assoc = -1` and leaves it on the previous line.
 - **Shortcut derivation (`commands.ts`):** Define `id`, `key`, `display`, and `run` in `markdownKeyBindings`. Never duplicate shortcut strings in desktop menus or palettes (`test/shortcuts.test.ts` guards `key` ↔ `display`).
-- **Auto-pairing (`autoPair.ts`):** Owns the three hot-swappable toggles (`setAutoPair` via `autoPairCompartment`). Never enable stock `@codemirror/autocomplete` `closeBrackets`.
+- **Auto-pairing (`autoPair.ts`):** Owns the three hot-swappable toggles (`setAutoPair` via `autoPairCompartment`). Handles escaped closers (odd backslash run), single-delimiter `InlineCode`/`InlineMath` type-over (without half-skipping multi-backtick spans), and Unicode/NFD apostrophes. Never enable stock `@codemirror/autocomplete` `closeBrackets`.
 
 ## Related Guides & Verification
 

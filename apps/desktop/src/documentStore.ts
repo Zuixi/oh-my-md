@@ -22,7 +22,10 @@ import { activeSession, createWorkspace, type Workspace } from "./workspace"
 import type { SaveStateByTab } from "./documentSaveState"
 
 export interface DocumentStore {
+  /** Subscribes to both state mutations and docVersion changes. */
   readonly subscribe: (listener: () => void) => () => void
+  /** Subscribes strictly to store state mutations (never docVersion bumps). */
+  readonly subscribeState: (listener: () => void) => () => void
   readonly getWorkspace: () => Workspace
   readonly setWorkspace: (next: Workspace) => void
   readonly getActiveSession: () => EditorSession
@@ -88,30 +91,60 @@ function seedDocs(workspace: Workspace, docs: Map<number, string>): void {
 }
 
 export function createDocumentStore(workspace: Workspace = createWorkspace()): DocumentStore {
-  const listeners = new Set<() => void>()
+  const stateListeners = new Set<() => void>()
+  const versionListeners = new Set<() => void>()
   const docs = new Map<number, string>()
   seedDocs(workspace, docs)
   const docVersions = new Map<number, number>()
   let currentWorkspace = workspace
   let dirtyTabIds = computeDirtyTabIds(currentWorkspace, docs)
+  let dirtyTabSet = new Set<number>(dirtyTabIds)
   let saveStateByTab: SaveStateByTab = {}
   let normalizationByTab: NormalizationByTab = {}
   let statsEpoch = 0
 
-  const notify = (): void => {
-    for (const listener of [...listeners]) listener()
+  const notifyState = (): void => {
+    for (const listener of [...stateListeners]) listener()
+  }
+
+  const notifyVersion = (): void => {
+    for (const listener of [...versionListeners]) listener()
   }
 
   const refreshDirtyTabIds = (): void => {
     const next = computeDirtyTabIds(currentWorkspace, docs)
     if (sameIds(next, dirtyTabIds)) return
     dirtyTabIds = next
+    dirtyTabSet = new Set(next)
+  }
+
+  const updateDirtyForTab = (tabId: number, text: string): void => {
+    const tab = currentWorkspace.tabs.find(item => item.id === tabId)
+    if (!tab) return
+    const wasDirty = dirtyTabSet.has(tabId)
+    const nowDirty = sessionDirty(tab, text)
+    if (wasDirty === nowDirty) return
+    if (nowDirty) dirtyTabSet.add(tabId)
+    else dirtyTabSet.delete(tabId)
+    if (dirtyTabSet.size === 0) {
+      dirtyTabIds = NO_TABS
+      return
+    }
+    dirtyTabIds = [...dirtyTabSet].sort((a, b) => a - b)
   }
 
   return {
     subscribe: listener => {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      stateListeners.add(listener)
+      versionListeners.add(listener)
+      return () => {
+        stateListeners.delete(listener)
+        versionListeners.delete(listener)
+      }
+    },
+    subscribeState: listener => {
+      stateListeners.add(listener)
+      return () => { stateListeners.delete(listener) }
     },
     getWorkspace: () => currentWorkspace,
     setWorkspace: next => {
@@ -121,7 +154,7 @@ export function createDocumentStore(workspace: Workspace = createWorkspace()): D
       // projection is recomputed exactly once per workspace commit.
       seedDocs(currentWorkspace, docs)
       refreshDirtyTabIds()
-      notify()
+      notifyState()
     },
     getActiveSession: () => activeSession(currentWorkspace),
     getTabDoc: tabId => docs.get(tabId) ?? "",
@@ -130,53 +163,53 @@ export function createDocumentStore(workspace: Workspace = createWorkspace()): D
       docs.set(tabId, text)
       // A keystroke that leaves the tab's dirty boolean alone keeps the exact
       // same `dirtyTabIds` reference, so shell subscribers do not re-render.
-      refreshDirtyTabIds()
-      notify()
+      updateDirtyForTab(tabId, text)
+      notifyState()
     },
     deleteTabDoc: tabId => {
       if (!docs.delete(tabId)) return
       docVersions.delete(tabId)
       refreshDirtyTabIds()
-      notify()
+      notifyState()
     },
     docs: () => docs,
     getDocVersion: tabId => docVersions.get(tabId) ?? 0,
     bumpDocVersion: tabId => {
       docVersions.set(tabId, (docVersions.get(tabId) ?? 0) + 1)
-      notify()
+      notifyVersion()
     },
     setDocVersion: (tabId, version) => {
       if (docVersions.get(tabId) === version) return
       docVersions.set(tabId, version)
-      notify()
+      notifyVersion()
     },
     deleteDocVersion: tabId => {
-      if (docVersions.delete(tabId)) notify()
+      if (docVersions.delete(tabId)) notifyVersion()
     },
     getDirtyTabIds: () => dirtyTabIds,
-    isTabDirty: tabId => dirtyTabIds.includes(tabId),
+    isTabDirty: tabId => dirtyTabSet.has(tabId),
     getSaveStateByTab: () => saveStateByTab,
     setSaveStateByTab: next => {
       if (next === saveStateByTab) return
       saveStateByTab = next
-      notify()
+      notifyState()
     },
     getNormalizationByTab: () => normalizationByTab,
     setNormalizationByTab: next => {
       if (next === normalizationByTab) return
       normalizationByTab = next
-      notify()
+      notifyState()
     },
     getStatsEpoch: () => statsEpoch,
     bumpStatsEpoch: () => {
       statsEpoch += 1
-      notify()
+      notifyState()
     },
   }
 }
 
 function useStoreValue<T>(store: DocumentStore, read: (store: DocumentStore) => T): T {
-  const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store])
+  const subscribe = useCallback((listener: () => void) => store.subscribeState(listener), [store])
   const getSnapshot = useCallback(() => read(store), [store, read])
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
@@ -204,13 +237,6 @@ export function useStatsEpoch(store: DocumentStore): number {
 /** Active tab's materialized text; subscribe only where the text is rendered. */
 export function useActiveTabDoc(store: DocumentStore): string {
   return useStoreValue(store, readActiveTabDoc)
-}
-
-/** One tab's edit counter, for caches that must invalidate on content change. */
-export function useDocVersion(store: DocumentStore, tabId: number): number {
-  const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store])
-  const getSnapshot = useCallback(() => store.getDocVersion(tabId), [store, tabId])
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 function readWorkspace(store: DocumentStore): Workspace {

@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import { Text } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
 import type { NormalizationId } from "@omd/engine"
 import { createFileSession } from "../src/session"
 import { addTab, createWorkspace } from "../src/workspace"
 import {
   canAutosaveTab,
+  flattenDoc,
   isCurrentNormalizationTarget,
   type NormalizationOperationCapture,
 } from "../src/normalizationCoordinator"
@@ -44,5 +46,21 @@ describe("normalizationCoordinator", () => {
     expect(isCurrentNormalizationTarget({ ...capture, documentId: 9 }, workspace, views, notice)).toBe(false)
     expect(isCurrentNormalizationTarget(capture, workspace, new Map(), notice)).toBe(false)
     expect(isCurrentNormalizationTarget(capture, workspace, views, null)).toBe(false)
+  })
+
+  it("memoizes flattenDoc per immutable Text identity without caching mutable fakes", () => {
+    const doc = Text.of(["alpha", "beta"])
+    const spy = vi.spyOn(doc, "toString")
+    const first = flattenDoc(doc)
+    const second = flattenDoc(doc)
+    expect(first).toBe("alpha\nbeta")
+    expect(second).toBe(first)
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    let mutable = "v1"
+    const fakeDoc = { toString: () => mutable } as unknown as Text
+    expect(flattenDoc(fakeDoc)).toBe("v1")
+    mutable = "v2"
+    expect(flattenDoc(fakeDoc)).toBe("v2")
   })
 })

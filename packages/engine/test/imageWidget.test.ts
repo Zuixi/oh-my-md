@@ -31,17 +31,23 @@ it("toDOM uses the facet label on image error", () => {
     state: { facet: (f: unknown) => (f === imageBrokenLabel ? labelFn : null) },
   } as unknown as EditorView
   const widget = new ImageWidget("missing.png", "alt", "missing.png")
-  const img = widget.toDOM(fakeView) as HTMLImageElement
-  expect(img.className).toBe("omd-image")
+  const wrap = widget.toDOM(fakeView)
+  expect(wrap.className).toBe("omd-image-wrap")
+  const img = wrap.querySelector("img.omd-image") as HTMLImageElement
+  expect(img).toBeTruthy()
   expect(img.alt).toBe("alt")
 
-  const replaced: Node[] = []
-  img.replaceWith = ((...nodes: Node[]) => { replaced.push(...nodes); return }) as HTMLImageElement["replaceWith"]
-  ;(img.onerror as ((e: Event) => void) | null)?.(new Event("error"))
-  expect(replaced).toHaveLength(1)
-  const span = replaced[0] as HTMLElement
-  expect(span.className).toBe("omd-image-broken")
-  expect(span.textContent).toBe("[zh] missing.png 失败")
+  document.body.appendChild(wrap)
+  try {
+    ;(img.onerror as ((e: Event) => void) | null)?.(new Event("error"))
+    expect(wrap.isConnected).toBe(true)
+    const span = wrap.querySelector(".omd-image-broken") as HTMLElement
+    expect(span).toBeTruthy()
+    expect(span.className).toBe("omd-image-broken")
+    expect(span.textContent).toBe("[zh] missing.png 失败")
+  } finally {
+    wrap.remove()
+  }
 })
 
 // —— 语义图片投影（inline / reference 共用 imageParts）——
@@ -65,9 +71,11 @@ function imageSpecs(doc: string, extra: Extension[] = []) {
 describe("ImageWidget DOM", () => {
   it("sets img.title for a non-empty title and leaves it empty otherwise", () => {
     const fakeView = { state: { facet: () => null } } as unknown as EditorView
-    expect(new ImageWidget("a.png", "alt", "a.png", "caption").toDOM(fakeView).title).toBe("caption")
-    expect(new ImageWidget("a.png", "alt", "a.png", null).toDOM(fakeView).title).toBe("")
-    expect(new ImageWidget("a.png", "alt", "a.png", "").toDOM(fakeView).title).toBe("")
+    const imgOf = (title: string | null) =>
+      new ImageWidget("a.png", "alt", "a.png", title).toDOM(fakeView).querySelector("img")!
+    expect(imgOf("caption").title).toBe("caption")
+    expect(imgOf(null).title).toBe("")
+    expect(imgOf("").title).toBe("")
   })
 })
 
@@ -216,5 +224,56 @@ describe("reference definition edits", () => {
     expect(referenceIndexScanStats.scannedBlocks).toBeLessThanOrEqual(2)
     view.destroy()
     parent.remove()
+  })
+
+  it("keeps the widget root DOM attached on image error, ignores retired tiles, and throws no CM exceptions", () => {
+    const errors: unknown[] = []
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "![alt](missing.png)\n\ntail",
+        selection: { anchor: "![alt](missing.png)\n\ntail".length },
+        extensions: [
+          editorExtensions({ imageBrokenLabel: src => `broken:${src}` }),
+          EditorView.exceptionSink.of(err => errors.push(err)),
+        ],
+      }),
+      parent,
+    })
+    try {
+      const img = view.dom.querySelector("img.omd-image") as HTMLImageElement | null
+      expect(img).toBeTruthy()
+      const tileRoot = img!.parentElement!
+      expect(tileRoot.classList.contains("omd-image-wrap")).toBe(true)
+      ;(img!.onerror as ((e: Event) => void) | null)?.(new Event("error"))
+      expect(tileRoot.isConnected).toBe(true)
+      expect(tileRoot.querySelector(".omd-image-broken")?.textContent).toBe("broken:missing.png")
+
+      // Editing after an image error must not trigger CM tile-ownership errors.
+      view.dispatch({ changes: { from: view.state.doc.length, insert: "!" } })
+      expect(errors).toEqual([])
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
+
+    // Late error on a retired tile after destroy(dom) must be ignored.
+    let measures = 0
+    const fakeView = {
+      state: { facet: () => (src: string) => `broken:${src}` },
+      requestMeasure: () => { measures++ },
+    } as unknown as EditorView
+    const widget = new ImageWidget("missing.png", "alt", "missing.png")
+    const wrap1 = widget.toDOM(fakeView)
+    const img1 = wrap1.querySelector("img.omd-image") as HTMLImageElement
+    const host = document.createElement("div")
+    document.body.appendChild(host)
+    host.appendChild(wrap1)
+    widget.destroy(wrap1)
+    ;(img1.onerror as ((e: Event) => void) | null)?.(new Event("error"))
+    expect(wrap1.querySelector(".omd-image-broken")).toBeNull()
+    expect(measures).toBe(0)
+    host.remove()
   })
 })

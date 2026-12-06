@@ -242,4 +242,25 @@ describe("document scale registry live document size", () => {
     expect(registry.performancePolicy(1)).toBe(WINDOWED_PERFORMANCE_POLICY)
     expect(editorPerformancePolicy(view.state)).toBe(WINDOWED_PERFORMANCE_POLICY)
   })
+
+  it("exits safe mode after setBytes replaces a tab whose live bytes were latched by a large paste", () => {
+    const registry = makeRegistry()
+    registry.classify(1, 10, THRESHOLDS.safeModeBytes + 1)
+    expect(registry.isSafeMode(1)).toBe(true)
+
+    registry.setBytes(1, 500)
+    expect(registry.classify(1, 10, 500)).toEqual({ safeMode: false, readOnly: false })
+    expect(registry.isSafeMode(1)).toBe(false)
+    expect(registry.performancePolicy(1)).toBe(STANDARD_PERFORMANCE_POLICY)
+  })
+
+  it("exits safe mode after resetLiveBytes on reload/restore without setBytes", () => {
+    const registry = makeRegistry()
+    registry.classify(1, 10, THRESHOLDS.safeModeBytes + 1)
+    expect(registry.isSafeMode(1)).toBe(true)
+
+    registry.resetLiveBytes(1)
+    expect(registry.classify(1, 10, 500)).toEqual({ safeMode: false, readOnly: false })
+    expect(registry.isSafeMode(1)).toBe(false)
+  })
 })

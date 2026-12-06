@@ -5,13 +5,12 @@ import {
   type EditorState,
   type TransactionSpec,
 } from "@codemirror/state"
-import { inVerbatim } from "../parse/verbatim"
+import { inVerbatimRange } from "../parse/verbatim"
 import {
   containingNode,
   directChildren,
   inlineContainer,
   intersectingNode,
-  intersectsVerbatim,
   mapSelection,
   partialInlineStructure,
 } from "./semantics"
@@ -83,10 +82,7 @@ function rangeOfWord(state: EditorState, pos: number): InlineRange | null {
 function safeInlineRange(state: EditorState, from: number, to: number): boolean {
   const container = inlineContainer(state, from, to)
   if (!container || container.from > from || container.to < to) return false
-  if (from === to ? inVerbatim(state, from)
-    : inVerbatim(state, from)
-      || inVerbatim(state, to - 1)
-      || intersectsVerbatim(state, from, to)) return false
+  if (inVerbatimRange(state, from, to)) return false
   if (partialInlineStructure(state, from, to)) return false
   return true
 }
@@ -389,15 +385,22 @@ function stackInline(
   // content nests the new mark inside. Other inline marks compose outward to
   // preserve delimiter-run semantics (for example `**_text_**`, not `_**text**_`).
   const wrapInside = existingRule === UNDERLINE && coversWholeContent
+  if (wrapInside && !canWrapInline(state, rule, { from: contentFrom, to: contentTo })) {
+    return null
+  }
   const openingFrom = wrapInside ? contentFrom : existing.from
   const closingTo = wrapInside ? contentTo : existing.to
   const changes: ChangeSpec[] = [
     { from: openingFrom, insert: markersForRule.open },
     { from: closingTo, insert: markersForRule.close },
   ]
+  const main = state.selection.main
+  const selection = main.empty
+    ? { anchor: main.from + markersForRule.open.length }
+    : mapSelection(state, changes, from, to)
   return {
     changes,
-    selection: mapSelection(state, changes, from, to),
+    selection,
     effects: setInlinePlan.of({
       rule: ruleId(rule),
       from: wrapInside ? contentFrom : existing.from,

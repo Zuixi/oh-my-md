@@ -16,6 +16,18 @@ describe("insert link", () => {
     expect(cursor(next)).toEqual({ from: 26, to: 45 })
   })
 
+  it("prefixes https:// on www.* href only while keeping the label unchanged", () => {
+    const next = run(insertLink, "see www.example.com now", { from: 4, to: 19 })
+    expect(next.doc.toString()).toBe("see [www.example.com](https://www.example.com) now")
+    expect(cursor(next)).toEqual({ from: 22, to: 45 })
+  })
+
+  it("escapes brackets and backslashes in the generated link label", () => {
+    const next = run(insertLink, "a] [b\\c", { from: 0, to: 7 })
+    expect(next.doc.toString()).toBe("[a\\] \\[b\\\\c]()")
+    expect(cursor(next)).toEqual({ from: 13, to: 13 })
+  })
+
   it("expands a bare autolink caret to the whole URL and wraps it once", () => {
     const doc = "see https://example.com now"
     const next = run(insertLink, doc, { from: 10 })
@@ -91,6 +103,14 @@ describe("insert link", () => {
       selection: { anchor: 0, head: 8 },
     }).state
     expect(attempt(insertLink, paragraphs).handled).toBe(false)
+  })
+
+  it("inserts links immediately after closed InlineCode or InlineMath", () => {
+    const afterCode = run(insertLink, "`code`word", { from: 6, to: 10 })
+    expect(afterCode.doc.toString()).toBe("`code`[word]()")
+
+    const afterMath = run(insertLink, "$x$中文", { from: 3, to: 5 })
+    expect(afterMath.doc.toString()).toBe("$x$[中文]()")
   })
 
   it("fails closed for reference links and autolinks", () => {

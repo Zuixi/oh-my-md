@@ -112,11 +112,16 @@ function blockEmbed(node: SyntaxNode): BlockEmbed {
   }
 }
 
-// 列表行深度用**一个**稳定类 + 行内 `--omd-list-depth` 表达（视觉换算在 desktop
-// CSS）。tag 保留真实深度：增量装饰身份必须随深度变化，否则缩进变化时旧行装饰
-// 会被复用。
+const listDepthLineCache = new Map<string, Decoration>()
+
 function listDepthLine(cssClass: string, depth: number): Decoration {
-  return Decoration.line({ class: cssClass, attributes: { style: `--omd-list-depth: ${depth}` } })
+  const key = `${cssClass}:${depth}`
+  let deco = listDepthLineCache.get(key)
+  if (!deco) {
+    deco = Decoration.line({ class: cssClass, attributes: { style: `--omd-list-depth: ${depth}` } })
+    listDepthLineCache.set(key, deco)
+  }
+  return deco
 }
 
 // Explicit source-mode table: keep editable Markdown source with monospace line
@@ -306,7 +311,8 @@ export function blockRules(
     }
     case "HorizontalRule":
       if (blockSelected(state, node.from, node.to)) {
-        out.push({ from: node.from, to: node.from, tag: "line:omd-hr", deco: lineDeco("omd-hr") })
+        const lineFrom = state.doc.lineAt(node.from).from
+        out.push({ from: lineFrom, to: lineFrom, tag: "line:omd-hr", deco: lineDeco("omd-hr") })
         return false
       }
       out.push({

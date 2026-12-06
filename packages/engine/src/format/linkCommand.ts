@@ -1,6 +1,6 @@
 import type { EditorState, TransactionSpec } from "@codemirror/state"
 import type { SyntaxNode } from "@lezer/common"
-import { inVerbatim } from "../parse/verbatim"
+import { inVerbatimRange } from "../parse/verbatim"
 import {
   containingNode,
   directChildren,
@@ -83,17 +83,8 @@ function unsafeInsertionRange(state: EditorState, from: number, to: number): boo
   if (!treeCovers(state, from, to)) return true
   const container = inlineContainer(state, from, to)
   if (!container || container.from > from || container.to < to) return true
-  if (from === to ? inVerbatim(state, from) : inVerbatim(state, from) || inVerbatim(state, to - 1)) {
-    return true
-  }
-  if (intersectingNode(state, from, to, name => name === "Link"
-    || name === "Image"
-    || name === "FencedCode"
-    || name === "CodeBlock"
-    || name === "InlineCode"
-    || name === "InlineMath"
-    || name === "MathBlock"
-    || name === "FrontMatter")) return true
+  if (inVerbatimRange(state, from, to)) return true
+  if (intersectingNode(state, from, to, name => name === "Link" || name === "Image")) return true
   return partialInlineStructure(state, from, to) !== null
 }
 
@@ -125,10 +116,15 @@ export function insertLinkSpec(state: EditorState): TransactionSpec | null {
   }
   if (unsafeInsertionRange(state, textFrom, textTo)) return null
   const text = state.sliceDoc(textFrom, textTo)
-  const href = /^(?:https?:\/\/|www\.)/i.test(text) ? text : ""
-  const cursor = textFrom + text.length + "[".length + "](".length
+  const label = text.replace(/[\\[\]]/g, "\\$&")
+  const href = /^https?:\/\//i.test(text)
+    ? text
+    : /^www\./i.test(text)
+      ? `https://${text}`
+      : ""
+  const cursor = textFrom + label.length + "[".length + "](".length
   return {
-    changes: { from: textFrom, to: textTo, insert: `[${text}](${href})` },
+    changes: { from: textFrom, to: textTo, insert: `[${label}](${href})` },
     selection: { anchor: cursor, head: cursor + href.length },
   }
 }

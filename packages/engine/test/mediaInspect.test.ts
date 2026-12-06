@@ -288,8 +288,9 @@ describe("media inspection (ImageWidget & MermaidWidget)", () => {
     } as unknown as EditorView
 
     const first = new ImageWidget("hero.png", "Hero", "resolved://hero.png")
-    const img1 = first.toDOM(fakeView) as HTMLImageElement
-    document.body.appendChild(img1)
+    const wrap1 = first.toDOM(fakeView)
+    const img1 = wrap1.querySelector("img.omd-image") as HTMLImageElement
+    document.body.appendChild(wrap1)
     try {
       expect(img1.decoding).toBe("async")
       Object.defineProperty(img1, "naturalWidth", { value: 1200, configurable: true })
@@ -297,11 +298,12 @@ describe("media inspection (ImageWidget & MermaidWidget)", () => {
       img1.onload?.(new Event("load"))
       expect(measures).toBe(1)
     } finally {
-      img1.remove()
+      wrap1.remove()
     }
 
     const second = new ImageWidget("hero.png", "Hero", "resolved://hero.png")
-    const img2 = second.toDOM(fakeView) as HTMLImageElement
+    const wrap2 = second.toDOM(fakeView)
+    const img2 = wrap2.querySelector("img.omd-image") as HTMLImageElement
     expect(img2.width).toBe(1200)
     expect(img2.height).toBe(600)
   })

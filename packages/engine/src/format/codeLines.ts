@@ -1,7 +1,7 @@
-import type { Line } from "@codemirror/state"
-import { Prec, type EditorState, type TransactionSpec } from "@codemirror/state"
+import type { ChangeSpec, Extension, Line } from "@codemirror/state"
+import { Prec, StateEffect, StateField, type EditorState, type TransactionSpec } from "@codemirror/state"
 import { syntaxTree } from "@codemirror/language"
-import { keymap, type Command } from "@codemirror/view"
+import { keymap, type Command, type EditorView } from "@codemirror/view"
 import { lineContentStart } from "./blockPrefix"
 
 // 围栏代码**内容行**的续行与缩进。
@@ -67,28 +67,63 @@ function contentStartOf(info: CodeContentLine): number {
   return info.line.from + info.prefix.length
 }
 
-function exitCodeBlockSpec(state: EditorState, info: CodeContentLine): TransactionSpec | null {
-  if (state.selection.main.head !== info.line.to || info.content.trim() !== "") return null
-  const fence = fencedCodeAt(state, info.line)
+const markCodeExitBlankLine = StateEffect.define<number>()
+
+/**
+ * Tracks a blank final content line created by pressing Enter immediately before a
+ * closing fence. Only an immediate second Enter removes that line; any intervening
+ * edit or cursor movement clears this marker so pre-existing blank lines are preserved.
+ */
+const codeExitBlankLineField = StateField.define<number | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(markCodeExitBlankLine)) return effect.value
+    }
+    if (tr.docChanged || tr.selection) return null
+    return value
+  },
+})
+
+function closingFenceLine(state: EditorState, line: Line): Line | null {
+  const fence = fencedCodeAt(state, line)
   if (!fence) return null
-  let closingLine: Line | null = null
   for (let child = fence.firstChild; child; child = child.nextSibling) {
     if (child.name !== "CodeMark") continue
-    const line = state.doc.lineAt(child.from)
-    if (line.number === info.line.number + 1) closingLine = line
+    const markLine = state.doc.lineAt(child.from)
+    if (markLine.number === line.number + 1) return markLine
   }
+  return null
+}
+
+function exitCodeBlockSpec(state: EditorState, info: CodeContentLine): TransactionSpec | null {
+  if (state.selection.main.head !== info.line.to || info.content.trim() !== "") return null
+  const closingLine = closingFenceLine(state, info.line)
   if (!closingLine) return null
+
+  const removeBlankLine = state.field(codeExitBlankLineField, false) === info.line.number
+    && info.line.number > 1
+  const blankRemovalFrom = info.line.from - 1
+  const blankRemovalLen = removeBlankLine ? info.line.to - blankRemovalFrom : 0
+  const changes: ChangeSpec[] = removeBlankLine
+    ? [{ from: blankRemovalFrom, to: info.line.to, insert: "" }]
+    : []
 
   if (closingLine.number < state.doc.lines) {
     const next = state.doc.line(closingLine.number + 1)
     if (next.text.startsWith(info.prefix) && next.text.slice(info.prefix.length).trim() === "") {
-      return { selection: { anchor: next.to }, scrollIntoView: true }
+      return {
+        ...(changes.length > 0 ? { changes } : {}),
+        selection: { anchor: next.to - blankRemovalLen },
+        scrollIntoView: true,
+      }
     }
   }
   const insert = `\n${info.prefix}`
+  changes.push({ from: closingLine.to, to: closingLine.to, insert })
   return {
-    changes: { from: closingLine.to, to: closingLine.to, insert },
-    selection: { anchor: closingLine.to + insert.length },
+    changes,
+    selection: { anchor: closingLine.to - blankRemovalLen + insert.length },
     scrollIntoView: true,
   }
 }
@@ -127,10 +162,15 @@ export function continueCodeLineSpec(state: EditorState): TransactionSpec | null
     }
   }
   const insert = `\n${info.prefix}${nextIndent(info.content, caretInContent)}`
-  return { changes: { from: at, to: at, insert }, selection: { anchor: at + insert.length } }
+  const createsExitBlank = at === info.line.to && closingFenceLine(state, info.line) !== null
+  return {
+    changes: { from: at, to: at, insert },
+    selection: { anchor: at + insert.length },
+    ...(createsExitBlank ? { effects: markCodeExitBlankLine.of(info.line.number + 1) } : {}),
+  }
 }
 
-/** Tab：在内容起点插入一级缩进（整行缩进，与 IDE 的“缩进当前行”一致）。 */
+/** Tab: insert one indent unit at the line's content start. */
 export function indentCodeLineSpec(state: EditorState): TransactionSpec | null {
   const info = codeContentLine(state)
   if (!info) return null
@@ -141,11 +181,11 @@ export function indentCodeLineSpec(state: EditorState): TransactionSpec | null {
   }
 }
 
-/** Shift-Tab：去掉内容起点的一级缩进（最多两个空白字符）。 */
+/** Shift-Tab: remove one level of indentation (one tab or up to two spaces). */
 export function outdentCodeLineSpec(state: EditorState): TransactionSpec | null {
   const info = codeContentLine(state)
   if (!info) return null
-  const remove = /^[ \t]{1,2}/.exec(info.content)?.[0]
+  const remove = /^(?:\t| {1,2})/.exec(info.content)?.[0]
   if (!remove) return null
   const at = contentStartOf(info)
   const head = state.selection.main.head
@@ -155,16 +195,26 @@ export function outdentCodeLineSpec(state: EditorState): TransactionSpec | null 
   }
 }
 
+function outdentCodeLineCommand(target: EditorView): boolean {
+  if (target.state.readOnly) return false
+  // Consume Shift-Tab on 0-indent code content lines so browser focus stays inside the editor.
+  if (!codeContentLine(target.state)) return false
+  const result = outdentCodeLineSpec(target.state)
+  if (result) target.dispatch(result)
+  return true
+}
+
 export const continueCodeLine = dispatchSpec(continueCodeLineSpec)
 export const indentCodeLine = dispatchSpec(indentCodeLineSpec)
-export const outdentCodeLine = dispatchSpec(outdentCodeLineSpec)
+export const outdentCodeLine = outdentCodeLineCommand
 
-// Prec.highest：@codemirror/lang-markdown 的 markdown() 自带 Prec.high 的 Enter
-// 键位（insertNewlineContinueMarkup），同优先级先注册者胜 —— 引擎的 Enter 家族必须
-// 提到 highest，否则归属由上游决定（见 editorExtensions 注释与 known-gotchas）。
-export const codeLineKeymap = Prec.highest(keymap.of([
-  { key: "Enter", run: continueCodeLine },
-]))
+// Prec.highest: @codemirror/lang-markdown mounts Prec.high Enter bindings first.
+export const codeLineKeymap: Extension = [
+  codeExitBlankLineField,
+  Prec.highest(keymap.of([
+    { key: "Enter", run: continueCodeLine },
+  ])),
+]
 
 export const codeIndentKeymap = Prec.highest(keymap.of([
   { key: "Tab", run: indentCodeLine },

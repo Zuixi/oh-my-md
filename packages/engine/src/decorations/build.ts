@@ -4,15 +4,25 @@ import {
   StateField,
   type Transaction,
 } from "@codemirror/state"
-import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
+import { syntaxTree } from "@codemirror/language"
 import { Decoration, type DecorationSet, EditorView, type WidgetType } from "@codemirror/view"
 import { inlineRules } from "./inline"
 import { blockRules } from "./blocks"
 import type { SyntaxNode } from "@lezer/common"
 import type { DecoSpec } from "./types"
-import { mapDecoSpec, mapSpecsFast, reconcileSpecs, sortDecoSpecs, unrepresentableAtPoint } from "./specIndex"
+import {
+  computeMaxInlineSpan,
+  mapDecoSpec,
+  mapSpecsFast,
+  mergeSortedSpecs,
+  reconcileSpecs,
+  sortDecoSpecs,
+  specsUnchangedInRanges,
+  unrepresentableAtPoint,
+} from "./specIndex"
 import {
   docEndOwned,
+  expandRange,
   mergeRanges,
   outsideAllRegions,
   specKept,
@@ -102,9 +112,17 @@ export interface LiveDeco {
   deco: DecorationSet
   atomic: DecorationSet
   specs: DecoSpec[]
+  /** Subset of `specs` with `tag.startsWith("widget:block:")`, in the same sorted order. */
+  blockSpecs: DecoSpec[]
+  /** Upper bound on `to - from` among non-block specs, for O(R log N + K) lookback. */
+  maxInlineSpan: number
   treeLength: number
-  /** 尚未构建装饰的区间（闭区间，有序、互不相交、from <= to）。 */
+  /** Unbuilt ranges (closed, sorted, disjoint, `from <= to`). */
   pending: { from: number; to: number }[]
+}
+
+function extractBlockSpecs(specs: readonly DecoSpec[]): DecoSpec[] {
+  return specs.filter(spec => spec.tag.startsWith("widget:block:"))
 }
 
 function decorationSets(specs: DecoSpec[], state: EditorState) {
@@ -117,22 +135,19 @@ function decorationSets(specs: DecoSpec[], state: EditorState) {
   }
 }
 
-// 全量构建（0..doc.length）：bench 与测试对拍的基准，不再被 field 的
-// create/reconfigure 路径使用（那两条路径只做种子构建，见 seedLiveDecorations）。
 export function buildLiveDecorations(state: EditorState): LiveDeco {
   const specs = collectDecorationSpecs(state, 0, state.doc.length)
   const sets = decorationSets(specs, state)
   return {
     ...sets,
     specs,
+    blockSpecs: extractBlockSpecs(specs),
+    maxInlineSpan: computeMaxInlineSpan(specs),
     treeLength: syntaxTree(state).length,
     pending: [],
   }
 }
 
-// 种子构建：以主选区 head 所在行为中心，构建 [seedFrom, seedTo]
-// （行半径 + 字符半径双重截断），pending = [0, doc.length] 减去种子区间（0/1/2 段）。
-// 树不完整时种子只产出树内 specs；树增长经 updateLiveDecorations 并入 pending，由分片补齐。
 export function seedLiveDecorations(state: EditorState): LiveDeco {
   const length = state.doc.length
   const head = state.selection.main.head
@@ -147,6 +162,8 @@ export function seedLiveDecorations(state: EditorState): LiveDeco {
   return {
     ...sets,
     specs,
+    blockSpecs: extractBlockSpecs(specs),
+    maxInlineSpan: computeMaxInlineSpan(specs),
     pending: subtractRanges([{ from: 0, to: length }], [seed]),
     treeLength: syntaxTree(state).length,
   }
@@ -165,47 +182,6 @@ const UNREVEALED_SELECTION_BLOCKS = new Set([
   "SetextHeading1", "SetextHeading2",
 ])
 
-function expandRange(
-  state: EditorState,
-  from: number,
-  to: number,
-  blocks?: Set<string>,
-): RebuildRange {
-  const length = state.doc.length
-  const start = Math.max(0, Math.min(from, length))
-  const end = Math.max(start, Math.min(to, length))
-  const startLine = state.doc.lineAt(start)
-  const endLine = state.doc.lineAt(end)
-  let safeFrom = startLine.from
-  let safeTo = Math.min(length, endLine.to + 1)
-  if (!syntaxTreeAvailable(state, safeTo)) return { from: safeFrom, to: safeTo }
-  const tree = syntaxTree(state)
-
-  for (const pos of [start, end]) {
-    let node = tree.resolve(pos, pos === length ? -1 : 1)
-    if (blocks) {
-      for (; node; node = node.parent!) {
-        if (blocks.has(node.name)) {
-          safeFrom = Math.min(safeFrom, node.from)
-          safeTo = Math.max(safeTo, node.to)
-          break
-        }
-        if (!node.parent) break
-      }
-    } else {
-      while (node.parent?.parent) node = node.parent
-      // 位置落在顶层块之间的空白行（段落间隔、文末空行）时 resolve 返回
-      // Document 本身：此处没有可外扩的块，行级区间已经覆盖该空行（空行不产出
-      // 装饰）。若照旧外扩到 Document，一次普通段落内的逐键编辑就会把重建区间
-      // 扩成整篇 —— 353 KB / 57 600 spec 的文档每键全量重建（66–81 ms）。
-      if (node.parent === null) continue
-      safeFrom = Math.min(safeFrom, node.from)
-      safeTo = Math.max(safeTo, node.to)
-    }
-  }
-  return { from: safeFrom, to: safeTo }
-}
-
 function rebuildRanges(tr: Transaction) {
   const ranges: RebuildRange[] = []
 
@@ -221,10 +197,17 @@ function rebuildRanges(tr: Transaction) {
   if (tr.docChanged) {
     tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
       const oldRange = expandRange(tr.startState, fromA, toA)
+      // `expandRange` ends at `endLine.to + 1` (the next line's `from`). Step back
+      // to that inclusive line end before re-expanding in `tr.state` so an edit on
+      // the line above a large list or blockquote never widens into the next block.
+      const oldInclusiveTo = oldRange.to > oldRange.from
+        && tr.startState.doc.lineAt(oldRange.to).from === oldRange.to
+        ? oldRange.to - 1
+        : oldRange.to
       ranges.push(expandRange(
         tr.state,
         tr.changes.mapPos(oldRange.from, -1),
-        tr.changes.mapPos(oldRange.to, 1),
+        tr.changes.mapPos(oldInclusiveTo, 1),
       ))
       ranges.push(expandRange(tr.state, fromB, toB))
     })
@@ -376,29 +359,31 @@ function updateLiveDecorations(value: LiveDeco, tr: Transaction): LiveDeco {
       : { ...value, treeLength, pending }
   }
 
-  // 先让 CodeMirror 用 ChangeDesc 精确映射未受影响的装饰，再替换语法安全脏区。
-  const mappedDeco = value.deco.map(tr.changes)
-  const mappedAtomic = value.atomic.map(tr.changes)
+  // Rebuild dirty ranges before mapping RangeSets so a pure caret move in plain
+  // text can short-circuit in O(R log N + K) without scanning all specs.
   const dirty = docEndOwned(ranges, tr.state.doc.length)
   const rebuilt = dirty.flatMap(range =>
     collectDecorationSpecs(tr.state, range.from, range.to))
-  // 新块 widget 可能从脏区内开始、却吞并后续旧块；移除范围必须覆盖它的完整 replace 区间。
   const removalRanges = mergeRanges([
     ...dirty,
     ...rebuilt
       .filter(spec => spec.tag.startsWith("widget:block:"))
       .map(spec => ({ from: spec.from, to: spec.to })),
   ])
-  // 保留谓词 = 窗口内（或与窗口相交）∧ 不在脏区移除范围：specs/deco/atomic 三处
-  // 必须共用同一口径，否则 specs 数组与 RangeSet 漂移（deco.size !== specs.length
-  // 级别的不变量破坏）。分区与 filter 同一个 `specKept` 实现（specIndex.ts）。
+  if (
+    !tr.docChanged
+    && pruneWindows.length === 0
+    && chunkRanges.length === 0
+    && specsUnchangedInRanges(value.specs, value.blockSpecs, value.maxInlineSpan, removalRanges, rebuilt)
+  ) {
+    return treeLength === value.treeLength && pending === value.pending
+      ? value
+      : { ...value, treeLength, pending }
+  }
+
+  const mappedDeco = value.deco.map(tr.changes)
+  const mappedAtomic = value.atomic.map(tr.changes)
   const keep = (from: number, to: number) => specKept(from, to, removalRanges, pruneWindows)
-  // `RangeSet.update` only invokes `filter` for ranges inside [filterFrom, filterTo].
-  // Every spec at which `keep` returns false intersects a removal range, so it
-  // necessarily sits inside the removal envelope — whole B-tree chunks outside it
-  // are skipped in O(log N) instead of walking all 57k decorations per keystroke.
-  // A prune window is not bounded by the dirty ranges, so windowed updates keep
-  // the unbounded filter (their spec count is bounded by the window as well).
   const bounded = pruneWindows.length === 0 && removalRanges.length > 0
   const filterSpec = bounded
     ? {
@@ -407,12 +392,6 @@ function updateLiveDecorations(value: LiveDeco, tr: Transaction): LiveDeco {
         filterTo: removalRanges[removalRanges.length - 1].to,
       }
     : pruneWindows.length > 0 ? { filter: keep } : {}
-  // 身份复用（滚动稳定性）：重建区间内被移除的同键 spec，若 widget 等价（eq）则
-  // 复用原 spec 对象。CM 的 heightRelevantDecoChanges 按对象身份判变（比较器不
-  // 调 eq），Decoration 身份漂移 = height-relevant 变更 → applyChanges 用估算值
-  // 重建该块高度图，丢弃已测高度 → 下一帧实测改回。measureBlockWidget 每次绘制
-  // 都触发该重建，「实测→估算→实测」振荡表现为滚轮下滑时位置回撤、拖动滚动条
-  // 时 thumb 与内容映射漂移。复用身份后该区间对高度图零变更。
   const widgetOf = (spec: DecoSpec): WidgetType | undefined =>
     (spec.deco.spec as { widget?: WidgetType }).widget
   const specs = reconcileSpecs({
@@ -423,11 +402,18 @@ function updateLiveDecorations(value: LiveDeco, tr: Transaction): LiveDeco {
     reuse: (dropped, spec) => {
       const oldWidget = widgetOf(dropped)
       const newWidget = widgetOf(spec)
-      // 仅 widget spec 等价时复用：非 widget 装饰（line/mark/replace）身份漂移
-      // 不影响高度图（compareRange 是 no-op），不值得冒语义比较风险。
       return oldWidget && newWidget && oldWidget.eq(newWidget) ? dropped : spec
     },
   })
+  const mappedBlocks = tr.docChanged
+    ? mapSpecsFast(value.blockSpecs, tr.changes, mapDecoSpec)
+    : value.blockSpecs
+  const keptBlocks = mappedBlocks.filter(spec => keep(spec.from, spec.to))
+  const addedBlocks = extractBlockSpecs(specs.additions)
+  const blockSpecs = mergeSortedSpecs(keptBlocks, addedBlocks)
+  const maxInlineSpan = prunedSpecs.length > 0
+    ? computeMaxInlineSpan(specs.specs)
+    : Math.max(value.maxInlineSpan, computeMaxInlineSpan(specs.additions))
 
   const next: LiveDeco = {
     deco: mappedDeco.update({
@@ -443,6 +429,8 @@ function updateLiveDecorations(value: LiveDeco, tr: Transaction): LiveDeco {
       sort: true,
     }),
     specs: specs.specs,
+    blockSpecs,
+    maxInlineSpan,
     treeLength,
     pending,
   }

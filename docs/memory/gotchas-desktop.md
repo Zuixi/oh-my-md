@@ -791,3 +791,15 @@ the manual-QA checklist promised it. Only start capture once movement crosses
 the double-click handler fires. Regression:
 `e2e/mermaid-ux.spec.ts` — "keeps the lightbox open on a media click and toggles
 zoom on double click" (also asserts the empty backdrop still closes).
+
+## `display: none` (`hidden={true}`) zeroes `scrollDOM.scrollTop` across tab switches (2026-12)
+
+Hiding an inactive tab's editor host with `hidden={true}` (`display: none`) resets Chromium/WebKit `view.scrollDOM.scrollTop` to `0` synchronously during layout. Restoring `scrollTop` inside a passive `useEffect` causes a visible flash at scroll `0`, and reading `scrollDOM.scrollTop` after React hides the host records `0` instead of the pre-hide position. `editorRegistry.ts` therefore provides `saveScrollTop(id)` / `restoreScrollTop(id)`: `useAppWorkspaceRuntime.ts` captures the outgoing tab's `scrollTop` synchronously before `commitWorkspace` hides it (and `detachSnapshot` prefers that pre-hide reading if `scrollDOM.scrollTop` was already zeroed), while `useShellEffects.ts` restores the incoming tab's `scrollTop` inside `useLayoutEffect` right after React clears `hidden={false}`. Regression: `apps/desktop/test/editorRegistry.test.ts`, `apps/desktop/e2e/app-flows.spec.ts`.
+
+## Search match staleness requires `SearchMatch.doc: Text` identity plus `findRevisionRef` (2026-12)
+
+A per-state counter such as `searchRevisionField` starts at `0` on every fresh `EditorState`, so two different tabs or a reloaded buffer can share revision `0` and even identical text while belonging to different documents; meanwhile subscribing to `useDocVersion` forces unnecessary React renders on background edits. `useFindReplace.ts` therefore tracks query/flag/tab invalidations with hook-local `findRevisionRef` and pins every real-view `SearchMatch` to `doc: Text` (`currentDocumentSearch.ts`), revalidating `match.doc === view.state.doc` and `match.revision === request.revision` before acting on any cached match or async worker reply. The dead `useDocVersion` hook has been removed from `documentStore.ts`. Regression: `apps/desktop/test/currentDocumentSearch.test.ts`, `apps/desktop/test/useFindReplace.test.ts`.
+
+## Evicting large background tabs must drop Undo history while keeping the rope and mode (2026-12)
+
+Retaining a full `EditorState` on eviction preserves Undo history for ordinary tabs, but for multi-megabyte documents (`doc.length > MAX_DETACHED_STATE_CHARS`, 2M chars) retaining `EditorState` holds gigabyte-scale history snapshots across tab switches. `editorRegistry.ts` drops `EditorState` above `MAX_DETACHED_STATE_CHARS` while still preserving the lightweight CodeMirror `Text` rope (`detachedDoc`), `liveMode`, caret, and `scrollTop` — so reviving a huge Source-mode tab neither calls `doc.toString()` nor resets Source mode back to Live Preview. Regression: `apps/desktop/test/editorRegistry.test.ts`.

@@ -13,10 +13,19 @@ const clearBookmark = StateEffect.define<string>()
 let nextBookmarkId = 1
 const destroyedViews = new WeakSet<EditorView>()
 
-const pasteBookmarks = StateField.define<ReadonlyMap<string, Bookmark>>({
+export const pasteBookmarks = StateField.define<ReadonlyMap<string, Bookmark>>({
   create: () => new Map(),
   update(value, transaction) {
-    if (transaction.reconfigured) value = new Map()
+    let hasBookmarkEffect = false
+    for (const effect of transaction.effects) {
+      if (effect.is(addBookmark) || effect.is(clearBookmark)) {
+        hasBookmarkEffect = true
+        break
+      }
+    }
+    if (!hasBookmarkEffect && (!transaction.docChanged || value.size === 0)) {
+      return value
+    }
     const next = new Map(value)
     if (transaction.docChanged) {
       for (const [id, bookmark] of next) {
@@ -33,11 +42,13 @@ const pasteBookmarks = StateField.define<ReadonlyMap<string, Bookmark>>({
         })
       }
     }
-    for (const effect of transaction.effects) {
-      if (effect.is(addBookmark)) {
-        next.set(effect.value.id, { from: effect.value.from, to: effect.value.to, invalid: false })
-      } else if (effect.is(clearBookmark)) {
-        next.delete(effect.value)
+    if (hasBookmarkEffect) {
+      for (const effect of transaction.effects) {
+        if (effect.is(addBookmark)) {
+          next.set(effect.value.id, { from: effect.value.from, to: effect.value.to, invalid: false })
+        } else if (effect.is(clearBookmark)) {
+          next.delete(effect.value)
+        }
       }
     }
     return next

@@ -4,6 +4,7 @@
  *
  * 只读 attribute 与 AST，不接触 writer：调用方负责把计数落到 ledger。
  */
+import { ORDERED_MARKER_MAX } from "../lists/ordered"
 import { COLLAPSIBLE_WHITESPACE, DECORATION_TOKENS, type Align, type StyleFacts } from "./normalizeHtmlInline"
 import type { PasteBlock, PasteDiagnostic, PasteInline, PasteTableRow, PreparedSmartPaste } from "./model"
 
@@ -36,7 +37,7 @@ export function orderedStart(el: Element): number | null {
   const raw = el.getAttribute("start")
   if (raw === null) return null
   const value = Number.parseInt(raw.trim(), 10)
-  return Number.isFinite(value) && value >= 0 && value <= 999_999_999 ? value : null
+  return Number.isFinite(value) && value >= 0 && value <= ORDERED_MARKER_MAX ? value : null
 }
 
 /**

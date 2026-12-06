@@ -39,7 +39,7 @@ const defaultScheduler: SearchScheduler = {
 export function startSearchCount(
   doc: Text,
   request: SearchRequest,
-  scheduler: SearchScheduler,
+  scheduler: SearchScheduler | undefined,
   publish: (count: SearchCount) => void,
   options: { readonly sliceMs?: number; readonly cap?: number } = {},
 ): SearchCountJob {

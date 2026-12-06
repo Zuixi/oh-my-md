@@ -147,4 +147,36 @@ describe("editor scale policy applier", () => {
     expect(view.state).toBe(state)
     expect(notices.length).toBe(noticeCount)
   })
+
+  it("emits largeDocNotice when typing crosses LARGE_DOC_LINES and keeps per-tab notices isolated", () => {
+    const registry = createDocumentScaleRegistry(THRESHOLDS)
+    const noticesByTab: Record<number, LargeDocNotice | null> = {}
+    const requestStats = vi.fn()
+    const apply = createEditorScalePolicyApplier({
+      registry,
+      setNotice: (notice, tabId) => {
+        const key = tabId ?? notice?.sessionId
+        if (key !== undefined) noticesByTab[key] = notice
+      },
+      requestStats,
+    })
+
+    const view1 = makeView(bigDoc(10))
+    apply(view1 as unknown as EditorView, 1)
+    expect(noticesByTab[1]).toBeNull()
+
+    // Grow tab 1 past LARGE_DOC_LINES (30_000) while still below SAFE_MODE_LINES (50_000).
+    view1.state = EditorState.create({
+      doc: bigDoc(30_001),
+      extensions: [performancePolicyExtension(STANDARD_PERFORMANCE_POLICY)],
+    })
+    apply.refresh(view1 as unknown as EditorView, 1)
+    expect(noticesByTab[1]).toMatchObject({ sessionId: 1, lines: 30_001, safeMode: false })
+
+    // Opening a small tab 2 must not wipe tab 1's largeDocNotice.
+    const view2 = makeView("small")
+    apply(view2 as unknown as EditorView, 2)
+    expect(noticesByTab[2]).toBeNull()
+    expect(noticesByTab[1]).toMatchObject({ sessionId: 1, lines: 30_001, safeMode: false })
+  })
 })

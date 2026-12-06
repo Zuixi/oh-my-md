@@ -83,6 +83,16 @@ describe("tableKeymap wins Tab/Enter through editorExtensions()", () => {
     expect(errors).toEqual([])
     cleanup()
   })
+
+  it("consumes Shift-Tab in cell (0, 0) without mutating the document", () => {
+    const { view, errors, cleanup } = viewWith(TABLE, TABLE.indexOf("A"))
+    const event = press(view, "Tab", true)
+    expect(view.state.doc.toString()).toBe(TABLE)
+    expect(view.state.selection.main.head).toBe(TABLE.indexOf("A"))
+    expect(event.defaultPrevented).toBe(true)
+    expect(errors).toEqual([])
+    cleanup()
+  })
 })
 
 describe("tableKeymap rejects read-only documents through the real keymap chain", () => {
@@ -94,6 +104,15 @@ describe("tableKeymap rejects read-only documents through the real keymap chain"
     expect(view.state.doc.toString()).toBe(TABLE)
     expect(view.state.selection.main.head).toBe(LAST_ROW_HEAD)
     // 未被消费 → 落到上游/host 命令，而它们各自也拒绝只读，且不抛异常。
+    expect(event.defaultPrevented).toBe(false)
+    expect(errors).toEqual([])
+    cleanup()
+  })
+
+  it("Shift-Tab in cell (0, 0) returns false when readonly", () => {
+    const { view, errors, cleanup } = viewWith(TABLE, TABLE.indexOf("A"), [EditorState.readOnly.of(true)])
+    const event = press(view, "Tab", true)
+    expect(view.state.doc.toString()).toBe(TABLE)
     expect(event.defaultPrevented).toBe(false)
     expect(errors).toEqual([])
     cleanup()

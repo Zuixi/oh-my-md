@@ -2,10 +2,14 @@ import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view"
 import { livePreviewField } from "./build"
 import type { BlockWidget } from "./blockWidget"
 
-// 存活块 widget 实例 → wrap DOM（BlockWidget.toDOM 注册 / destroy 注销）。
-// 覆盖判定用 livePreviewField.specs 的 from/to（构造期 pos 会随编辑漂移）。
-// DOM 位置只用于在多个 eq() widget 中确认当前实例，最终范围仍来自 specs。
-const liveWraps = new Map<BlockWidget, HTMLElement>()
+// Live block widget instances -> wrap DOM, scoped per EditorView so side-by-side
+// editors with identical Markdown never bleed overlays or mounted-widget lookups
+// across views. A fallback map handles stub views without `view.dom` (unit tests),
+// and `widgetOwners` lets zero-arg `WidgetType.destroy()` -> `unregisterBlockWidget`
+// clean up without needing the view parameter.
+const viewWraps = new WeakMap<EditorView, Map<BlockWidget, HTMLElement>>()
+const fallbackWraps = new Map<BlockWidget, HTMLElement>()
+const widgetOwners = new WeakMap<BlockWidget, EditorView | null>()
 const liveRanges = new WeakMap<HTMLElement, { from: number; to: number }>()
 // Views that currently hold at least one `.omd-block-covered` element. A collapsed
 // caret can never cover a block, so an uncovered view needs no spec scan at all
@@ -13,20 +17,40 @@ const liveRanges = new WeakMap<HTMLElement, { from: number; to: number }>()
 // already covered has anything to toggle.
 const coveredViews = new WeakSet<EditorView>()
 
-export function registerBlockWidget(widget: BlockWidget, dom: HTMLElement) {
-  liveWraps.set(widget, dom)
+function hasViewDom(view?: EditorView): view is EditorView {
+  return Boolean(view && (view as { dom?: unknown }).dom instanceof HTMLElement)
+}
+
+export function registerBlockWidget(widget: BlockWidget, dom: HTMLElement, view?: EditorView) {
+  if (widgetOwners.has(widget)) unregisterBlockWidget(widget)
+  if (hasViewDom(view)) {
+    let wraps = viewWraps.get(view)
+    if (!wraps) {
+      wraps = new Map()
+      viewWraps.set(view, wraps)
+    }
+    wraps.set(widget, dom)
+    widgetOwners.set(widget, view)
+    return
+  }
+  fallbackWraps.set(widget, dom)
+  widgetOwners.set(widget, null)
 }
 
 export function unregisterBlockWidget(widget: BlockWidget) {
-  const dom = liveWraps.get(widget)
+  const owner = widgetOwners.get(widget)
+  const wraps = owner ? viewWraps.get(owner) : fallbackWraps
+  const dom = wraps?.get(widget)
   if (dom) liveRanges.delete(dom)
-  liveWraps.delete(widget)
+  wraps?.delete(widget)
+  widgetOwners.delete(widget)
 }
 
 export function blockWidgetRange(widget: BlockWidget, view: EditorView, dom?: HTMLElement): { from: number; to: number } | null {
   const state = (view as EditorView & { state?: EditorView["state"] }).state
   if (!state || typeof state.field !== "function") return null
-  const specs = state.field(livePreviewField, false)?.specs ?? []
+  const field = state.field(livePreviewField, false)
+  const specs = field?.blockSpecs ?? field?.specs ?? []
   const candidates = specs.flatMap(spec => {
     if (!spec.tag.startsWith("widget:block:")) return []
     const candidate = (spec.deco.spec as { widget?: BlockWidget }).widget
@@ -69,31 +93,58 @@ export interface MountedBlockWidget {
   readonly to: number
 }
 
-// 装饰重建会产生新 widget 实例（CM 按 eq() 复用 DOM，toDOM 不再调用），
-// 注册表按实例存 DOM，查找时先试精确命中、再退回 eq() 匹配（同一渲染块），
-// 并以 used 集合保证一对一（两个同 src 块不能共享同一个 wrap）。
-function findWrap(widget: BlockWidget, used: Set<HTMLElement>): HTMLElement | undefined {
-  const exact = liveWraps.get(widget)
-  if (exact && !used.has(exact) && exact.isConnected) return exact
-  for (const [w, dom] of liveWraps) {
-    if (used.has(dom) || !dom.isConnected) continue
-    if (w.eq(widget) || widget.eq(w)) return dom
+function belongsToView(view: EditorView, dom: HTMLElement): boolean {
+  return !view.dom || view.dom.contains(dom)
+}
+
+function findWrapInMap(
+  wraps: Map<BlockWidget, HTMLElement> | undefined,
+  view: EditorView,
+  widget: BlockWidget,
+  used: Set<HTMLElement>,
+): HTMLElement | undefined {
+  if (!wraps || wraps.size === 0) return undefined
+  const exact = wraps.get(widget)
+  if (exact && !used.has(exact) && exact.isConnected && belongsToView(view, exact)) return exact
+  for (const [w, dom] of wraps) {
+    if (used.has(dom) || !dom.isConnected || !belongsToView(view, dom)) continue
+    if (w.constructor === widget.constructor && (w.eq(widget) || widget.eq(w))) return dom
   }
   return undefined
+}
+
+// Decoration rebuilds allocate fresh widget instances while CM pass-0 reuses DOM
+// via `eq()`. Resolve exact identity first, then fall back to same-class `eq()`
+// within this view's registry, tracking `used` so identical blocks stay 1:1.
+function findWrap(view: EditorView, widget: BlockWidget, used: Set<HTMLElement>): HTMLElement | undefined {
+  return findWrapInMap(viewWraps.get(view), view, widget, used)
+    ?? findWrapInMap(fallbackWraps, view, widget, used)
+}
+
+function sweepDisconnected(wraps: Map<BlockWidget, HTMLElement> | undefined): void {
+  if (!wraps || wraps.size === 0) return
+  for (const [widget, dom] of wraps) {
+    if (!dom.isConnected) {
+      wraps.delete(widget)
+      liveRanges.delete(dom)
+      widgetOwners.delete(widget)
+    }
+  }
 }
 
 /** Mounted block widgets paired with their current `livePreviewField` document ranges. */
 export function mountedBlockWidgets(view: EditorView): MountedBlockWidget[] {
   const state = (view as EditorView & { state?: EditorView["state"] }).state
   if (!state || typeof state.field !== "function") return []
-  const specs = state.field(livePreviewField, false)?.specs ?? []
+  const field = state.field(livePreviewField, false)
+  const specs = field?.blockSpecs ?? field?.specs ?? []
   const used = new Set<HTMLElement>()
   const mounted: MountedBlockWidget[] = []
   for (const spec of specs) {
     if (!spec.tag.startsWith("widget:block:")) continue
     const widget = (spec.deco.spec as { widget?: BlockWidget }).widget
     if (!widget) continue
-    const dom = findWrap(widget, used)
+    const dom = findWrap(view, widget, used)
     if (!dom) continue
     used.add(dom)
     mounted.push({ widget, dom, from: spec.from, to: spec.to })
@@ -103,33 +154,29 @@ export function mountedBlockWidgets(view: EditorView): MountedBlockWidget[] {
 
 function refresh(view: EditorView, docChanged: boolean) {
   const sel = view.state.selection.main
-  // 清扫失效实例（防御性）：注册表按实例存 DOM，而注销只走 destroy()。CM 的
-  // pass-0 复用（eq 相同、不调 updateDOM）会换掉 tile.widget 却不给旧实例 destroy，
-  // 若某条路径漏了 updateDOM 里的 unregister，条目就会带着一个死键 + 活 DOM 留下来。
-  // 这里只保证 liveWraps 不因任何未覆盖路径只增不减。注：以 DOM 为键的 liveRanges 曾是
-  // 模块级 Map，把每个卸载掉的 wrap 强引用住（见 gotchas「块 widget 反复挂载/卸载会持续
-  // 占用内存」），现已改成 WeakMap —— 那是一次**所有权**修正，不是内存问题的修复：改完后
-  // 聚合 Chromium 堆增长仍可复现且根因 inconclusive（WeakMap/ephemeron/快照的“仍可见”
-  // 不等于“仍被强引用”），所以本函数仍不管 DOM 生命周期。
+  const wraps = viewWraps.get(view)
   // Sweep first, in both paths: a collapsed caret in an uncovered view has no state to
   // toggle, so cursor moves, blinks and typing skip the O(specs) scan entirely (a large
-  // doc carries 62 000+ specs). `liveWraps` holds the *mounted* block widgets only
+  // doc carries 62 000+ specs). `viewWraps` holds this view's mounted block widgets only
   // (5–20 entries), and entries can only go stale behind a document change.
   if (sel.empty && !coveredViews.has(view)) {
-    if (docChanged && liveWraps.size > 0)
-      for (const [widget, dom] of liveWraps) if (!dom.isConnected) liveWraps.delete(widget)
+    if (docChanged) {
+      sweepDisconnected(wraps)
+      sweepDisconnected(fallbackWraps)
+    }
     return
   }
-  for (const [widget, dom] of liveWraps) if (!dom.isConnected) liveWraps.delete(widget)
-  const specs = view.state.field(livePreviewField, false)?.specs ?? []
+  sweepDisconnected(wraps)
+  sweepDisconnected(fallbackWraps)
+  const field = view.state.field(livePreviewField, false)
+  const specs = field?.blockSpecs ?? field?.specs ?? []
   const used = new Set<HTMLElement>()
   let anyCovered = false
   for (const spec of specs) {
     if (!spec.tag.startsWith("widget:block:")) continue
-    // Decoration.spec 公有；replace 装饰的 widget 即构造时传入的实例
     const widget = (spec.deco.spec as { widget?: BlockWidget }).widget
     if (!widget) continue
-    const dom = findWrap(widget, used)
+    const dom = findWrap(view, widget, used)
     if (!dom) continue
     used.add(dom)
     liveRanges.set(dom, { from: spec.from, to: spec.to })

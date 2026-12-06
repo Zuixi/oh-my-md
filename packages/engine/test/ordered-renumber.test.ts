@@ -377,4 +377,13 @@ describe("ordered list source rewrite in the editor", () => {
     expect(getPendingOrderedListNormalization(view.state)).toBeNull()
     view.destroy()
   })
+
+  it("clamps ordered markers at 999_999_999 so lists stay valid and converge", async () => {
+    const { view, errors } = makeView("999999998. a\n1. b\n2. c")
+    await tick()
+    expect(errors.map(String)).toEqual([])
+    expect(view.state.doc.toString()).toBe("999999998. a\n999999999. b\n999999999. c")
+    expect(orderedRenumberChanges(view.state)).toEqual([])
+    view.destroy()
+  })
 })

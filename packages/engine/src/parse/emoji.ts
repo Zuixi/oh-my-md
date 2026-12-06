@@ -14,21 +14,37 @@ import emojiByAlias from "./emoji.json"
 
 const EMOJI = emojiByAlias as Record<string, string>
 
+export interface EmojiEntry {
+  readonly alias: string
+  readonly ch: string
+}
+
+const EMOJI_ENTRIES: readonly EmojiEntry[] = Object.entries(EMOJI)
+  .map(([alias, ch]) => ({ alias, ch }))
+  .sort((a, b) => (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0))
+
 export function resolveEmoji(alias: string): string | null {
   return EMOJI[alias] ?? null
 }
 
-export function suggestEmoji(query: string): { alias: string; ch: string }[] {
+export function suggestEmoji(query: string, limit = Infinity): EmojiEntry[] {
+  if (limit <= 0) return []
   const q = query.toLowerCase()
-  const prefix: { alias: string; ch: string }[] = []
-  const rest: { alias: string; ch: string }[] = []
-  for (const alias of Object.keys(EMOJI)) {
-    if (q && !alias.startsWith(q) && !alias.includes(q)) continue
-    const item = { alias, ch: EMOJI[alias] }
-    if (!q || alias.startsWith(q)) prefix.push(item)
-    else rest.push(item)
+  if (!q) return Number.isFinite(limit) ? EMOJI_ENTRIES.slice(0, limit) : [...EMOJI_ENTRIES]
+  const prefix: EmojiEntry[] = []
+  const rest: EmojiEntry[] = []
+  for (const entry of EMOJI_ENTRIES) {
+    if (entry.alias.startsWith(q)) {
+      prefix.push(entry)
+      if (prefix.length >= limit) return prefix
+      continue
+    }
+    // Sorted entries: once past the prefix block, stop scanning if we already filled `limit`.
+    if (prefix.length > 0 && prefix.length + rest.length >= limit) break
+    if (rest.length < limit && entry.alias.includes(q)) rest.push(entry)
   }
-  return prefix.concat(rest)
+  const remaining = limit - prefix.length
+  return remaining >= rest.length ? prefix.concat(rest) : prefix.concat(rest.slice(0, remaining))
 }
 
 function isAliasChar(code: number): boolean {

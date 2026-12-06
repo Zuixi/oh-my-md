@@ -155,6 +155,7 @@ export function useDocumentCoordinators(
     getView: () => registry.getActiveView(),
     getDoc: () => store.getTabDoc(store.getWorkspace().activeId),
     isActiveSafeMode: host.isActiveSafeMode,
+    onNotice: host.showTransientStatus,
   })
   const history = useSnapshotHistory({
     services,

@@ -141,6 +141,24 @@ describe.each<[string, EditorPerformancePolicy]>([
 
     expect(text(view).endsWith("1. first\n2. second\n3. third")).toBe(true)
   })
+
+  it("renumbers a merged ordered list when prose between two lists is deleted", async () => {
+    const doc = "1. first\n2. second\n\nseparator prose\n\n1. third\n2. fourth"
+    const view = mountEditor(doc, policy)
+    await flushMicrotasks()
+    await completeParsing(view)
+    expect(text(view)).toBe(doc)
+
+    const gapFrom = doc.indexOf("\n\nseparator prose\n\n")
+    const gapTo = doc.indexOf("1. third")
+    view.dispatch({
+      changes: { from: gapFrom, to: gapTo, insert: "\n" },
+      annotations: [USER_TYPING],
+    })
+    await flushMicrotasks()
+
+    expect(text(view)).toBe("1. first\n2. second\n3. third\n4. fourth")
+  })
 })
 
 describe("ordered renumber microtask coalescing", () => {

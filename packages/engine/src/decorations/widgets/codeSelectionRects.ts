@@ -1,28 +1,13 @@
-import type { EditorState, Line } from "@codemirror/state"
-import { blockPrefixOf } from "../../format/blockPrefix"
+import type { EditorState } from "@codemirror/state"
 import type { BlockSourceRange } from "../blockWidget"
+import { clipRect } from "./blockDragController"
+import { contentStart } from "./codeSelection"
 
 /** Width (px) of the selection nub painted for an empty code line spanned by a selection. */
 const EMPTY_LINE_NUB_PX = 4
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(value, max))
-}
-
-function contentStart(state: EditorState, line: Line, content: string): number {
-  const start = line.to - content.length
-  if (start >= line.from && line.text.slice(start - line.from) === content) return start
-  const prefix = blockPrefixOf(state, line)
-  return prefix ? line.from + prefix.text.length : line.from
-}
-
-function clipRect(rect: DOMRectReadOnly, clip: DOMRectReadOnly): DOMRect | null {
-  const left = Math.max(rect.left, clip.left)
-  const right = Math.min(rect.right, clip.right)
-  const top = Math.max(rect.top, clip.top)
-  const bottom = Math.min(rect.bottom, clip.bottom)
-  if (right <= left || bottom <= top) return null
-  return new DOMRect(left, top, right - left, bottom - top)
 }
 
 function collectTextRangeRects(

@@ -29,6 +29,16 @@ describe("front matter", () => {
     expect(t).toContain("widget:block:hr")
   })
 
+  it("places selected HorizontalRule line decoration at line.from for quoted and indented rules", () => {
+    for (const doc of ["> ---\n\nbody", "  ---\n\nbody"]) {
+      const state = makeState(doc).update({ selection: { anchor: 3 } }).state
+      const hr = collectDecorationSpecs(state, 0, doc.length).find(d => d.tag === "line:omd-hr")
+      expect(hr, doc).toBeTruthy()
+      expect(hr!.from, doc).toBe(0)
+      expect(hr!.to, doc).toBe(0)
+    }
+  })
+
   it("does not treat a mid-document hr pair as front matter", () => {
     const doc = "---\nfirst rule\n---\n\n# H\n\n---\nsecond rule\n---\n"
     const t = tags(doc)

@@ -1,6 +1,8 @@
 import type { CellParseOptions } from "../../parse/cell"
-import type { TableCellData, TableData } from "../../tables/model"
+import type { TableData } from "../../tables/model"
 import type { BlockSourceRange } from "../blockWidget"
+import { clipRect } from "./blockDragController"
+import { tableCellDataRows, tableCellElements } from "./tableCell"
 import { alignVisibleGlyphs } from "./tableSelection"
 
 export interface VisibleRun {
@@ -71,15 +73,6 @@ export function cellVisibleSelectionRuns(
   return runs
 }
 
-function clipRect(rect: DOMRectReadOnly, clip: DOMRectReadOnly): DOMRect | null {
-  const left = Math.max(rect.left, clip.left)
-  const right = Math.min(rect.right, clip.right)
-  const top = Math.max(rect.top, clip.top)
-  const bottom = Math.min(rect.bottom, clip.bottom)
-  if (right <= left || bottom <= top) return null
-  return new DOMRect(left, top, right - left, bottom - top)
-}
-
 function collectRunRects(
   cellEl: HTMLElement,
   runs: readonly VisibleRun[],
@@ -138,17 +131,6 @@ function emptyCellNub(cellEl: HTMLElement, clip: DOMRectReadOnly): DOMRect | nul
     new DOMRect(rect.left + padLeft, rect.top + padTop, EMPTY_CELL_NUB_PX, height),
     clip,
   )
-}
-
-function tableCellElements(body: HTMLElement): HTMLElement[][] {
-  const head = Array.from(body.querySelectorAll<HTMLElement>("thead th"))
-  const rows = Array.from(body.querySelectorAll<HTMLElement>("tbody tr"))
-    .map(tr => Array.from(tr.children) as HTMLElement[])
-  return head.length > 0 ? [head, ...rows] : rows
-}
-
-function tableCellDataRows(table: TableData): readonly (readonly (TableCellData | null)[])[] {
-  return [table.header.cells, ...table.rows.map(row => row.cells)]
 }
 
 /**

@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest"
 import { EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import katex from "katex"
-import { editorExtensions } from "../src/index"
+import { editorExtensions, setBlockRenderBudget } from "../src/index"
 import { livePreviewField } from "../src/decorations/build"
+import { measureBlockWidget } from "../src/decorations/widgetMeasure"
+import { CodeWidget } from "../src/decorations/widgets/code"
 import { MathBlockWidget, InlineMathWidget } from "../src/decorations/widgets/math"
 import { ImageWidget } from "../src/decorations/widgets/image"
 
@@ -36,6 +38,45 @@ async function warmKatex() {
 }
 
 describe("math widget sync projection", () => {
+  it("InlineMathWidget calls requestMeasure after cold render/catch and reactivates after destroy", async () => {
+    vi.resetModules()
+    await import("../src/index")
+    const freshMath = await import("../src/decorations/widgets/math")
+    let measures = 0
+    const view = {
+      state: EditorState.create({ doc: "$c_0$" }),
+      requestMeasure: () => { measures++ },
+    } as unknown as EditorView
+
+    // Destroy tile #1 before remounting tile #2 on the same instance (cold KaTeX).
+    const okWidget = new freshMath.InlineMathWidget("c_0")
+    const dom1 = okWidget.toDOM(view)
+    okWidget.destroy(dom1)
+    const dom2 = okWidget.toDOM(view)
+    document.body.appendChild(dom2)
+    await until(() => dom2.querySelector(".katex") !== null)
+    expect(measures).toBeGreaterThanOrEqual(1)
+    okWidget.destroy(dom2)
+    dom2.remove()
+
+    // Cold error path on fresh module calls requestMeasure too.
+    vi.resetModules()
+    await import("../src/index")
+    const freshMath2 = await import("../src/decorations/widgets/math")
+    let errMeasures = 0
+    const errView = {
+      state: EditorState.create({ doc: "$\\badcmd{$" }),
+      requestMeasure: () => { errMeasures++ },
+    } as unknown as EditorView
+    const badWidget = new freshMath2.InlineMathWidget("\\badcmd{")
+    const badDom = badWidget.toDOM(errView)
+    document.body.appendChild(badDom)
+    await until(() => badDom.textContent === "$\\badcmd{$")
+    expect(errMeasures).toBe(1)
+    badWidget.destroy(badDom)
+    badDom.remove()
+  })
+
   it("commits KaTeX HTML during toDOM once the module is warm (no placeholder flash)", async () => {
     await warmKatex()
     const dom = new MathBlockWidget("$$\nx^2\n$$", 0).toDOM(detachedView())
@@ -89,6 +130,116 @@ describe("math widget sync projection", () => {
     const bad = new InlineMathWidget("\\notacommand{").toDOM(detachedView())
     expect(bad.textContent).toBe("$\\notacommand{$")
     expect(bad.querySelector(".katex")).toBeNull()
+  })
+
+  it("InlineMathWidget reactivates on remount and ignores Shift-click / readOnly in ignoreEvent", () => {
+    const widget = new InlineMathWidget("x+1")
+    const editableView = {
+      state: EditorState.create({ doc: "$x+1$" }),
+      requestMeasure: () => {},
+    } as unknown as EditorView
+    const dom1 = widget.toDOM(editableView)
+    widget.destroy(dom1)
+    const dom2 = widget.toDOM(editableView)
+    expect(dom2).not.toBe(dom1)
+    // Shift-click must fall through to CM for selection extension.
+    expect(widget.ignoreEvent(new MouseEvent("mousedown", { button: 0, shiftKey: true }))).toBe(false)
+    expect(widget.ignoreEvent(new MouseEvent("mousedown", { button: 0 }))).toBe(true)
+    widget.destroy(dom2)
+
+    const roView = {
+      state: EditorState.create({ doc: "$x+1$", extensions: [EditorState.readOnly.of(true)] }),
+      requestMeasure: () => {},
+    } as unknown as EditorView
+    const roDom = widget.toDOM(roView)
+    expect(widget.ignoreEvent(new MouseEvent("mousedown", { button: 0 }))).toBe(false)
+    widget.destroy(roDom)
+  })
+
+  it("completes warm-cache MathBlockWidget and CodeWidget synchronously with zero measureBlockWidget dispatches", async () => {
+    await warmKatex()
+    const mathDispatches: unknown[] = []
+    const mathView = {
+      requestMeasure: () => {},
+      dispatch: (spec: unknown) => mathDispatches.push(spec),
+    } as unknown as EditorView
+    // Warm the math cache once, then mount a second instance and verify zero async dispatches.
+    const mWarm = new MathBlockWidget("$$\nsync_fast_1\n$$", 0)
+    const mWarmDom = mWarm.toDOM(mathView)
+    mWarm.destroy(mWarmDom)
+    mathDispatches.length = 0
+
+    const mCached = new MathBlockWidget("$$\nsync_fast_1\n$$", 0)
+    const mCachedDom = mCached.toDOM(mathView)
+    expect(bodyOf(mCachedDom).dataset.omdRender).toBe("katex")
+    await tick(30)
+    expect(mathDispatches).toHaveLength(0)
+    mCached.destroy(mCachedDom)
+
+    // Warm the code cache once, then mount a second instance and verify sync Shiki + zero dispatches.
+    const codeSrc = "const syncFastCode = 42"
+    const codeDispatches: unknown[] = []
+    const codeParent = document.createElement("div")
+    document.body.appendChild(codeParent)
+    const realView = new EditorView({
+      state: EditorState.create({ doc: `\`\`\`js\n${codeSrc}\n\`\`\`` }),
+      parent: codeParent,
+    })
+    const origDispatch = realView.dispatch.bind(realView)
+    vi.spyOn(realView, "dispatch").mockImplementation((...args) => {
+      codeDispatches.push(...args)
+      origDispatch(...args)
+    })
+    try {
+      const cWarm = new CodeWidget({ src: codeSrc, pos: 0, lang: "js", title: "" })
+      const cWarmDom = cWarm.toDOM(realView)
+      await until(() => (cWarmDom.querySelector(".omd-code-body") as HTMLElement)?.dataset.omdHighlight === "shiki")
+      cWarm.destroy(cWarmDom)
+      codeDispatches.length = 0
+
+      const cCached = new CodeWidget({ src: codeSrc, pos: 0, lang: "js", title: "" })
+      const cCachedDom = cCached.toDOM(realView)
+      const cBody = cCachedDom.querySelector(".omd-code-body") as HTMLElement
+      expect(cBody.dataset.omdHighlight).toBe("shiki")
+      await tick(30)
+      const measureCalls = codeDispatches.filter(spec => {
+        const effects = (spec as { effects?: unknown })?.effects
+        const list = Array.isArray(effects) ? effects : effects ? [effects] : []
+        return list.some(e => typeof (e as { is?: unknown }).is === "function"
+          && (e as { is: (t: unknown) => boolean }).is(measureBlockWidget))
+      })
+      expect(measureCalls).toHaveLength(0)
+      cCached.destroy(cCachedDom)
+    } finally {
+      realView.destroy()
+      codeParent.remove()
+    }
+  })
+
+  it("defers uncached MathBlockWidget outside render budget even after KaTeX is loaded", async () => {
+    await warmKatex()
+    const doc = `${"line\n".repeat(120)}$$\nuncached_far_budget_test\n$$`
+    const mathPos = doc.indexOf("$$")
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    setBlockRenderBudget(5)
+    const view = new EditorView({
+      state: EditorState.create({ doc, selection: { anchor: 0 } }),
+      parent,
+    })
+    const renderSpy = vi.spyOn(katex, "renderToString")
+    try {
+      const widget = new MathBlockWidget("$$\nuncached_far_budget_test\n$$", mathPos)
+      const dom = widget.toDOM(view)
+      expect(bodyOf(dom).dataset.omdRender).toBe("placeholder")
+      expect(renderSpy).not.toHaveBeenCalled()
+      widget.destroy(dom)
+    } finally {
+      setBlockRenderBudget(Infinity)
+      renderSpy.mockRestore()
+      view.destroy()
+      parent.remove()
+    }
   })
 })
 
@@ -188,39 +339,41 @@ describe("ImageWidget measure feedback", () => {
 
   it("decodes asynchronously and re-measures only for connected images", () => {
     let measures = 0
-    const img = new ImageWidget("a.png", "alt", "/a.png")
-      .toDOM(fakeView(() => { measures++ })) as HTMLImageElement
+    const wrap = new ImageWidget("a.png", "alt", "/a.png")
+      .toDOM(fakeView(() => { measures++ }))
+    const img = wrap.querySelector("img.omd-image") as HTMLImageElement
     expect(img.decoding).toBe("async")
 
     // Detached nodes must not poke a layout they are not part of.
     ;(img.onload as ((e: Event) => void) | null)?.(new Event("load"))
     expect(measures).toBe(0)
 
-    document.body.appendChild(img)
+    document.body.appendChild(wrap)
     ;(img.onload as ((e: Event) => void) | null)?.(new Event("load"))
     expect(measures).toBe(1)
-    img.remove()
+    wrap.remove()
   })
 
-  it("replaces a broken image and re-measures at the swap site", () => {
+  it("replaces a broken image inside its stable wrapper and re-measures at the swap site", () => {
     let measures = 0
     const parent = document.createElement("div")
     document.body.appendChild(parent)
-    const img = new ImageWidget("missing.png", "alt", "/missing.png")
-      .toDOM(fakeView(() => { measures++ })) as HTMLImageElement
+    const detached = new ImageWidget("missing.png", "alt", "/missing.png")
+      .toDOM(fakeView(() => { measures++ }))
+    const detachedImg = detached.querySelector("img.omd-image") as HTMLImageElement
 
-    // Detached error: replaced without a measure request (happy-dom throws on a
-    // parentless replaceWith, so stub it the way the widget DOM contract allows).
-    img.replaceWith = ((...nodes: Node[]) => { void nodes }) as HTMLImageElement["replaceWith"]
-    ;(img.onerror as ((e: Event) => void) | null)?.(new Event("error"))
+    // Detached error: ignored without mutating or requesting a measure.
+    ;(detachedImg.onerror as ((e: Event) => void) | null)?.(new Event("error"))
     expect(measures).toBe(0)
 
     const attached = new ImageWidget("missing.png", "alt", "/missing.png")
-      .toDOM(fakeView(() => { measures++ })) as HTMLImageElement
+      .toDOM(fakeView(() => { measures++ }))
+    const attachedImg = attached.querySelector("img.omd-image") as HTMLImageElement
     parent.appendChild(attached)
-    ;(attached.onerror as ((e: Event) => void) | null)?.(new Event("error"))
+    ;(attachedImg.onerror as ((e: Event) => void) | null)?.(new Event("error"))
 
-    const span = parent.querySelector(".omd-image-broken") as HTMLElement
+    expect(attached.isConnected).toBe(true)
+    const span = attached.querySelector(".omd-image-broken") as HTMLElement
     expect(span).toBeTruthy()
     expect(span.textContent).toBe("broken:missing.png")
     expect(measures).toBe(1)

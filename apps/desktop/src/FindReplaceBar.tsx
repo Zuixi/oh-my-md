@@ -9,10 +9,14 @@ export function FindReplaceBar(props: {
   regex: boolean
   wholeWord: boolean
   patternError: string | null
+  workerError?: string | null
   replaceOpen: boolean
-  /** null = 未计数（over-scale 安全模式 tab 不跑全文扫描，显示占位）。 */
+  readOnly?: boolean
+  /** null = count unavailable (legacy fallback placeholder when statusText is omitted). */
   matchCount: number | null
   activeIndex: number
+  /** Preformatted status text from FindBarHost (exact N of M, counting, total, or capped). */
+  statusText?: string
   onQuery: (query: string) => void
   onReplacement: (value: string) => void
   onCaseSensitive: (value: boolean) => void
@@ -33,13 +37,17 @@ export function FindReplaceBar(props: {
 
   if (!props.open) return null
 
-  const status = props.matchCount === null
-    ? t("find.status.unavailable")
-    : props.matchCount === 0
-      ? t("find.status.zero")
-      : t("find.status.count", { active: props.activeIndex + 1, total: props.matchCount })
+  const status = props.statusText ?? (
+    props.matchCount === null
+      ? t("find.status.unavailable")
+      : props.matchCount === 0
+        ? t("find.status.zero")
+        : t("find.status.count", { active: props.activeIndex + 1, total: props.matchCount })
+  )
 
   function onBarKeyDown(event: KeyboardEvent) {
+    // Ignore Enter/Escape while IME composition is active (including WebKit/Windows keyCode 229).
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === "Escape") {
       event.preventDefault()
       event.stopPropagation()
@@ -74,6 +82,7 @@ export function FindReplaceBar(props: {
         <input
           aria-label={t("find.aria.replace")}
           value={props.replacement}
+          disabled={props.readOnly === true}
           onChange={event => props.onReplacement(event.target.value)}
           placeholder={t("find.placeholder.replace")}
         />
@@ -111,14 +120,23 @@ export function FindReplaceBar(props: {
       <button type="button" onClick={props.onNext}>{t("find.button.next")}</button>
       {props.replaceOpen ? (
         <>
-          <button type="button" onClick={props.onReplace}>{t("find.button.replace")}</button>
-          <button type="button" onClick={props.onReplaceAll}>{t("find.button.replaceAll")}</button>
+          <button type="button" disabled={props.readOnly === true} onClick={props.onReplace}>
+            {t("find.button.replace")}
+          </button>
+          <button type="button" disabled={props.readOnly === true} onClick={props.onReplaceAll}>
+            {t("find.button.replaceAll")}
+          </button>
+          {props.readOnly ? <span className="find-replace-status">{t("find.readOnlyHint")}</span> : null}
         </>
       ) : null}
-      <span className="find-replace-status">{status}</span>
+      {props.patternError ? null : <span className="find-replace-status">{status}</span>}
       {props.patternError ? (
         <span className="find-replace-error" role="alert">
           {t("find.invalidRegex", { detail: props.patternError })}
+        </span>
+      ) : props.workerError ? (
+        <span className="find-replace-error" role="alert">
+          {props.workerError}
         </span>
       ) : null}
       <button type="button" onClick={props.onClose} aria-label={t("find.aria.close")}>{t("button.close")}</button>

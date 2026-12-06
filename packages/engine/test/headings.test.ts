@@ -131,4 +131,29 @@ describe("heading level badge", () => {
     const line = t.find(d => d.tag.startsWith("line:omd-h"))!
     expect(line.tag).toBe("line:omd-h1 omd-h-active")
   })
+
+  it("places heading line decorations at line.from for quoted, listed, and indented headings", () => {
+    for (const doc of ["> # Title\n\nbody", "- # Title\n\nbody", "  # Title\n\nbody"]) {
+      let state = makeState(doc)
+      state = state.update({ selection: { anchor: doc.length } }).state
+      const line = collectDecorationSpecs(state, 0, state.doc.length)
+        .find(d => d.tag.startsWith("line:omd-h1"))
+      expect(line, doc).toBeTruthy()
+      expect(line!.from, doc).toBe(0)
+      expect(line!.to, doc).toBe(0)
+    }
+  })
+
+  it("styles all title lines of a multi-line Setext heading with omd-h-active only on line 1", () => {
+    const doc = "First title\nSecond title\n=====\n\nbody"
+    let state = makeState(doc)
+    state = state.update({ selection: { anchor: 2 } }).state
+    const headingLines = collectDecorationSpecs(state, 0, state.doc.length)
+      .filter(d => d.tag.startsWith("line:omd-h1"))
+      .map(d => `${d.tag}@${d.from}`)
+    expect(headingLines).toEqual([
+      `line:omd-h1 omd-h-active@0`,
+      `line:omd-h1@${state.doc.line(2).from}`,
+    ])
+  })
 })

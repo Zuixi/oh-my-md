@@ -1,7 +1,19 @@
+import { createElement } from "react"
 import { describe, expect, it, vi } from "vitest"
-import { createDocumentStore } from "../src/documentStore"
+import { act, render } from "@testing-library/react"
+import {
+  createDocumentStore,
+  useActiveTabDoc,
+  useDirtyTabIds,
+  useNormalizationByTab,
+  useSaveStateByTab,
+  useStatsEpoch,
+  useWorkspace,
+  type DocumentStore,
+} from "../src/documentStore"
+import { useDocumentStats } from "../src/useDocumentStats"
 import { createFileSession, createSession } from "../src/session"
-import { addTab, createWorkspace, replaceTabs } from "../src/workspace"
+import { addTab, createWorkspace, focusTab, replaceTabs } from "../src/workspace"
 import { initialSaveState } from "../src/documentSaveState"
 import { versionFor } from "./fakeDisk"
 
@@ -123,5 +135,101 @@ describe("document store dirty projection", () => {
     store.deleteTabDoc(2)
     expect(store.getTabDoc(2)).toBe("")
     expect(store.getDocVersion(2)).toBe(0)
+  })
+
+  it("never wakes React selector hooks on bumpDocVersion while still notifying store.subscribe", () => {
+    const store = seededStore()
+    const subscribeSpy = vi.fn()
+    store.subscribe(subscribeSpy)
+    const subscribeStateSpy = vi.fn()
+    const onRender = vi.fn()
+
+    function Probe({ s }: { s: DocumentStore }) {
+      onRender()
+      useWorkspace(s)
+      useDirtyTabIds(s)
+      useActiveTabDoc(s)
+      useSaveStateByTab(s)
+      useNormalizationByTab(s)
+      useStatsEpoch(s)
+      return null
+    }
+
+    const { unmount } = render(createElement(Probe, { s: store }))
+    const unsubState = store.subscribeState(subscribeStateSpy)
+    const rendersAfterMount = onRender.mock.calls.length
+
+    act(() => {
+      store.bumpDocVersion(1)
+      store.bumpDocVersion(1)
+      store.setDocVersion(2, 5)
+    })
+
+    expect(subscribeSpy).toHaveBeenCalledTimes(3)
+    expect(subscribeStateSpy).toHaveBeenCalledTimes(0)
+    expect(onRender).toHaveBeenCalledTimes(rendersAfterMount)
+
+    unsubState()
+    unmount()
+  })
+
+  it("ignores setTabDoc for tabs not yet in workspace and preserves NO_TABS identity", () => {
+    const store = seededStore()
+    const initialEmpty = store.getDirtyTabIds()
+    store.setTabDoc(999, "staged before workspace commit")
+    expect(store.getDirtyTabIds()).toBe(initialEmpty)
+
+    store.setTabDoc(1, "edited a")
+    expect(store.getDirtyTabIds()).toEqual([1])
+    store.setTabDoc(1, "disk a")
+    expect(store.getDirtyTabIds()).toBe(initialEmpty)
+  })
+})
+
+describe("useDocumentStats safe-mode subscription and tab reset", () => {
+  it("attaches zero doc/version listeners during safe-mode edits and resets statsRequested on tab switch", () => {
+    vi.useFakeTimers()
+    try {
+      const store = seededStore()
+      const subscribeSpy = vi.spyOn(store, "subscribe")
+      const renders = vi.fn()
+      let latest: ReturnType<typeof useDocumentStats> | null = null
+
+      function StatsProbe({ s }: { s: DocumentStore }) {
+        renders()
+        latest = useDocumentStats({ store: s, isSafeMode: () => true })
+        return null
+      }
+
+      const { unmount } = render(createElement(StatsProbe, { s: store }))
+      expect(latest!.stats).toBeNull()
+      // Never registers on the combined/version channel.
+      expect(subscribeSpy).not.toHaveBeenCalled()
+      const rendersAfterMount = renders.mock.calls.length
+
+      // Safe-mode edits (both version bumps and materialized doc writes) must not re-render.
+      act(() => {
+        store.bumpDocVersion(1)
+        store.setTabDoc(1, "one two three")
+      })
+      act(() => { vi.advanceTimersByTime(500) })
+      expect(renders).toHaveBeenCalledTimes(rendersAfterMount)
+      expect(latest!.stats).toBeNull()
+
+      // Explicit request computes word count for the active tab.
+      act(() => { latest!.requestStats() })
+      expect(latest!.stats).toEqual({ words: 3, chars: 13 })
+
+      // Switching tabs resets statsRequested immediately, and returning to tab 1 stays unrequested.
+      act(() => { store.setWorkspace(focusTab(store.getWorkspace(), 2)) })
+      expect(latest!.stats).toBeNull()
+
+      act(() => { store.setWorkspace(focusTab(store.getWorkspace(), 1)) })
+      expect(latest!.stats).toBeNull()
+
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

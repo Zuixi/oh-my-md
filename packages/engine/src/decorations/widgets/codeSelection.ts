@@ -1,14 +1,20 @@
 import type { EditorState, Line } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
 import { blockPrefixOf } from "../../format/blockPrefix"
-import { widgetPointerTargetAtPoint } from "../blockSelectionLayer"
+import { mountedBlockWidgets } from "../blockSelectionOverlay"
+import {
+  domCaretPoint,
+  resolveOutsideWidgetPointer,
+  startBlockSelectionDrag,
+  type BlockSelectionDragHandle,
+} from "./blockDragController"
 
 /** Pointer travel below which a press stays a click (source entry) instead of a drag. */
 export const CODE_POINTER_DRIFT_PX = 4
 
-/** Lines measured per gesture: a pathological block must not stall a press. */
+/** Lines measured per drag snapshot: a pathological block must not stall a drag. */
 const MAX_CAPTURED_LINES = 400
-/** Characters measured per line; longer lines map columns proportionally. */
+/** Characters measured via binary Range search; longer lines map columns proportionally. */
 const MAX_MEASURED_LINE_CHARS = 4096
 /** Rows a line starting above the viewport may still reach into it (no wrapping today). */
 const VISIBLE_LINE_LOOKBACK = 4
@@ -16,13 +22,6 @@ const VISIBLE_LINE_LOOKBACK = 4
 export interface CodeSourceRange {
   readonly from: number
   readonly to: number
-}
-
-export interface CodePointerTarget {
-  /** Content line index inside the rendered body (Shiki `.line` order). */
-  readonly lineIndex: number
-  /** UTF-16 column inside that content line. */
-  readonly column: number
 }
 
 const clamp = (value: number, min: number, max: number): number =>
@@ -61,87 +60,40 @@ export function codeSourceOffset(
  * (`> foo > foo` matches the quoted `foo` before the real content start) and would
  * silently shift if `src` ever stopped being a physical-line suffix.
  */
-function contentStart(state: EditorState, line: Line, content: string): number {
+export function contentStart(state: EditorState, line: Line, content: string): number {
   const start = line.to - content.length
   if (start >= line.from && line.text.slice(start - line.from) === content) return start
   const prefix = blockPrefixOf(state, line)
   return prefix ? line.from + prefix.text.length : line.from
 }
 
-interface CapturedLine {
-  /** Original line index, including lines skipped as offscreen. */
+interface CachedLineEntry {
+  /** Original 0-based content line index, including lines skipped as offscreen. */
   readonly index: number
+  /** Shiki `.line` element, or `null` when falling back to plaintext `<pre>`. */
+  readonly element: HTMLElement | null
   readonly text: string
+  /** UTF-16 offset of this line inside `<pre>` (always `0` for Shiki `.line`). */
+  readonly startOffset: number
   readonly top: number
   readonly bottom: number
-  /** X coordinate of every UTF-16 column boundary, length = text.length + 1. */
-  readonly boundaries: readonly number[]
 }
 
-export interface CodeGeometry {
-  readonly lines: readonly CapturedLine[]
+interface LineRectSnapshot {
   readonly left: number
   readonly right: number
   readonly top: number
   readonly bottom: number
+  readonly bodyScrollLeft: number
+  readonly bodyScrollTop: number
+  readonly viewScrollTop: number
+  readonly pre: HTMLElement | null
+  readonly lines: readonly CachedLineEntry[]
 }
 
 /**
- * Snapshot one frame of rendered code geometry. A partial selection unmounts the
- * widget (`blockSelected`), so the still-open drag must map later pointer moves
- * against the layout the user actually grabbed instead of the reflowed source.
- * Only lines intersecting the viewport are measured.
- */
-export function captureCodeGeometry(
-  body: HTMLElement,
-  src: string,
-  viewportTop: number,
-  viewportBottom: number,
-): CodeGeometry | null {
-  const lines = renderedLines(body, viewportTop, viewportBottom)
-    ?? plainLines(body, src, viewportTop, viewportBottom)
-  if (!lines || lines.length === 0) return null
-  const bodyRect = body.getBoundingClientRect()
-  return {
-    lines,
-    left: bodyRect.left,
-    right: bodyRect.right,
-    top: Math.min(...lines.map(line => line.top)),
-    bottom: Math.max(...lines.map(line => line.bottom)),
-  }
-}
-
-/** Shiki body: one `.line` span per content line, so a visible window is enough. */
-function renderedLines(
-  body: HTMLElement,
-  viewportTop: number,
-  viewportBottom: number,
-): CapturedLine[] | null {
-  const elements = [...body.querySelectorAll<HTMLElement>(".line")]
-  if (elements.length === 0) return null
-  const captured: CapturedLine[] = []
-  for (let index = firstVisibleLine(elements, viewportTop); index < elements.length; index++) {
-    if (captured.length >= MAX_CAPTURED_LINES) break
-    const rect = elements[index].getBoundingClientRect()
-    if (rect.height <= 0) continue
-    if (rect.top > viewportBottom) break
-    if (rect.bottom < viewportTop) continue
-    const text = elements[index].textContent ?? ""
-    captured.push({
-      index,
-      text,
-      top: rect.top,
-      bottom: rect.bottom,
-      boundaries: measuredBoundaries(elements[index], text, 0, text.length),
-    })
-  }
-  return captured
-}
-
-/**
- * Binary-search the first line reaching into the viewport (line tops are ordered),
- * then step back over rows that start above it. Keeps a 10k-line block from reading
- * every rect on press.
+ * Binary-search the first `.line` element reaching into the viewport (line tops
+ * are ordered), then step back over rows that start above it.
  */
 function firstVisibleLine(elements: readonly HTMLElement[], viewportTop: number): number {
   let low = 0
@@ -159,13 +111,39 @@ function firstVisibleLine(elements: readonly HTMLElement[], viewportTop: number)
   return index
 }
 
-/** Plaintext fallback body: no `.line` spans, so lines come from src and line-height. */
-function plainLines(
+function captureShikiLines(
+  body: HTMLElement,
+  viewportTop: number,
+  viewportBottom: number,
+): CachedLineEntry[] | null {
+  const elements = [...body.querySelectorAll<HTMLElement>(".line")]
+  if (elements.length === 0) return null
+  const captured: CachedLineEntry[] = []
+  for (let index = firstVisibleLine(elements, viewportTop); index < elements.length; index++) {
+    if (captured.length >= MAX_CAPTURED_LINES) break
+    const element = elements[index]
+    const rect = element.getBoundingClientRect()
+    if (rect.height <= 0) continue
+    if (rect.top > viewportBottom) break
+    if (rect.bottom < viewportTop) continue
+    captured.push({
+      index,
+      element,
+      text: element.textContent ?? "",
+      startOffset: 0,
+      top: rect.top,
+      bottom: rect.bottom,
+    })
+  }
+  return captured
+}
+
+function capturePlainLines(
   body: HTMLElement,
   src: string,
   viewportTop: number,
   viewportBottom: number,
-): CapturedLine[] | null {
+): { pre: HTMLElement; lines: CachedLineEntry[] } | null {
   const pre = body.querySelector("pre")
   if (!pre) return null
   const style = getComputedStyle(pre)
@@ -173,7 +151,7 @@ function plainLines(
   const fontSize = Number.parseFloat(style.fontSize) || 16
   const lineHeight = Number.parseFloat(style.lineHeight) || fontSize * 1.4
   const contentTop = pre.getBoundingClientRect().top + paddingTop
-  const captured: CapturedLine[] = []
+  const captured: CachedLineEntry[] = []
   let start = 0
   for (const [index, text] of src.split("\n").entries()) {
     const top = contentTop + index * lineHeight
@@ -184,168 +162,233 @@ function plainLines(
     if (captured.length >= MAX_CAPTURED_LINES) break
     captured.push({
       index,
+      element: null,
       text,
+      startOffset: lineStart,
       top,
       bottom,
-      boundaries: measuredBoundaries(pre, text, lineStart, lineStart + text.length),
     })
   }
-  return captured
-}
-
-/** Map a point against a captured frame, preserving the grabbed gesture layout. */
-export function codePointerTargetFromGeometry(
-  geometry: CodeGeometry,
-  x: number,
-  y: number,
-): CodePointerTarget {
-  const line = nearestCapturedLine(geometry.lines, y)
-  return { lineIndex: line.index, column: nearestBoundary(line.boundaries, x) }
-}
-
-export function isInsideCodeGeometry(geometry: CodeGeometry, x: number, y: number): boolean {
-  return x >= geometry.left && x <= geometry.right && y >= geometry.top && y <= geometry.bottom
-}
-
-function nearestCapturedLine(lines: readonly CapturedLine[], y: number): CapturedLine {
-  let best = lines[0]
-  let bestDistance = Number.POSITIVE_INFINITY
-  for (const line of lines) {
-    if (y >= line.top && y <= line.bottom) return line
-    const distance = y < line.top ? line.top - y : y - line.bottom
-    if (distance < bestDistance) {
-      best = line
-      bestDistance = distance
-    }
-  }
-  return best
-}
-
-function nearestBoundary(boundaries: readonly number[], x: number): number {
-  if (boundaries.length === 0) return 0
-  let low = 0
-  let high = boundaries.length - 1
-  while (low < high) {
-    const middle = (low + high) >> 1
-    if (boundaries[middle] < x) low = middle + 1
-    else high = middle
-  }
-  if (low > 0 && Math.abs(boundaries[low - 1] - x) <= Math.abs(boundaries[low] - x)) low--
-  return low
-}
-
-function textLeft(root: HTMLElement): number {
-  const style = getComputedStyle(root)
-  return root.getBoundingClientRect().left + (Number.parseFloat(style.paddingLeft) || 0)
+  return { pre, lines: captured }
 }
 
 /**
- * One X boundary per UTF-16 code unit of `text` (the [start, end) slice of `root`'s
- * text). Surrogate pairs stay two columns (CodeMirror offsets are UTF-16) but share
- * the visual glyph's midpoint boundary.
+ * Snapshot visible line rectangles once per drag (or scroll position), without
+ * measuring any character glyph rectangles. Character columns are resolved on
+ * demand for the single hovered line only.
  */
-function measuredBoundaries(root: HTMLElement, text: string, start: number, end: number): number[] {
-  const boundaries = text.length > MAX_MEASURED_LINE_CHARS
-    ? proportionalBoundaries(root, text)
-    : glyphBoundaries(root, start, end)
-  padBoundaries(boundaries, text.length + 1, boundaries[boundaries.length - 1] ?? textLeft(root))
-  return boundaries.slice(0, text.length + 1)
+function captureLineRects(
+  body: HTMLElement,
+  src: string,
+  viewportTop: number,
+  viewportBottom: number,
+  viewScrollTop: number,
+): LineRectSnapshot | null {
+  const shikiLines = captureShikiLines(body, viewportTop, viewportBottom)
+  let lines: CachedLineEntry[]
+  let pre: HTMLElement | null = null
+  if (shikiLines) {
+    lines = shikiLines
+  } else {
+    const plain = capturePlainLines(body, src, viewportTop, viewportBottom)
+    if (!plain) return null
+    lines = plain.lines
+    pre = plain.pre
+  }
+  if (lines.length === 0) return null
+  const bodyRect = body.getBoundingClientRect()
+  let top = lines[0].top
+  let bottom = lines[0].bottom
+  for (let index = 1; index < lines.length; index++) {
+    if (lines[index].top < top) top = lines[index].top
+    if (lines[index].bottom > bottom) bottom = lines[index].bottom
+  }
+  return {
+    left: bodyRect.left,
+    right: bodyRect.right,
+    top,
+    bottom,
+    bodyScrollLeft: body.scrollLeft,
+    bodyScrollTop: body.scrollTop,
+    viewScrollTop,
+    pre,
+    lines,
+  }
 }
 
-function glyphBoundaries(root: HTMLElement, start: number, end: number): number[] {
-  const doc = root.ownerDocument
-  const boundaries: number[] = []
-  let previous = textLeft(root)
-  let global = 0
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const data = (node as Text).data
-    const nodeStart = global
-    global += data.length
-    if (global <= start || nodeStart >= end) continue
-    const from = Math.max(0, start - nodeStart)
-    const to = Math.min(data.length, end - nodeStart)
-    for (let offset = from; offset < to;) {
-      const code = data.codePointAt(offset) ?? 0
-      const units = code > 0xffff ? 2 : 1
-      if (boundaries.length === 0) boundaries.push(previous)
-      const range = doc.createRange()
-      range.setStart(node, offset)
-      range.setEnd(node, Math.min(offset + units, data.length))
-      const rect = range.getBoundingClientRect()
-      const left = rect.width > 0 || rect.height > 0 ? rect.left : previous
-      if (boundaries.length === 0) boundaries[0] = left
-      const right = rect.width > 0 || rect.height > 0 ? rect.right : left
-      if (units === 1) boundaries.push(right)
-      else {
-        boundaries.push(left + (right - left) / 2)
-        boundaries.push(right)
-      }
-      previous = right
-      offset += units
+function isInsideSnapshot(snapshot: LineRectSnapshot, x: number, y: number): boolean {
+  return x >= snapshot.left && x <= snapshot.right && y >= snapshot.top && y <= snapshot.bottom
+}
+
+/** O(log L) nearest-line lookup over vertically ordered cached lines. */
+function findLineAtY(lines: readonly CachedLineEntry[], y: number): CachedLineEntry {
+  let low = 0
+  let high = lines.length - 1
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (lines[mid].bottom < y) low = mid + 1
+    else high = mid
+  }
+  const current = lines[low]
+  if (y >= current.top && y <= current.bottom) return current
+  if (low > 0) {
+    const prev = lines[low - 1]
+    const prevDist = y < prev.top ? prev.top - y : Math.max(0, y - prev.bottom)
+    const currDist = y < current.top ? current.top - y : Math.max(0, y - current.bottom)
+    if (prevDist <= currDist) return prev
+  }
+  return current
+}
+
+/** O(log L) single-point line lookup for outside-in drags (reads only ~log2(L) rects). */
+function shikiLineAtY(elements: readonly HTMLElement[], y: number): CachedLineEntry | null {
+  if (elements.length === 0) return null
+  let low = 0
+  let high = elements.length - 1
+  while (low < high) {
+    const mid = (low + high) >> 1
+    const r = elements[mid].getBoundingClientRect()
+    if (r.bottom < y) low = mid + 1
+    else high = mid
+  }
+  let chosenIndex = low
+  let chosenRect = elements[low].getBoundingClientRect()
+  if (low > 0 && y < chosenRect.top) {
+    const prevRect = elements[low - 1].getBoundingClientRect()
+    if (Math.abs(y - prevRect.bottom) <= Math.abs(chosenRect.top - y)) {
+      chosenIndex = low - 1
+      chosenRect = prevRect
     }
+  }
+  const element = elements[chosenIndex]
+  return {
+    index: chosenIndex,
+    element,
+    text: element.textContent ?? "",
+    startOffset: 0,
+    top: chosenRect.top,
+    bottom: chosenRect.bottom,
+  }
+}
+
+interface TextSegment {
+  readonly node: Text
+  readonly start: number
+  readonly end: number
+}
+
+function collectLineSegments(root: HTMLElement, start: number, end: number): TextSegment[] {
+  const segments: TextSegment[] = []
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let global = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const textNode = node as Text
+    const nodeStart = global
+    global += textNode.data.length
+    if (global <= start || nodeStart >= end) continue
+    segments.push({ node: textNode, start: nodeStart, end: global })
     if (global >= end) break
   }
-  return boundaries
+  return segments
+}
+
+function domOffsetInRoot(root: HTMLElement, targetNode: Node, targetOffset: number): number | null {
+  if (!root.contains(targetNode)) return null
+  const range = root.ownerDocument.createRange()
+  range.selectNodeContents(root)
+  try {
+    range.setEnd(targetNode, targetOffset)
+  } catch {
+    return null
+  }
+  return range.toString().length
+}
+
+function proportionalColumn(root: HTMLElement, textLength: number, clientX: number): number {
+  const rect = root.getBoundingClientRect()
+  const style = getComputedStyle(root)
+  const left = rect.left + (Number.parseFloat(style.paddingLeft) || 0)
+  const right = rect.right - (Number.parseFloat(style.paddingRight) || 0)
+  const width = right - left
+  if (width <= 0) return 0
+  return clamp(Math.round(((clientX - left) / width) * textLength), 0, textLength)
 }
 
 /**
- * Very long lines degrade to evenly spaced columns between the measured text edges.
- * Measuring tens of thousands of glyph rects on a press costs more than the
- * sub-pixel error of proportional columns in monospace code.
+ * Resolve UTF-16 column inside ONE line: try native `domCaretPoint` first (O(1)
+ * layout), then fall back to an O(log C) binary `Range.getBoundingClientRect()`
+ * search on this single line only.
  */
-function proportionalBoundaries(root: HTMLElement, text: string): number[] {
-  const left = textLeft(root)
-  const style = getComputedStyle(root)
-  const right = root.getBoundingClientRect().right - (Number.parseFloat(style.paddingRight) || 0)
-  const width = Math.max(0, right - left)
-  return Array.from({ length: text.length + 1 },
-    (_, column) => left + (width * column) / Math.max(1, text.length))
-}
-
-function padBoundaries(boundaries: number[], length: number, fallback: number): void {
-  if (boundaries.length === 0) boundaries.push(fallback)
-  while (boundaries.length < length) boundaries.push(boundaries[boundaries.length - 1])
-}
-
-interface CaretPoint {
-  readonly node: Node
-  readonly offset: number
-}
-
-function caretPoint(doc: Document, x: number, y: number): CaretPoint | null {
-  const withPosition = doc as Document & {
-    caretPositionFromPoint?: (px: number, py: number) => { offsetNode: Node; offset: number } | null
-  }
-  const position = withPosition.caretPositionFromPoint?.(x, y)
-  if (position?.offsetNode) return { node: position.offsetNode, offset: position.offset }
-  const withRange = doc as Document & {
-    caretRangeFromPoint?: (px: number, py: number) => Range | null
-  }
-  const range = withRange.caretRangeFromPoint?.(x, y)
-  return range ? { node: range.startContainer, offset: range.startOffset } : null
-}
-
-function posAtPointer(view: EditorView, x: number, y: number): number {
-  // Prefer the DOM caret over the height map: a just-revealed source block can
-  // still be mid-measure, and `posAtCoords` then answers from stale line blocks.
-  const point = caretPoint(view.contentDOM.ownerDocument, x, y)
-  if (point && view.contentDOM.contains(point.node)) {
-    try {
-      const pos = view.posAtDOM(point.node, point.offset)
-      if (pos >= 0 && pos <= view.state.doc.length) return pos
-    } catch {
-      // Fall through to view coordinates when the DOM point is not a document point.
+function columnInLine(
+  root: HTMLElement,
+  text: string,
+  startOffset: number,
+  clientX: number,
+  clientY: number,
+  lineTop: number,
+  lineBottom: number,
+): number {
+  if (text.length === 0) return 0
+  const doc = root.ownerDocument
+  const clampedY = lineBottom > lineTop ? clamp(clientY, lineTop + 1, lineBottom - 1) : clientY
+  const point = domCaretPoint(doc, clientX, clampedY)
+  if (point && root.contains(point.node)) {
+    const rootOffset = domOffsetInRoot(root, point.node, point.offset)
+    if (rootOffset !== null) {
+      const col = rootOffset - startOffset
+      if (col >= 0 && col <= text.length) return col
     }
   }
-  const direct = view.posAtCoords({ x, y })
-  if (direct !== null) return direct
-  const rect = view.contentDOM.getBoundingClientRect()
-  const clamped = view.posAtCoords({
-    x: clamp(x, rect.left + 1, rect.right - 1),
-    y: clamp(y, rect.top + 1, rect.bottom - 1),
-  })
-  return clamped ?? view.state.selection.main.head
+  if (text.length > MAX_MEASURED_LINE_CHARS) {
+    return proportionalColumn(root, text.length, clientX)
+  }
+
+  const segments = collectLineSegments(root, startOffset, startOffset + text.length)
+  if (segments.length === 0) return 0
+  const range = doc.createRange()
+
+  const measureGlyph = (col: number): { rect: DOMRect; units: number } | null => {
+    const abs = startOffset + col
+    let low = 0
+    let high = segments.length - 1
+    while (low < high) {
+      const mid = (low + high) >> 1
+      if (segments[mid].end <= abs) low = mid + 1
+      else high = mid
+    }
+    const seg = segments[low]
+    if (!seg || abs < seg.start || abs >= seg.end) return null
+    const localOffset = abs - seg.start
+    const code = seg.node.data.codePointAt(localOffset) ?? 0
+    const units = code > 0xffff ? 2 : 1
+    range.setStart(seg.node, localOffset)
+    range.setEnd(seg.node, Math.min(localOffset + units, seg.node.data.length))
+    return { rect: range.getBoundingClientRect(), units }
+  }
+
+  const first = measureGlyph(0)
+  if (!first || (first.rect.width === 0 && first.rect.height === 0)) return 0
+  if (clientX <= first.rect.left) return 0
+
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    let mid = (low + high) >> 1
+    if (mid > low) {
+      const unit = text.charCodeAt(mid)
+      if (unit >= 0xdc00 && unit <= 0xdfff) mid--
+    }
+    const glyph = measureGlyph(mid)
+    if (!glyph || (glyph.rect.width === 0 && glyph.rect.height === 0)) return low
+    if (clientX < glyph.rect.left) {
+      high = mid
+    } else if (clientX > glyph.rect.right) {
+      low = mid + glyph.units
+    } else {
+      return clientX <= (glyph.rect.left + glyph.rect.right) / 2 ? mid : mid + glyph.units
+    }
+  }
+  return clamp(low, 0, text.length)
 }
 
 export interface CodeSelectionDragOptions {
@@ -360,7 +403,7 @@ export interface CodeSelectionDragOptions {
 
 /**
  * Resolve a viewport point inside a mounted `CodeWidget`'s `.omd-code-body` onto an
- * absolute document offset, or `null` when the point lies outside the code body.
+ * absolute document offset in O(log L + log C), or `null` when outside the body.
  */
 export function renderedCodeOffsetAtPoint(
   view: EditorView,
@@ -377,130 +420,140 @@ export function renderedCodeOffsetAtPoint(
   ) {
     return null
   }
-  const scrollRect = view.scrollDOM.getBoundingClientRect()
-  const geometry = captureCodeGeometry(body, src, scrollRect.top, scrollRect.bottom)
-  if (!geometry) return null
-  const target = codePointerTargetFromGeometry(geometry, clientX, clientY)
-  return codeSourceOffset(view.state, range, src, target.lineIndex, target.column)
+  const elements = [...body.querySelectorAll<HTMLElement>(".line")]
+  if (elements.length > 0) {
+    const line = shikiLineAtY(elements, clientY)
+    if (!line || !line.element) return null
+    const column = columnInLine(
+      line.element, line.text, 0, clientX, clientY, line.top, line.bottom,
+    )
+    return codeSourceOffset(view.state, range, src, line.index, column)
+  }
+  const pre = body.querySelector("pre")
+  if (!pre) return null
+  const style = getComputedStyle(pre)
+  const paddingTop = Number.parseFloat(style.paddingTop) || 0
+  const fontSize = Number.parseFloat(style.fontSize) || 16
+  const lineHeight = Number.parseFloat(style.lineHeight) || fontSize * 1.4
+  const contentTop = pre.getBoundingClientRect().top + paddingTop
+  const sourceLines = src.split("\n")
+  const index = clamp(Math.floor((clientY - contentTop) / lineHeight), 0, sourceLines.length - 1)
+  let startOffset = 0
+  for (let i = 0; i < index; i++) startOffset += sourceLines[i].length + 1
+  const top = contentTop + index * lineHeight
+  const column = columnInLine(
+    pre, sourceLines[index], startOffset, clientX, clientY, top, top + lineHeight,
+  )
+  return codeSourceOffset(view.state, range, src, index, column)
 }
 
-export interface CodeSelectionDragHandle {
-  /** Remove every listener; no further selection update may be dispatched. */
-  cancel(): void
-  /** True once the gesture passed the click threshold and committed a selection. */
-  readonly dragging: boolean
+export type CodeSelectionDragHandle = BlockSelectionDragHandle
+
+function findMountedCodeBody(
+  view: EditorView,
+  range: CodeSourceRange,
+): { body: HTMLElement; wrap: HTMLElement } | null {
+  for (const entry of mountedBlockWidgets(view)) {
+    if (entry.from !== range.from || entry.to !== range.to) continue
+    if (!entry.dom.isConnected) continue
+    const body = entry.dom.querySelector<HTMLElement>(".omd-code-body")
+    if (body?.isConnected) return { body, wrap: entry.dom }
+  }
+  return null
 }
 
-/** At most one gesture owns the window listeners; a new press replaces the old one. */
-let activeDrag: (() => void) | null = null
+function snapshotConnected(snapshot: LineRectSnapshot): boolean {
+  const probe = snapshot.lines[0]?.element ?? snapshot.pre
+  return probe !== null && probe.isConnected
+}
 
 /**
- * Own a drag that starts inside a rendered code body. The widget may unmount as soon
- * as the partial selection reveals source lines, so the gesture lives on `window`,
- * maps against the captured frame while inside the grabbed block, and switches to
- * `view.posAtCoords` for targets outside it.
- *
- * Returns null when the press cannot be mapped (no rendered line geometry); the
- * caller's click path then enters source editing.
+ * Own a drag that starts inside a rendered code body. Plain `mousedown` defers
+ * all geometry reads until pointer travel crosses `CODE_POINTER_DRIFT_PX` so
+ * clicking a code block performs zero `Range.getBoundingClientRect()` work;
+ * active drags cache visible line rects across `mousemove` events and invalidate
+ * whenever the code body or editor scroller scrolls or the widget remounts.
  */
 export function startCodeSelectionDrag(
   options: CodeSelectionDragOptions,
 ): CodeSelectionDragHandle | null {
   const { view, body, src, range, event, hostWrap } = options
   if (event.button !== 0 || !view.dom.isConnected) return null
-  const scrollRect = view.scrollDOM.getBoundingClientRect()
-  const geometry = captureCodeGeometry(body, src, scrollRect.top, scrollRect.bottom)
-  if (!geometry) return null
-  const pressed = codePointerTargetFromGeometry(geometry, event.clientX, event.clientY)
-  const pressedOffset = codeSourceOffset(view.state, range, src, pressed.lineIndex, pressed.column)
-  const shiftExtend = event.shiftKey
-  const anchor = shiftExtend ? view.state.selection.main.anchor : pressedOffset
-  const document = view.state.doc
+  if (!body.querySelector(".line, pre")) return null
+
   const origin = { x: event.clientX, y: event.clientY }
-  let dragging = shiftExtend
-  let head = pressedOffset
-  let disposed = false
+  const shiftExtend = event.shiftKey
+  let activeBody = body
+  let activeWrap = hostWrap
+  let cachedSnapshot: LineRectSnapshot | null = null
 
-  // A destroyed view (or a document that changed under the gesture) invalidates both
-  // the captured layout and every source offset: stop instead of retargeting.
-  const stale = (): boolean => view.state.doc !== document || !view.dom.isConnected
-
-  const pointerPos = (move: MouseEvent): number | null => {
-    if (isInsideCodeGeometry(geometry, move.clientX, move.clientY)) {
-      const target = codePointerTargetFromGeometry(geometry, move.clientX, move.clientY)
-      return codeSourceOffset(view.state, range, src, target.lineIndex, target.column)
+  const currentSnapshot = (): LineRectSnapshot | null => {
+    // CodeMirror can remount a mid-line block widget (e.g. a quoted fenced code block)
+    // on the first selection dispatch inside it; rebind to the mounted replacement body
+    // instead of resolving glyphs against a detached DOM node.
+    if (!activeBody.isConnected) {
+      const remounted = findMountedCodeBody(view, range)
+      if (!remounted) {
+        cachedSnapshot = null
+        return null
+      }
+      activeBody = remounted.body
+      activeWrap = remounted.wrap
+      cachedSnapshot = null
     }
-    if (hostWrap && typeof hostWrap.ownerDocument.elementFromPoint === "function") {
-      const hit = hostWrap.ownerDocument.elementFromPoint(move.clientX, move.clientY)
-      if (hit && hostWrap.contains(hit)) return null
+    const viewScrollTop = view.scrollDOM.scrollTop
+    if (
+      cachedSnapshot
+      && snapshotConnected(cachedSnapshot)
+      && cachedSnapshot.bodyScrollLeft === activeBody.scrollLeft
+      && cachedSnapshot.bodyScrollTop === activeBody.scrollTop
+      && cachedSnapshot.viewScrollTop === viewScrollTop
+    ) {
+      return cachedSnapshot
     }
-    const widget = widgetPointerTargetAtPoint(view, move.clientX, move.clientY)
-    if (widget.insideWidget) return widget.offset
-    return posAtPointer(view, move.clientX, move.clientY)
+    const scrollRect = view.scrollDOM.getBoundingClientRect()
+    cachedSnapshot = captureLineRects(activeBody, src, scrollRect.top, scrollRect.bottom, viewScrollTop)
+    return cachedSnapshot
   }
 
-  const commit = (pos: number): void => {
-    head = pos
-    view.dispatch({ selection: { anchor, head }, scrollIntoView: false })
+  const resolveFromSnapshot = (snapshot: LineRectSnapshot, x: number, y: number): number | null => {
+    const line = findLineAtY(snapshot.lines, y)
+    const root = line.element ?? snapshot.pre
+    if (!root) return null
+    const column = columnInLine(root, line.text, line.startOffset, x, y, line.top, line.bottom)
+    return codeSourceOffset(view.state, range, src, line.index, column)
   }
 
-  const onMove = (move: MouseEvent): void => {
-    if (stale()) {
-      cancel()
-      return
-    }
-    if (!dragging) {
-      const drift = Math.abs(move.clientX - origin.x) + Math.abs(move.clientY - origin.y)
-      if (drift <= CODE_POINTER_DRIFT_PX) return
-      dragging = true
-      move.preventDefault()
-      const pos = pointerPos(move)
-      // Never dispatch a collapsed `{ anchor, head: anchor }` on promotion: vertical/diagonal
-      // travel can cross the 4px drift threshold before reaching the next column or line,
-      // and a collapsed caret inside `FencedCode` would trigger `codeEditingField`.
-      if (pos !== null && pos !== anchor) commit(pos)
-      return
-    }
-    move.preventDefault()
-    const pos = pointerPos(move)
-    if (pos !== null && pos !== head) commit(pos)
+  const resolveOriginOffset = (): number | null => {
+    const snap = currentSnapshot()
+    return snap ? resolveFromSnapshot(snap, origin.x, origin.y) : null
   }
 
-  const cancel = (): void => {
-    if (disposed) return
-    disposed = true
-    window.removeEventListener("mousemove", onMove, true)
-    window.removeEventListener("mouseup", onUp, true)
-    window.removeEventListener("blur", onDismiss, true)
-    window.removeEventListener("keydown", onKeyDown, true)
-    if (activeDrag === cancel) activeDrag = null
+  // Shift+Click resolves its target immediately on mousedown (only one line/point).
+  let initialShiftOffset: number | null = null
+  if (shiftExtend) {
+    initialShiftOffset = resolveOriginOffset()
+    if (initialShiftOffset === null) return null
   }
 
-  const onUp = (up: MouseEvent): void => {
-    if (dragging) {
-      up.preventDefault()
-    } else if (!stale() && view.state.readOnly && !view.state.selection.main.empty) {
-      view.dispatch({ selection: { anchor: pressedOffset }, scrollIntoView: false })
-    }
-    cancel()
-  }
-
-  // Releasing outside the window, alt-tabbing, or Escape must end the gesture: the
-  // listeners are gone, so a later move cannot drive this view again.
-  const onDismiss = (): void => cancel()
-  const onKeyDown = (key: KeyboardEvent): void => {
-    if (key.key === "Escape") cancel()
-  }
-
-  activeDrag?.()
-  event.preventDefault()
-  event.stopPropagation()
-  view.focus()
-  if (shiftExtend) commit(pressedOffset)
-  window.addEventListener("mousemove", onMove, true)
-  window.addEventListener("mouseup", onUp, true)
-  window.addEventListener("blur", onDismiss, true)
-  window.addEventListener("keydown", onKeyDown, true)
-  activeDrag = cancel
-  return { cancel, get dragging() { return dragging } }
+  return startBlockSelectionDrag({
+    view,
+    event,
+    driftPx: CODE_POINTER_DRIFT_PX,
+    startImmediately: shiftExtend,
+    initialAnchor: shiftExtend ? view.state.selection.main.anchor : null,
+    initialHead: initialShiftOffset,
+    resolveAnchorOnPromote: resolveOriginOffset,
+    resolvePosition: move => {
+      const snap = currentSnapshot()
+      if (snap && isInsideSnapshot(snap, move.clientX, move.clientY)) {
+        return resolveFromSnapshot(snap, move.clientX, move.clientY)
+      }
+      return resolveOutsideWidgetPointer(view, activeWrap, move.clientX, move.clientY)
+    },
+    allowCollapsedPromotion: false,
+    claimStartEvent: true,
+    dispatchInitialIfMoved: true,
+    onReadOnlyClickCollapse: resolveOriginOffset,
+  })
 }

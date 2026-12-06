@@ -103,8 +103,8 @@ export default function App(props: AppProps) {
     outlineOpen, setOutlineOpen, typewriter, setTypewriter, sourceMode, setSourceMode,
     openingProgress, setOpeningProgress, openingLabel, setOpeningLabel,
     paletteOpen, setPaletteOpen, quickOpenState, setQuickOpenState,
-    largeDocNotice, setLargeDocNotice, conflictFocusToken, setConflictFocusToken,
-    skippedMarkersMessage, showSkippedMarkersStatus, applySpellcheck, applyAutoPair,
+    largeDocNotices, setLargeDocNotice, conflictFocusToken, setConflictFocusToken,
+    skippedMarkersMessage, showSkippedMarkersStatus, applySpellcheck, applyAutoPair, applyTabSize,
   } = chrome
   const {
     treeModel, treeModelRef, treeErrorSignaturesRef, treePollInFlightRef,
@@ -269,8 +269,7 @@ export default function App(props: AppProps) {
     commitSettings: next => { settingsRef.current = next; setSettings(next) },
     commitTheme: setTheme,
     setThemeSyncReady: () => setThemeSyncReady(true),
-    applySpellcheck,
-    applyAutoPair,
+    applySpellcheck, applyAutoPair, applyTabSize,
     adoptRecovery,
     isOpening: () => openingRef.current,
     resetDisposed: () => outlineController.reset(),
@@ -382,7 +381,7 @@ export default function App(props: AppProps) {
           onCommitWidth={commitSidebarWidth}
           onResetWidth={resetSidebarWidth}
           onOpenHit={hit => {
-            pendingJumpRef.current = hit.line
+            pendingJumpRef.current = { line: hit.line, path: hit.path }
             void openCoordinator.openPath(hit.path, true)
           }}
           onOpenFile={path => void openCoordinator.openPath(path, true)}
@@ -426,7 +425,7 @@ export default function App(props: AppProps) {
           normalizationBusy={(activeNormalization?.action ?? "idle") !== "idle"}
           skippedMarkersMessage={skippedMarkersMessage}
           transientStatus={transientStatus}
-          largeDocNotice={largeDocNotice}
+          largeDocNotice={largeDocNotices[workspace.activeId] ?? null}
           updateState={updateState}
           conflict={{
             diffOpenTabId: conflictSave.diffOpenTabId,
@@ -438,7 +437,7 @@ export default function App(props: AppProps) {
           }}
           onAcceptNormalization={acceptNormalization}
           onKeepOriginalNumbers={keepOriginalNumbers}
-          onDismissLargeDoc={() => setLargeDocNotice(null)}
+          onDismissLargeDoc={() => setLargeDocNotice(null, workspace.activeId)}
           onDownloadUpdate={runUpdateDownload}
           onDismissUpdate={() => { updateCoordinatorRef.current?.dismiss() }}
           onRequestInstallUpdate={() => { void updateCoordinatorRef.current?.requestInstall() }}

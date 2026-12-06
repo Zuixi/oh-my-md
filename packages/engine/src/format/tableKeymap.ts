@@ -1,7 +1,14 @@
 import { Prec, type EditorState, type TransactionSpec } from "@codemirror/state"
-import { keymap, type Command } from "@codemirror/view"
+import { keymap, type Command, type EditorView } from "@codemirror/view"
 import { syntaxTreeAvailable } from "@codemirror/language"
-import { cellAt, cellBelow, nextCell, tableAt, type CellSlot } from "../tables/navigate"
+import {
+  cellAt,
+  cellBelowFromHit,
+  nextCellFromHit,
+  tableAt,
+  type CellSlot,
+  type TableContext,
+} from "../tables/navigate"
 import { insertTableRow } from "../tables/edit"
 
 function dispatchSpec(spec: (state: EditorState) => TransactionSpec | null): Command {
@@ -22,13 +29,10 @@ function contentStart(state: EditorState, slot: CellSlot): number {
   return slot.from + (text.length - text.trimStart().length)
 }
 
-/** 在表尾追加一行，光标落到新行首格。返回 null 表示模型已失效。 */
-function appendRowSpec(state: EditorState, pos: number): TransactionSpec | null {
-  const table = tableAt(state, pos)
-  if (!table) return null
+/** Append a row to the end of `table` and place the caret in its first cell. */
+function appendRowForTable(table: TableContext): TransactionSpec | null {
   const change = insertTableRow(table.source, table.data, table.data.rows.length)?.[0]
   if (!change) return null
-  // insert 形如 "\n<rowLine>"：rowLine = prefix + 可选 "|" + 两空格一组的单元格
   const neighbor = table.data.rows[table.data.rows.length - 1] ?? table.data.delimiter
   const rowLine = change.insert.replace(/^\n/, "")
   const prefixLength = neighbor.prefix.length
@@ -38,6 +42,19 @@ function appendRowSpec(state: EditorState, pos: number): TransactionSpec | null 
   return {
     changes: { from: table.from + change.from, to: table.from + change.to, insert: change.insert },
     selection: { anchor: caretInRow },
+  }
+}
+
+function exitTableForTable(state: EditorState, table: TableContext): TransactionSpec {
+  const at = state.doc.length === table.to ? table.to : table.to + 1
+  // If a blank line already follows the table, step into it idempotently instead of adding another.
+  if (at < state.doc.length && state.doc.sliceString(at, at + 1) === "\n") {
+    return { selection: { anchor: at } }
+  }
+  const insert = at >= state.doc.length ? "\n\n" : "\n"
+  return {
+    changes: { from: at, to: at, insert },
+    selection: { anchor: at + insert.length },
   }
 }
 
@@ -62,36 +79,39 @@ function unresolvedTableRowSpec(state: EditorState, pos: number): TransactionSpe
 
 export function tableNextCellSpec(state: EditorState): TransactionSpec | null {
   const pos = state.selection.main.head
-  const next = nextCell(state, pos, 1)
-  if (next) return caret(contentStart(state, next))
-  if (cellAt(state, pos)) return appendRowSpec(state, pos)
-  return unresolvedTableRowSpec(state, pos)
+  const hit = cellAt(state, pos)
+  if (!hit) return unresolvedTableRowSpec(state, pos)
+  const next = nextCellFromHit(hit, 1)
+  return next ? caret(contentStart(state, next)) : appendRowForTable(hit.table)
 }
 
 export function tablePrevCellSpec(state: EditorState): TransactionSpec | null {
   const pos = state.selection.main.head
-  const prev = nextCell(state, pos, -1)
-  if (prev) return caret(contentStart(state, prev))
-  return unresolvedTableRowSpec(state, pos)
+  const hit = cellAt(state, pos)
+  if (!hit) return unresolvedTableRowSpec(state, pos)
+  const prev = nextCellFromHit(hit, -1)
+  return prev ? caret(contentStart(state, prev)) : null
 }
 
 /**
- * Enter：有下一行就下移到同列；末行（含 `Table.to` 边界、末行缺列的 ragged 行）退出到
- * 表后的空段。加行是 Tab 的专属动作 —— Enter 反复按会无限加行，而表格源码里也绝不
- * 能落一个原始换行。退出复用 `exitTableSpec`，与 Mod-Enter 同一套幂等规则。
+ * Enter: move to the cell below in the same column, or exit into a blank
+ * paragraph after the table when on the final row / ragged last cell.
  */
 export function tableNextRowSpec(state: EditorState): TransactionSpec | null {
   const pos = state.selection.main.head
-  const below = cellBelow(state, pos, 1)
-  if (below) return caret(contentStart(state, below))
-  return cellAt(state, pos) ? exitTableSpec(state) : null
+  const hit = cellAt(state, pos)
+  if (!hit) return null
+  const below = cellBelowFromHit(hit, 1)
+  return below ? caret(contentStart(state, below)) : exitTableForTable(state, hit.table)
 }
 
 const CELL_LINE_BREAK = "<br>"
 
 export function tablePrevRowSpec(state: EditorState): TransactionSpec | null {
   const pos = state.selection.main.head
-  const above = cellBelow(state, pos, -1)
+  const hit = cellAt(state, pos)
+  if (!hit) return null
+  const above = cellBelowFromHit(hit, -1)
   return above ? caret(contentStart(state, above)) : null
 }
 
@@ -109,24 +129,29 @@ export function tableCellBreakSpec(state: EditorState): TransactionSpec | null {
 
 export function exitTableSpec(state: EditorState): TransactionSpec | null {
   const table = tableAt(state, state.selection.main.head)
-  if (!table) return null
-  const at = state.doc.length === table.to ? table.to : table.to + 1
-  // 表格后已有空行（最常见的形态）：只把光标移进去，不再插一个 —— 否则每按一次
-  // Mod-Enter 就多一行空白。
-  if (at < state.doc.length && state.doc.sliceString(at, at + 1) === "\n") {
-    return { selection: { anchor: at } }
-  }
-  const insert = at >= state.doc.length ? "\n\n" : "\n"
-  return {
-    changes: { from: at, to: at, insert },
-    selection: { anchor: at + insert.length },
-  }
+  return table ? exitTableForTable(state, table) : null
 }
 
-// Prec.highest 且注册在 codeLine/fence/quote/list 之前：同优先级下先注册者胜。
+function tablePrevCellCommand(target: EditorView): boolean {
+  if (target.state.readOnly) return false
+  const pos = target.state.selection.main.head
+  const hit = cellAt(target.state, pos)
+  if (!hit) {
+    const unresolved = unresolvedTableRowSpec(target.state, pos)
+    if (!unresolved) return false
+    target.dispatch(unresolved)
+    return true
+  }
+  // Consume Shift-Tab even in cell (0, 0) so browser focus does not escape the editor.
+  const prev = nextCellFromHit(hit, -1)
+  if (prev) target.dispatch(caret(contentStart(target.state, prev)))
+  return true
+}
+
+// Prec.highest and registered before codeLine/fence/quote/list so table bindings win inside tables.
 export const tableKeymap = Prec.highest(keymap.of([
   { key: "Tab", run: dispatchSpec(tableNextCellSpec) },
-  { key: "Shift-Tab", run: dispatchSpec(tablePrevCellSpec) },
+  { key: "Shift-Tab", run: tablePrevCellCommand },
   { key: "Enter", run: dispatchSpec(tableNextRowSpec) },
   { key: "Shift-Enter", run: dispatchSpec(tableCellBreakSpec) },
   { key: "Mod-Enter", run: dispatchSpec(exitTableSpec) },

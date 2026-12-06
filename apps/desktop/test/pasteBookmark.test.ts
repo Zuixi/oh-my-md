@@ -1,8 +1,9 @@
-import { EditorState } from "@codemirror/state"
+import { Compartment, EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { afterEach, describe, expect, it } from "vitest"
 import {
   pasteBookmarkExtension,
+  pasteBookmarks,
   readPasteBookmark,
   startPasteBookmark,
 } from "../src/pasteBookmark"
@@ -50,10 +51,34 @@ describe("paste bookmarks", () => {
     expect(readPasteBookmark(editor.state, b)).toEqual({ kind: "active", from: 4, to: 4 })
   })
 
-  it("clears bookmarks on reconfiguration", () => {
+  it("clears bookmarks on setState replacement", () => {
     const editor = view()
     const mark = startPasteBookmark(editor, 3, 3)
     editor.setState(EditorState.create({ doc: editor.state.doc, extensions: [pasteBookmarkExtension] }))
     expect(readPasteBookmark(editor.state, mark)).toBeNull()
+  })
+
+  it("keeps the exact Map reference on empty no-op transactions", () => {
+    const editor = view()
+    const before = editor.state.field(pasteBookmarks)
+    editor.dispatch({ selection: { anchor: 1 } })
+    expect(editor.state.field(pasteBookmarks)).toBe(before)
+    editor.dispatch({ changes: { from: 0, insert: "Z" } })
+    expect(editor.state.field(pasteBookmarks)).toBe(before)
+  })
+
+  it("preserves active bookmarks across unrelated compartment reconfiguration", () => {
+    const compartment = new Compartment()
+    const editor = new EditorView({
+      state: EditorState.create({
+        doc: "abcdef",
+        extensions: [pasteBookmarkExtension, compartment.of(EditorState.tabSize.of(2))],
+      }),
+      parent: document.body.appendChild(document.createElement("div")),
+    })
+    views.push(editor)
+    const mark = startPasteBookmark(editor, 3, 3)
+    editor.dispatch({ effects: compartment.reconfigure(EditorState.tabSize.of(4)) })
+    expect(readPasteBookmark(editor.state, mark)).toEqual({ kind: "active", from: 3, to: 3 })
   })
 })

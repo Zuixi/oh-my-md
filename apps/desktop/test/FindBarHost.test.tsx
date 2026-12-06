@@ -1,8 +1,11 @@
 import { Profiler } from "react"
-import { act, render, screen } from "@testing-library/react"
+import { EditorState, Text } from "@codemirror/state"
+import { EditorView } from "@codemirror/view"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { FindBarHost } from "../src/FindBarHost"
 import { createDocumentStore, type DocumentStore } from "../src/documentStore"
+import * as findReplaceModule from "../src/findReplace"
 import { initLocale, setLocale } from "../src/i18n"
 import type { FindReplaceHandle } from "../src/useFindReplace"
 
@@ -17,6 +20,9 @@ function fakeFind(overrides: Partial<FindReplaceHandle> = {}): FindReplaceHandle
     wholeWord: false,
     replaceOpen: false,
     index: 0,
+    activeMatch: null,
+    workerError: null,
+    clearActiveMatch: vi.fn(),
     openRef: { current: false },
     goRef: { current: () => undefined },
     closeRef: { current: () => undefined },
@@ -94,5 +100,143 @@ describe("FindBarHost document subscription", () => {
     )
 
     expect(screen.getByText("1 of 3")).toBeTruthy()
+  })
+
+  it("shows exact reactive 0 of M -> 1 of M for small real Text docs without collectMatches or doc.toString()", () => {
+    setLocale("en")
+    const collectSpy = vi.spyOn(findReplaceModule, "collectMatches")
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({ doc: "alpha beta alpha" }),
+      parent,
+    })
+    const toStringSpy = vi.spyOn(view.state.doc, "toString")
+    const store = storeWith("")
+    try {
+      const { rerender } = render(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, query: "alpha", activeMatch: null })}
+          isSafeMode={() => false}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      expect(screen.getByText("0 of 2")).toBeTruthy()
+      expect(collectSpy).not.toHaveBeenCalled()
+      expect(toStringSpy).not.toHaveBeenCalled()
+
+      rerender(
+        <FindBarHost
+          store={store}
+          find={fakeFind({
+            open: true,
+            query: "alpha",
+            activeMatch: { from: 0, to: 5, revision: 0, doc: view.state.doc },
+          })}
+          isSafeMode={() => false}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      expect(screen.getByText("1 of 2")).toBeTruthy()
+      expect(collectSpy).not.toHaveBeenCalled()
+      expect(toStringSpy).not.toHaveBeenCalled()
+    } finally {
+      collectSpy.mockRestore()
+      toStringSpy.mockRestore()
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("runs async chunked count for safe-mode / large docs showing counting -> total matches (never 0 of N)", async () => {
+    setLocale("en")
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const doc = Text.of(["alpha", "beta", "alpha", "gamma", "alpha"])
+    const view = new EditorView({ state: EditorState.create({ doc }), parent })
+    const store = storeWith("")
+    try {
+      render(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, query: "alpha", activeMatch: null })}
+          isSafeMode={() => true}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      expect(screen.getByText("…")).toBeTruthy()
+      await waitFor(() => {
+        expect(screen.getByText("3 matches")).toBeTruthy()
+      })
+      expect(screen.queryByText(/0 of/)).toBeNull()
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("clears retained asyncCount on Find close and suppresses redundant 0 matches on invalid regex", async () => {
+    setLocale("en")
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const doc = Text.of(["alpha", "beta", "alpha"])
+    const view = new EditorView({ state: EditorState.create({ doc }), parent })
+    const store = storeWith("")
+    try {
+      const { rerender } = render(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, query: "alpha", activeMatch: null })}
+          isSafeMode={() => true}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      await waitFor(() => {
+        expect(screen.getByText("2 matches")).toBeTruthy()
+      })
+
+      // Closing Find must clear the cached asyncCount state so closed large tabs' Text ropes aren't retained.
+      rerender(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: false, query: "alpha", activeMatch: null })}
+          isSafeMode={() => true}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      // Re-opening starts fresh at counting ("…") rather than showing a stale retained count.
+      rerender(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, query: "alpha", activeMatch: null })}
+          isSafeMode={() => true}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      expect(screen.getByText("…")).toBeTruthy()
+
+      // Invalid regex displays the alert without a redundant "0 matches" badge.
+      rerender(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, query: "[", regexMode: true, activeMatch: null })}
+          isSafeMode={() => false}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      expect(screen.getByRole("alert").textContent).toContain("Invalid regex")
+      expect(screen.queryByText("0 matches")).toBeNull()
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
   })
 })

@@ -1,5 +1,5 @@
 import type { EditorView } from "@codemirror/view"
-import type { Text, TransactionSpec } from "@codemirror/state"
+import { Text, type TransactionSpec } from "@codemirror/state"
 import {
   acceptOrderedListNormalization,
   getPendingOrderedListNormalization,
@@ -162,6 +162,22 @@ export function armRejectCapture(
   return { capture, nextState: reverting }
 }
 
+const flattenedDocCache = new WeakMap<Text, string>()
+
+/**
+ * Flatten a CodeMirror `Text` rope into a string, caching by `Text` identity
+ * in a `WeakMap` so consecutive materializer and save reads share one
+ * flattening without holding a strong reference after the rope is GC'd.
+ */
+export function flattenDoc(doc: Text | { toString(): string }): string {
+  if (!(doc instanceof Text)) return doc.toString()
+  const cached = flattenedDocCache.get(doc)
+  if (cached !== undefined) return cached
+  const text = doc.toString()
+  flattenedDocCache.set(doc, text)
+  return text
+}
+
 interface PreparedTabSave {
   readonly tab: EditorSession
   readonly view: EditorView
@@ -189,7 +205,7 @@ export function prepareTabSave(
   }
   const documentId = tab.documentId
   const docAtStart = view.state.doc
-  const snapshot = docAtStart.toString()
+  const snapshot = flattenDoc(docAtStart)
   const tabNorm = normalization[tabId]
   if (trigger !== "explicit" || tabNorm?.action !== "idle" || !tabNorm.notice) {
     return { tab, view, documentId, snapshot, docAtStart, capture: null, nextNormalization: normalization }

@@ -95,12 +95,16 @@ function sourceRow(
   const first = leadingPipe ? 1 : 0
   const last = segmentEnds.length - (trailingPipe ? 1 : 0)
   const cells: TableCellData[] = []
+  let cellCursor = 0
 
   for (let index = first; index < last; index++) {
     const from = boundaries[index]
     const to = segmentEnds[index]
-    const node = cellNodes.find(cell => cell.from >= from && cell.to <= to)
+    while (cellCursor < cellNodes.length && cellNodes[cellCursor].from < from) cellCursor++
+    const candidate = cellNodes[cellCursor]
+    const node = candidate && candidate.to <= to ? candidate : undefined
     if (node) {
+      cellCursor++
       cells.push(cellData(node, table.from, state))
       continue
     }

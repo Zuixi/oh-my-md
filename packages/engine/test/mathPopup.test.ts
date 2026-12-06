@@ -465,4 +465,109 @@ describe("math block popup editor", () => {
     expect(errors.map(String)).toEqual([])
     view.destroy()
   })
+
+  it("does not re-apply undone LaTeX when pressing outer undo after undoing inside the popup", async () => {
+    // Short newGroupDelay mirrors pausing >500ms between editing and pressing Mod-z.
+    const { view, errors } = makeView(DOC, DOC.length, [history({ newGroupDelay: 10 })])
+    await tick()
+    clickBlock(view)
+    const inner = innerViewOf(view)
+    const mod = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }
+
+    setTex(inner, "x+y+z")
+    await tick(30)
+    expect(view.state.doc.toString()).toBe("$$\nx+y+z\n$$\n\ntail")
+
+    inner.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ...mod, bubbles: true }))
+    expect(inner.state.doc.toString()).toBe("x+y")
+    expect(view.state.doc.toString()).toBe(DOC)
+
+    // Close popup and press undo in the outer editor: must NOT invert/re-apply "x+y+z".
+    inner.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    expect(view.dom.querySelector(".omd-math-popup")).toBeNull()
+    undo(view)
+    expect(view.state.doc.toString()).toBe(DOC)
+
+    // Reopen, perform two separated edits, close: one outer undo reverts the entire session.
+    clickBlock(view)
+    const inner2 = innerViewOf(view)
+    setTex(inner2, "x+y+1")
+    await tick(30)
+    setTex(inner2, "x+y+1+2")
+    await tick(30)
+    inner2.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    undo(view)
+    expect(view.state.doc.toString()).toBe(DOC)
+    expect(errors.map(String)).toEqual([])
+    view.destroy()
+  })
+
+  it("bounds popup Mod-z to the popup-open baseline without undoing outer prose or unmounting the widget", async () => {
+    const { view, errors } = makeView(DOC, DOC.length, [history()])
+    await tick()
+    // Type outer prose so outer history has an entry before opening the math popup.
+    view.dispatch({
+      changes: { from: view.state.doc.length, insert: " edited" },
+      selection: { anchor: view.state.doc.length + " edited".length },
+      userEvent: "input.type",
+    })
+    const expectedOuterAfterProse = view.state.doc.toString()
+    const outerSelBeforeOpen = view.state.selection.main.head
+    await tick()
+
+    clickBlock(view)
+    const inner = innerViewOf(view)
+    const mod = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }
+    // Missing layout in happy-dom defaults initial caret to end of TeX.
+    expect(inner.state.selection.main.anchor).toBe("x+y".length)
+
+    // Move inner caret to offset 1, then type "2" so inner undo must restore caret to 1.
+    inner.dispatch({ selection: { anchor: 1 } })
+    inner.dispatch({
+      changes: { from: 1, to: 1, insert: "2" },
+      selection: { anchor: 2 },
+      userEvent: "input.type",
+    })
+    expect(inner.state.doc.toString()).toBe("x2+y")
+    expect(view.state.doc.toString()).toContain("$$\nx2+y\n$$")
+
+    // First Mod-z undoes the popup edit and restores the inner caret.
+    inner.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ...mod, bubbles: true }))
+    expect(inner.state.doc.toString()).toBe("x+y")
+    expect(inner.state.selection.main.anchor).toBe(1)
+    expect(view.state.doc.toString()).toBe(expectedOuterAfterProse)
+
+    // Repeated Mod-z inside popup stops at baseline: never undoes outer prose or unmounts popup.
+    inner.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ...mod, bubbles: true }))
+    inner.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ...mod, bubbles: true }))
+    expect(inner.state.doc.toString()).toBe("x+y")
+    expect(view.state.doc.toString()).toBe(expectedOuterAfterProse)
+    expect(view.state.selection.main.head).toBe(outerSelBeforeOpen)
+    expect(view.dom.querySelector(".omd-math-popup")).toBeTruthy()
+
+    // Closing popup and undoing in outer editor undoes only the outer prose edit cleanly.
+    inner.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    undo(view)
+    expect(view.state.doc.toString()).toBe(DOC)
+    expect(errors.map(String)).toEqual([])
+    view.destroy()
+  })
+
+  it("keeps the popup open across long pointer drags via pointerdown/pointerup pairing", async () => {
+    const { view, errors } = makeView(DOC)
+    await tick()
+    clickBlock(view)
+    const popup = view.dom.querySelector<HTMLElement>(".omd-math-popup")!
+    popup.dispatchEvent(new Event("pointerdown", { bubbles: true }))
+    // Wait longer than the old 50ms setTimeout window before focusout arrives.
+    await tick(80)
+    popup.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }))
+    expect(view.dom.querySelector(".omd-math-popup")).toBe(popup)
+
+    window.dispatchEvent(new Event("pointerup", { bubbles: true }))
+    popup.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }))
+    expect(view.dom.querySelector(".omd-math-popup")).toBeNull()
+    expect(errors.map(String)).toEqual([])
+    view.destroy()
+  })
 })

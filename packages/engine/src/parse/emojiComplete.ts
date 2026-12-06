@@ -30,7 +30,7 @@ function emojiQuery(state: EditorState, pos: number): { from: number; query: str
 export function emojiCompletions(context: CompletionContext): CompletionResult | null {
   const found = emojiQuery(context.state, context.pos)
   if (!found) return null
-  const options = suggestEmoji(found.query).slice(0, MAX_EMOJI_SUGGESTIONS).map(item => ({
+  const options = suggestEmoji(found.query, MAX_EMOJI_SUGGESTIONS).map(item => ({
     label: `:${item.alias}:`,
     displayLabel: `${item.ch}  ${item.alias}`,
     apply: item.ch,

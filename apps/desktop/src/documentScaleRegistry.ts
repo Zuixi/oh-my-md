@@ -27,6 +27,8 @@ export interface DocumentScaleRegistryDeps {
 
 export interface DocumentScaleRegistry {
   setBytes(tabId: number, bytes: number | undefined): void
+  /** Clears latched live document bytes when a tab's document is replaced or reloaded. */
+  resetLiveBytes(tabId: number): void
   setReadOnly(tabId: number, readOnly: boolean): void
   stashText(tabId: number, text: Text): void
   /** One-shot: returns the stashed Text (if any) and clears it. */
@@ -116,11 +118,17 @@ export function createDocumentScaleRegistry(deps: DocumentScaleRegistryDeps): Do
     return result
   }
 
+  function resetLiveBytes(tabId: number): void {
+    liveBytesByTab.delete(tabId)
+  }
+
   return {
     setBytes(tabId, bytes) {
+      resetLiveBytes(tabId)
       if (bytes === undefined) bytesByTab.delete(tabId)
       else bytesByTab.set(tabId, bytes)
     },
+    resetLiveBytes,
     setReadOnly(tabId, readOnly) {
       if (readOnly) readOnlyTabs.add(tabId)
       else readOnlyTabs.delete(tabId)

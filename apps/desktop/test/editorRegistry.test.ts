@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest"
-import { EditorState } from "@codemirror/state"
+import { EditorState, Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { history, undo } from "@codemirror/commands"
 import { editorExtensions, isLivePreview, setLivePreview } from "@omd/engine"
-import { MAX_LIVE_EDITOR_VIEWS, createEditorRegistry } from "../src/editorRegistry"
+import {
+  MAX_DETACHED_STATE_CHARS,
+  MAX_LIVE_EDITOR_VIEWS,
+  createEditorRegistry,
+} from "../src/editorRegistry"
 
 interface FakeView {
   readonly view: EditorView
@@ -212,6 +216,68 @@ describe("editor registry state preservation across eviction", () => {
     expect(revived?.state.field(isLivePreview)).toBe(true)
     expect(revived?.state.doc.toString()).toBe("live tab")
   })
+
+  it("drops detachedState above MAX_DETACHED_STATE_CHARS while retaining detachedDoc, wasLive=false, selection, and scrollTop", () => {
+    const registry = createEditorRegistry()
+    const host = fakeHost()
+    registry.bindHost(2, host)
+    const largeLine = "a".repeat(1000)
+    const lineCount = Math.ceil((MAX_DETACHED_STATE_CHARS + 2000) / (largeLine.length + 1))
+    const largeDoc = Text.of(Array.from({ length: lineCount }, () => largeLine))
+    expect(largeDoc.length).toBeGreaterThan(MAX_DETACHED_STATE_CHARS)
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: largeDoc,
+        selection: { anchor: 120, head: 150 },
+        extensions: [history(), editorExtensions({ performancePolicy: null })],
+      }),
+      parent: host,
+    })
+    // Switch to Source mode before eviction to verify `wasLive === false` survives without detachedState.
+    view.dispatch(setLivePreview(false))
+    view.scrollDOM.scrollTop = 420
+    registry.add(2, view)
+
+    registry.bindHost(1, fakeHost())
+    registry.add(1, fakeView("active tab").view)
+
+    const flush = vi.fn()
+    registry.evictOverBudget({
+      activeTabId: 1,
+      isEvictable: () => true,
+      needsFlush: () => false,
+      flush,
+      maxLiveViews: 1,
+    })
+
+    expect(registry.isEvicted(2)).toBe(true)
+    // Clean already-stored tab skipped doc.toString() and flush.
+    expect(flush).not.toHaveBeenCalled()
+
+    let receivedDoc: Text | undefined
+    const create = vi.fn((mountHost: HTMLDivElement, detachedDoc?: Text) => {
+      receivedDoc = detachedDoc
+      return new EditorView({
+        state: EditorState.create({
+          doc: detachedDoc ?? "",
+          extensions: [history(), editorExtensions({ performancePolicy: null })],
+        }),
+        parent: mountHost,
+      })
+    })
+    const revived = registry.revive(2, create)
+
+    // Rebuilt through `create` (detachedState was dropped), receiving the original Text rope directly.
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(receivedDoc).toBe(largeDoc)
+    expect(revived?.state.doc).toBe(largeDoc)
+    expect(revived?.state.field(isLivePreview)).toBe(false)
+    expect(revived?.state.selection.main.anchor).toBe(120)
+    expect(revived?.state.selection.main.head).toBe(150)
+    expect(revived?.scrollDOM.scrollTop).toBe(420)
+    revived?.destroy()
+  })
 })
 
 /**
@@ -271,5 +337,52 @@ describe("editor registry detached state discard", () => {
     expect(registry.isEvicted(1)).toBe(false)
     expect(registry.getView(1)).toBe(view)
     expect(view.state.doc.toString()).toBe("still live")
+  })
+})
+
+describe("editor registry scrollTop persistence across tab hides and eviction", () => {
+  it("saves scrollTop before a tab hides, restores it on return, and preserves it across background eviction", () => {
+    const registry = createEditorRegistry()
+    const tab1 = fakeView("long tab 1", 0, 0, 480)
+    const tab2 = fakeView("long tab 2", 0, 0, 0)
+    registry.bindHost(1, fakeHost())
+    registry.bindHost(2, fakeHost())
+    registry.add(1, tab1.view)
+    registry.add(2, tab2.view)
+
+    // Capture tab 1's scrollTop before React hides its host (`display: none` zeroes scrollTop).
+    registry.saveScrollTop(1)
+    tab1.view.scrollDOM.scrollTop = 0
+
+    // Non-evicted switch back: restoreScrollTop restores 480 after `hidden` clears.
+    registry.restoreScrollTop(1)
+    expect(tab1.view.scrollDOM.scrollTop).toBe(480)
+
+    // Hide again and evict tab 1 while Chromium has zeroed its hidden scrollDOM.scrollTop.
+    registry.saveScrollTop(1)
+    tab1.view.scrollDOM.scrollTop = 0
+    registry.evictOverBudget({
+      activeTabId: 2,
+      isEvictable: () => true,
+      flush: vi.fn(),
+      maxLiveViews: 1,
+    })
+    expect(registry.isEvicted(1)).toBe(true)
+
+    const revived = fakeView("long tab 1", 0, 0, 0)
+    registry.revive(1, () => revived.view)
+    expect(revived.view.scrollDOM.scrollTop).toBe(480)
+    // Simulate display:none clamping during revive before useLayoutEffect runs.
+    revived.view.scrollDOM.scrollTop = 0
+    registry.restoreScrollTop(1)
+    expect(revived.view.scrollDOM.scrollTop).toBe(480)
+  })
+
+  it("tolerates fake views without scrollDOM", () => {
+    const registry = createEditorRegistry()
+    const noScroll = { state: { doc: { length: 1, toString: () => "a" } }, destroy: vi.fn() } as unknown as EditorView
+    registry.add(1, noScroll)
+    expect(() => registry.saveScrollTop(1)).not.toThrow()
+    expect(() => registry.restoreScrollTop(1)).not.toThrow()
   })
 })

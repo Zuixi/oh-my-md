@@ -527,6 +527,17 @@ describe("outdentListSpec (Shift-Tab)", () => {
   it("returns null at the top level", () => {
     expect(shiftTab("- only")).toBeNull()
   })
+
+  it("consumes Shift-Tab without dispatch at a top-level list item, but returns false when readonly", () => {
+    const s = state("- only")
+    let dispatched = false
+    const target = { state: s, dispatch: () => { dispatched = true } }
+    expect(outdentList(target as unknown as EditorView)).toBe(true)
+    expect(dispatched).toBe(false)
+
+    const ro = makeState("- only", [EditorState.readOnly.of(true)], { anchor: 6 })
+    expectUnhandled(outdentList, ro)
+  })
 })
 
 describe("Tab / Shift-Tab refusals", () => {

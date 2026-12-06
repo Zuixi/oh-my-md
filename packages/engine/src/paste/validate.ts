@@ -173,13 +173,16 @@ function blockEnd(tree: Tree, pos: number): number {
   return node !== null && node.to > pos ? node.to : pos
 }
 
-function enclosingTopBlock(tree: Tree, pos: number): SyntaxNode | null {
-  if (pos < 0 || pos > tree.length) return null
-  for (let child = tree.topNode.firstChild; child !== null; child = child.nextSibling) {
-    if (child.from > pos) return null
-    if (child.from <= pos && pos < child.to) return child
-  }
-  return null
+/**
+ * Return the direct child of `tree.topNode` covering half-open `[child.from, child.to)`,
+ * or `null` on gap lines, exact `child.to` boundaries, or `doc.length`.
+ */
+export function enclosingTopBlock(tree: Tree, pos: number): SyntaxNode | null {
+  if (pos < 0 || pos >= tree.length) return null
+  let node: SyntaxNode = tree.resolve(pos, 1)
+  if (node.parent === null) return null
+  while (node.parent && node.parent.parent !== null) node = node.parent
+  return node.from <= pos && pos < node.to ? node : null
 }
 
 // ------------------------------------------------------------- checks

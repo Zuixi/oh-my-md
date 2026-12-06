@@ -58,6 +58,7 @@ export interface AppLifecycleHost {
   readonly setThemeSyncReady: () => void
   readonly applySpellcheck: (on: boolean) => void
   readonly applyAutoPair: (next: AutoPairOptions) => void
+  readonly applyTabSize?: (tabSize: number) => void
   readonly adoptRecovery: (draft: RecoveryDraft) => number | null
   readonly isOpening: () => boolean
   /** Re-arms controllers a previous StrictMode cleanup disposed. */
@@ -90,6 +91,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): void {
           isMounted: () => host.mountedRef.current,
           applySpellcheck: host.applySpellcheck,
           applyAutoPair: host.applyAutoPair,
+          applyTabSize: host.applyTabSize,
           getSettingsState: host.getSettings,
           commitSettings: host.commitSettings,
           commitTheme: host.commitTheme,

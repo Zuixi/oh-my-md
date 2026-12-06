@@ -38,9 +38,10 @@ export interface AppSessionInitHost {
   readonly documentScaleRegistry: DocumentScaleRegistry
   /** loadInitialSettings / restoreDraft 的卸载后写保护。 */
   isMounted(): boolean
-  /** 热应用到已挂载 view（App 的 applySpellcheck/applyAutoPair，只碰 viewsRef）。 */
+  /** Hot-apply persisted settings to already mounted views. */
   applySpellcheck(on: boolean): void
   applyAutoPair(next: AutoPairOptions): void
+  applyTabSize?(tabSize: number): void
   /** settingsRef 读写 + setSettings/setTheme 提交。 */
   getSettingsState(): UserSettings
   commitSettings(next: UserSettings): void
@@ -78,6 +79,9 @@ export async function loadInitialSettings(host: AppSessionInitHost): Promise<Use
         }
         if (!sameAutoPair(saved.autoPair, host.getSettingsState().autoPair)) {
           host.applyAutoPair(saved.autoPair)
+        }
+        if (saved.tabSize !== host.getSettingsState().tabSize) {
+          host.applyTabSize?.(saved.tabSize)
         }
         host.commitSettings(saved)
         host.commitTheme(saved.theme)

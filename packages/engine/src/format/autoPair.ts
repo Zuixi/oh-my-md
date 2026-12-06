@@ -1,3 +1,4 @@
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
 import {
   CharCategory,
   Compartment,
@@ -10,6 +11,7 @@ import {
   type TransactionSpec,
 } from "@codemirror/state"
 import { EditorView, keymap } from "@codemirror/view"
+import type { SyntaxNode } from "@lezer/common"
 import { inVerbatim } from "../parse/verbatim"
 
 export { inVerbatim, VERBATIM_NODES } from "../parse/verbatim"
@@ -83,22 +85,64 @@ function isMatchingOpen(prev: string, next: string, options: AutoPairOptions): b
   return options.markdownSyntax && MARKER_PAIRS[prev] === next
 }
 
-/** 规则 1 的逐 range 门控；任一 range 为 false 即整体放弃（D10）。 */
+const WORD_BEFORE_APOSTROPHE = /[\p{L}\p{N}\p{M}]/u
+const BLOCK_VERBATIM_NODES = new Set(["FencedCode", "CodeBlock", "MathBlock", "FrontMatter"])
+
+/** True when `pos` is preceded by an odd number of backslashes (i.e. escaped). */
+function isEscaped(state: EditorState, pos: number): boolean {
+  let slashes = 0
+  let at = pos
+  while (at > 0 && state.doc.sliceString(at - 1, at) === "\\") {
+    slashes++
+    at--
+  }
+  return slashes % 2 === 1
+}
+
+/**
+ * True when `pos` sits right before the single-character closing delimiter of a
+ * closed `InlineCode` (`CodeMark` length 1) or `InlineMath` (`MathMark` length 1)
+ * outside any block verbatim host. Multi-backtick closers (e.g. ``a``) return false
+ * so typing one backtick never half-skips into the closing run.
+ */
+function atSingleDelimiterInlineCloser(state: EditorState, pos: number, text: string): boolean {
+  if (text !== "`" && text !== "$") return false
+  if (!syntaxTreeAvailable(state, pos + 1)) return false
+  const targetNode = text === "`" ? "InlineCode" : "InlineMath"
+  const markName = text === "`" ? "CodeMark" : "MathMark"
+  let inlineNode: SyntaxNode | null = null
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (BLOCK_VERBATIM_NODES.has(node.name)) return false
+    if (!inlineNode && node.name === targetNode) inlineNode = node
+  }
+  if (!inlineNode) return false
+  let closeMark: SyntaxNode | null = null
+  for (let child = inlineNode.lastChild; child; child = child.prevSibling) {
+    if (child.name === markName) {
+      closeMark = child
+      break
+    }
+  }
+  if (!closeMark) return false
+  return closeMark.from === pos && closeMark.to === inlineNode.to && closeMark.to - closeMark.from === 1
+}
+
+/** Per-range gate for Rule 1 insertion; any failing range bails out of all ranges (D10). */
 function rangeAccepts(
   state: EditorState,
   range: SelectionRange,
   text: string,
   isMarker: boolean,
 ): boolean {
-  if (!range.empty) return false  // v1 不做选区包裹（D7 / Task 4）
+  if (!range.empty) return false  // v1 does not wrap selections (D7 / Task 4)
+  if (isEscaped(state, range.from)) return false
   const prev = range.from > 0 ? state.doc.sliceString(range.from - 1, range.from) : ""
-  if (prev === "\\") return false
-  if (text === "'" && /[A-Za-z0-9]/.test(prev)) return false
+  if (text === "'" && WORD_BEFORE_APOSTROPHE.test(prev)) return false
   const next = state.doc.sliceString(range.to, range.to + 1)
   if (next && !/\s/.test(next) && !CLOSE_BEFORE.includes(next)) return false
   if (isMarker) {
-    if (prev === text) return false  // 2a：手打 `**bold**` 能走通的唯一条件
-    if (EMPTY_LINE_MARKERS.has(text)) {  // 2b（D11，只对 `*` 与 `$`）
+    if (prev === text) return false  // 2a: lets users type `**bold**` naturally
+    if (EMPTY_LINE_MARKERS.has(text)) {  // 2b (D11, `*` and `$` only)
       const line = state.doc.lineAt(range.from)
       if (line.text.slice(0, range.from - line.from).trim() === "") return false
     }
@@ -181,13 +225,21 @@ function typeOverSpec(
       bailed = true
       return { range }
     }
-    // D12：verbatim 里的标记不是配对符 —— 插入路径把它当普通字符，跳越也不许吞掉它。
-    const verbatim = isMarker && inVerbatim(state, range.from)
+    // D12: markers inside verbatim hosts are literal except at a single-delimiter
+    // InlineCode / InlineMath closing mark (never inside FencedCode/MathBlock or multi-backticks).
+    const inlineCloser = isMarker && atSingleDelimiterInlineCloser(state, range.to, text)
+    const verbatim = isMarker && !inlineCloser && inVerbatim(state, range.from)
     if (!(verbatim ? closers.textOnly : closers.all).has(text)) {
       bailed = true
       return { range }
     }
     if (state.doc.sliceString(range.to, range.to + 1) !== text) {
+      bailed = true
+      return { range }
+    }
+    // Backslashes do not escape backticks inside CommonMark code spans, so only
+    // refuse escaped closers outside a single-tick InlineCode closing delimiter.
+    if (!(inlineCloser && text === "`") && isEscaped(state, range.to)) {
       bailed = true
       return { range }
     }

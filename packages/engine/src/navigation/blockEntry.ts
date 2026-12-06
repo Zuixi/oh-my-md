@@ -179,6 +179,17 @@ function enterRenderedTable(
   if (!table || table.from !== block.from || table.to !== block.to) return false
   const hit = cellAt(view.state, blockEntryPosition(view.state, block.from, block.to, dir))
   if (!hit || hit.table.from !== table.from) return false
+  // Open via `openRenderedTableCell` directly so only ONE `beginTableEdit` effect is
+  // dispatched and the target cell (bottom row on ArrowUp, header row on ArrowDown)
+  // scrolls into view instead of jumping to `table.from`.
+  if (openRenderedTableCell(view, table, hit.slot.row, hit.slot.col, undefined, {
+    anchorAtTable: true,
+    scrollTargetCell: true,
+  })) {
+    return true
+  }
+  // Fallback when the table widget DOM has not mounted yet: dispatch a single
+  // `beginTableEdit` and scroll the target cell offset into view.
   view.dispatch({
     effects: beginTableEdit({
       tableFrom: table.from,
@@ -190,7 +201,6 @@ function enterRenderedTable(
     selection: { anchor: table.from },
     scrollIntoView: true,
   })
-  openRenderedTableCell(view, table, hit.slot.row, hit.slot.col)
   return true
 }
 

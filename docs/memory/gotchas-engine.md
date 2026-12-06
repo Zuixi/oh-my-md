@@ -1510,3 +1510,18 @@ Two Mermaid 11 rendering quirks affect readability across preview, lightbox, and
 Rules:
 - Both `packages/engine/test/setup.ts` and `apps/desktop/test/setup.ts` pin each observed target's `WeakRef` callback strongly on the `MutationObserver` instance in a `WeakMap` until `disconnect()`.
 - Always call `widget.destroy(dom)` in widget tests and reset `mermaid.render` once-mocks in `afterEach`, and use `vi.waitFor` instead of fixed `setTimeout(400)` waits for Shiki cold loads.
+
+## Never call `replaceWith()` on the root element returned by `WidgetType.toDOM()`
+
+CodeMirror tracks each mounted inline/block widget by exact reference to the `dom` node returned by `toDOM()` (`WidgetTile.dom`). `ImageWidget` previously returned a bare `<img>` and called `img.replaceWith(brokenSpan)` inside `onerror`, detaching `WidgetTile.dom` from the document so CodeMirror's `posAtDOM`, selection mapping, and `destroy(dom)` lost track of the tile. Always return a stable wrapper element (`<span class="omd-image-wrap">`) from `toDOM()` and mutate only its children (`wrap.replaceChildren(brokenSpan)`). Regression: `packages/engine/test/imageWidget.test.ts`.
+
+## Capturing `window.addEventListener("blur", ..., true)` and mid-drag widget remounts break block selection
+
+Two real-browser drag traps affect rendered `CodeWidget` and `TableWidget` selections:
+
+1. **Capturing `blur` sees every element blur in the document.** `blur` does not bubble, so registering `window.addEventListener("blur", cancel, true)` with capture `true` intercepts focus leaving an inner `<input>` (e.g. a table cell input closing on drag promotion, or any unrelated input) and aborts the active drag. `blockDragController.ts::startBlockSelectionDrag` therefore uses a non-capturing `window.addEventListener("blur", onDismiss)` (fired only on actual window blur) and scopes active drags per `EditorView` in a `WeakMap`. Regression: `packages/engine/test/codeSelection.test.ts`.
+2. **CodeMirror can remount a mid-line block widget on the first selection dispatch inside it.** For a quoted fenced code block (`> ```js`), `FencedCode` starts mid-line after `> `; dispatching the first non-empty drag selection inside `[from, to]` can detach the initial `CodeWidget` DOM and mount a fresh tile at the same range. Reading glyphs against the stale detached `.line` element returns `{ width: 0, height: 0 }` and collapses every subsequent column lookup to `0`. `codeSelection.ts` checks `activeBody.isConnected` and rebinds via `mountedBlockWidgets(view)` when a replacement widget is mounted at `range`. Regression: `packages/engine/test/codeSelection.test.ts`, `apps/desktop/e2e/selection-markdown.spec.ts`.
+
+## `@codemirror/commands` `"input.type.compose"` bypasses `isolateHistory.of("before")`
+
+In `@codemirror/commands` `HistoryState.addChanges`, `isolateHistory.of("before")` zeroes `prevTime` so a normal `"input.type"` event opens a fresh undo entry — but `userEvent === "input.type.compose"` bypasses the `prevTime` check and unconditionally merges into `done[done.length - 1]`. When coalescing a multi-keystroke widget session (such as `MathBlockWidget`'s popup editor) into one outer undo entry, the **first** edit of the session MUST dispatch `userEvent: "input.type"` with `isolateHistory.of("before")` (so it never merges into preceding outer prose), and only **subsequent** edits in that session may dispatch `"input.type.compose"`. Similarly, do not try to "cancel" an existing history entry with `Transaction.addToHistory.of(false)` (its `ChangeSet.map` retains the prior insertion and duplicates text on undo); pop the verified top session entry via `undo(view)` when returning to baseline. Regression: `packages/engine/test/mathPopup.test.ts`.

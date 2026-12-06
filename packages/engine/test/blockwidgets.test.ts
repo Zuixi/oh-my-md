@@ -151,7 +151,7 @@ describe("block widget pipeline", () => {
     expect(renderedHeader.classList.contains("omd-li")).toBe(true)
     expect(renderedHeader.style.getPropertyValue("--omd-list-depth")).toBe("5")
 
-    const chrome = new CodeChromeWidget("js", "", undefined, embed).toDOM(view) as HTMLElement
+    const chrome = new CodeChromeWidget("js", "", embed).toDOM(view) as HTMLElement
     expect(chrome.classList.contains("omd-code-header")).toBe(true)
     expect(chrome.classList.contains("omd-li")).toBe(true)
     expect(chrome.style.getPropertyValue("--omd-list-depth")).toBe("5")
@@ -217,7 +217,9 @@ describe("block widget pipeline", () => {
     // pos 已从 BlockWidget.eq 移除：src 相同时 DOM 可复用，click handler 用 posAtCoords 实时定位
     expect(new ProbeWidget("same", 1).eq(new ProbeWidget("same", 2))).toBe(true)   // 新行为
     expect(new ProbeWidget("a", 0).eq(new ProbeWidget("b", 0))).toBe(false)        // src 不同则不相等
-    expect(new CheckboxWidget(false, 1).eq(new CheckboxWidget(false, 2))).toBe(false)
+    // CheckboxWidget resolves its offset dynamically via view.posAtDOM on click, so pos is excluded from eq.
+    expect(new CheckboxWidget(false, 1).eq(new CheckboxWidget(false, 2))).toBe(true)
+    expect(new CheckboxWidget(false, 1).eq(new CheckboxWidget(true, 1))).toBe(false)
     expect(new ImageWidget("a.png", "first", "/a.png")
       .eq(new ImageWidget("a.png", "second", "/a.png"))).toBe(false)
     expect(new CodeWidget({ src: "x = 1", pos: 0, lang: "js", title: "" })

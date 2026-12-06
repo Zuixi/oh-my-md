@@ -1,3 +1,7 @@
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
+import type { EditorState } from "@codemirror/state"
+import type { SyntaxNode } from "@lezer/common"
+
 /**
  * Closed-interval algebra shared by the live-decoration field and its build
  * driver: `LiveDeco.pending`, dirty/removal ranges, prune windows, and the
@@ -124,4 +128,52 @@ export function docEndOwned(
   return ranges.map(range => range.to === length && range.from < length
     ? { from: range.from, to: length + 1 }
     : range)
+}
+
+/**
+ * Expands `[from, to]` to cover enclosing syntax blocks and line boundaries
+ * (ending at `endLine.to + 1` exclusive). Probes both `side = -1` and
+ * `side = 1` at raw endpoints so a caret resting on `node.to` (e.g.
+ * `FencedCode.to` or `SetextHeading.to`) still resolves the block on its left,
+ * while never widening to the root `Document` node in blank-line gaps.
+ */
+export function expandRange(
+  state: EditorState,
+  from: number,
+  to: number,
+  blocks?: ReadonlySet<string>,
+): RebuildRange {
+  const length = state.doc.length
+  const start = Math.max(0, Math.min(from, length))
+  const end = Math.max(start, Math.min(to, length))
+  const startLine = state.doc.lineAt(start)
+  const endLine = state.doc.lineAt(end)
+  let safeFrom = startLine.from
+  let safeTo = Math.min(length, endLine.to + 1)
+  if (!syntaxTreeAvailable(state, safeTo)) return { from: safeFrom, to: safeTo }
+  const tree = syntaxTree(state)
+
+  const endpoints = start === end ? [start] : [start, end]
+  for (const pos of endpoints) {
+    for (const side of [-1, 1] as const) {
+      let node: SyntaxNode | null = tree.resolve(pos, side)
+      if (blocks) {
+        for (; node; node = node.parent) {
+          if (blocks.has(node.name)) {
+            safeFrom = Math.min(safeFrom, node.from)
+            safeTo = Math.max(safeTo, node.to)
+            break
+          }
+        }
+      } else {
+        while (node.parent?.parent) node = node.parent
+        // A position in a blank-line gap resolves to Document; never widen to it
+        // or a single keystroke would rebuild the entire document.
+        if (node.parent === null) continue
+        safeFrom = Math.min(safeFrom, node.from)
+        safeTo = Math.max(safeTo, node.to)
+      }
+    }
+  }
+  return { from: safeFrom, to: safeTo }
 }

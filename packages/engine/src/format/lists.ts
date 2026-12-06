@@ -83,10 +83,19 @@ function nestedOrderedMarker(state: EditorState, mark: BlockPrefix["marks"][numb
 
 function indentListCommand(target: EditorView): boolean {
   if (target.state.readOnly) return false
-  // `indentListSpec` 对“当前是列表，但没有可缩进的前项”按纯函数约定返回 null。
-  // 命令层仍必须消费 Tab，否则浏览器会把焦点移出编辑器。
+  // `indentListSpec` returns null when a list item has no previous sibling to indent under.
+  // The command layer must still consume Tab so browser focus does not leave the editor.
   if (!listFrameLineAt(target.state)) return false
   const result = indentListSpec(target.state)
+  if (result) target.dispatch(result)
+  return true
+}
+
+function outdentListCommand(target: EditorView): boolean {
+  if (target.state.readOnly) return false
+  // Consume Shift-Tab at top-level list items so browser focus stays inside the editor.
+  if (!listFrameLineAt(target.state)) return false
+  const result = outdentListSpec(target.state)
   if (result) target.dispatch(result)
   return true
 }
@@ -204,7 +213,7 @@ export function outdentListSpec(state: EditorState): TransactionSpec | null {
 export const continueList = dispatchSpec(continueListSpec)
 export const deleteEmptyTopLevelList = dispatchSpec(deleteEmptyTopLevelListSpec)
 export const indentList = indentListCommand
-export const outdentList = dispatchSpec(outdentListSpec)
+export const outdentList = outdentListCommand
 
 // Prec.highest：@codemirror/lang-markdown 的 markdown() 自带 Prec.high 的 Enter
 // 键位（insertNewlineContinueMarkup），且 markdownLanguageSupport() 排在 editorExtensions

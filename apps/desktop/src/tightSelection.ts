@@ -200,7 +200,10 @@ function tightRectanglesForRange(
   // The origin of every BlockInfo coordinate. NOT contentRect.top: that is the
   // content border box, which sits `padding-top` above the first line box.
   let docTop = view.documentTop
-  let lineElt = content.querySelector(".cm-line"), lineStyle = lineElt && window.getComputedStyle(lineElt)
+  let lineElt = content.querySelector(
+    '.cm-line:not(.omd-li):not(.omd-quote-in-li):not([class*="omd-blockquote"])',
+  )
+  let lineStyle = lineElt && window.getComputedStyle(lineElt)
   // Modification D: contentRect is the border box, so the content's own
   // horizontal padding has to be added back to reach the text column. Upstream
   // omits it because stock `.cm-content` has no horizontal padding; this
@@ -369,7 +372,7 @@ function tightRectanglesForRange(
         }
       }
     if (horizontal.length == 0)
-      addSpan(line.from, from == null, end, to == null, view.textDirection)
+      addSpan(start, from == null, end, to == null, view.textDirection)
     // Modification C: coordsAtPos returns glyph metrics (textHeight). When
     // CSS line-height > 1 the line box is taller, so per-line markers leave
     // visible gaps between rows. Snap the vertical span outward onto the row

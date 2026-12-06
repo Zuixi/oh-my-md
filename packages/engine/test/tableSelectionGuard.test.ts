@@ -1,18 +1,19 @@
 import { describe, expect, it } from "vitest"
-import { history } from "@codemirror/commands"
+import { history, isolateHistory } from "@codemirror/commands"
 import { forceParsing } from "@codemirror/language"
-import { EditorState } from "@codemirror/state"
+import { EditorSelection, EditorState, Transaction, type Extension } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { editorExtensions } from "../src/index"
+import { tableAt } from "../src/tables/navigate"
 import { planTableSelectionEdit } from "../src/tables/selectionGuard"
 
 const DOC = "intro\n\n| Name | Value |\n| --- | --- |\n| input | **bold** |\n| alpha | end |\n\ntail"
 
-function mount(): EditorView {
+function mount(doc = DOC, extra: Extension[] = []): EditorView {
   const parent = document.createElement("div")
   document.body.appendChild(parent)
   const view = new EditorView({
-    state: EditorState.create({ doc: DOC, selection: { anchor: 0 }, extensions: [history(), editorExtensions()] }),
+    state: EditorState.create({ doc, selection: { anchor: 0 }, extensions: [history(), editorExtensions(), ...extra] }),
     parent,
   })
   forceParsing(view, view.state.doc.length, 10_000)
@@ -96,5 +97,200 @@ describe("planTableSelectionEdit", () => {
     const next = view.state.update({ changes: plan.changes }).state.doc.toString()
     expect(next).toContain("| a<br>b\\|c | **bold** |")
     view.destroy()
+  })
+
+  it("ignores beforeinput edits when the editor state is read-only", () => {
+    const view = mount(DOC, [EditorState.readOnly.of(true)])
+    try {
+      const from = DOC.indexOf("input")
+      view.dispatch({ selection: { anchor: from, head: from + 5 } })
+      const event = new InputEvent("beforeinput", {
+        inputType: "insertText",
+        data: "X",
+        bubbles: true,
+        cancelable: true,
+      })
+      view.contentDOM.dispatchEvent(event)
+      expect(view.state.doc.toString()).toBe(DOC)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it("preserves GFM column counts when clearing outer cells of pipeless and ragged-pipeless rows", () => {
+    const raggedPipeless = "A | B | C\n--- | --- | ---\n1 | 2"
+    const view = mount(raggedPipeless)
+    try {
+      // Clear header col 0 and col 1 across pipe.
+      const headerPlan = planTableSelectionEdit(view.state, 0, raggedPipeless.indexOf("B") + 1, "")!
+      expect(headerPlan).not.toBeNull()
+      const afterHeader = view.state.update({ changes: headerPlan.changes, selection: { anchor: headerPlan.caret } }).state
+      expect(afterHeader.doc.line(1).text).toBe("|  |  | C")
+      expect(headerPlan.caret).toBe(2)
+
+      // Clear both cells of ragged pipeless row `1 | 2` (last present cell is col 1, not col 2).
+      const rowFrom = raggedPipeless.indexOf("1")
+      const rowTo = raggedPipeless.indexOf("2") + 1
+      const raggedPlan = planTableSelectionEdit(view.state, rowFrom, rowTo, "")!
+      expect(raggedPlan).not.toBeNull()
+      const next = view.state.update({ changes: raggedPlan.changes, selection: { anchor: raggedPlan.caret } }).state
+      expect(next.doc.line(3).text).toBe("|  |  |")
+      expect(raggedPlan.caret).toBe(rowFrom + 2)
+      const checkView = mount(next.doc.toString())
+      try {
+        const parsed = tableAt(checkView.state, 0)
+        expect(parsed?.data.header.cells).toHaveLength(3)
+        expect(parsed?.data.rows[0]?.cells.filter(Boolean)).toHaveLength(2)
+      } finally {
+        checkView.destroy()
+      }
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it("protects rendered tables in multi-change transactions without dropping prose edits", () => {
+    // Two cursors in two table selections.
+    const view1 = mount()
+    try {
+      const r1From = DOC.indexOf("Name")
+      const r1To = DOC.indexOf("Value") + 5
+      const r2From = DOC.indexOf("input")
+      const r2To = DOC.indexOf("**bold**") + 8
+      view1.dispatch({
+        changes: [
+          { from: r1From, to: r1To, insert: "X|Y" },
+          { from: r2From, to: r2To, insert: "P|Q" },
+        ],
+        selection: EditorSelection.create([
+          EditorSelection.cursor(r1From),
+          EditorSelection.cursor(r2From),
+        ]),
+        userEvent: "input.type",
+      })
+      const doc1 = view1.state.doc.toString()
+      expect(doc1).toContain("| X\\|Y |  |")
+      expect(doc1).toContain("| P\\|Q |  |")
+      const table1 = tableAt(view1.state, doc1.indexOf("| X"))
+      expect(table1?.data.header.cells).toHaveLength(2)
+      expect(table1?.data.rows[0]?.cells).toHaveLength(2)
+    } finally {
+      view1.destroy()
+    }
+
+    // Two cursors in two individual cells typing a pipe character.
+    const viewSingle = mount()
+    try {
+      const c1 = DOC.indexOf("input")
+      const c2 = DOC.indexOf("alpha")
+      viewSingle.dispatch({
+        changes: [
+          { from: c1, to: c1 + 5, insert: "a|b" },
+          { from: c2, to: c2 + 5, insert: "c|d" },
+        ],
+        selection: EditorSelection.create([
+          EditorSelection.cursor(c1),
+          EditorSelection.cursor(c2),
+        ]),
+        userEvent: "input.type",
+      })
+      const docSingle = viewSingle.state.doc.toString()
+      expect(docSingle).toContain("| a\\|b | **bold** |")
+      expect(docSingle).toContain("| c\\|d | end |")
+    } finally {
+      viewSingle.destroy()
+    }
+
+    // One cursor in prose + one cursor spanning table cells.
+    const view2 = mount()
+    try {
+      const proseFrom = 0
+      const proseTo = 5
+      const tFrom = DOC.indexOf("input")
+      const tTo = DOC.indexOf("**bold**") + 8
+      view2.dispatch({
+        changes: [
+          { from: proseFrom, to: proseTo, insert: "HELLO" },
+          { from: tFrom, to: tTo, insert: "Z" },
+        ],
+        userEvent: "input.type",
+      })
+      const doc2 = view2.state.doc.toString()
+      expect(doc2.startsWith("HELLO\n\n")).toBe(true)
+      expect(doc2).toContain("| Z |  |")
+      expect(pipes(doc2)).toEqual([3, 3, 3, 3])
+    } finally {
+      view2.destroy()
+    }
+  })
+
+  it("preserves exact userEvent and history annotations when rewriting rendered-table edits", () => {
+    const seen: Transaction[] = []
+    const view = mount(DOC, [
+      EditorView.updateListener.of(update => {
+        for (const tr of update.transactions) seen.push(tr)
+      }),
+    ])
+    try {
+      const from = DOC.indexOf("input")
+      const to = DOC.indexOf("**bold**") + 4
+      view.dispatch({
+        changes: { from, to, insert: "PASTED" },
+        userEvent: "input.paste",
+        annotations: [
+          Transaction.time.of(12_345),
+          Transaction.addToHistory.of(false),
+          isolateHistory.of("full"),
+        ],
+      })
+      const tr = seen[seen.length - 1]
+      expect(tr.annotation(Transaction.userEvent)).toBe("input.paste")
+      expect(tr.annotation(Transaction.time)).toBe(12_345)
+      expect(tr.annotation(Transaction.addToHistory)).toBe(false)
+      expect(tr.annotation(isolateHistory)).toBe("full")
+
+      // Multi-change path preserves exact delete subtype and history isolation too.
+      const c1 = view.state.doc.toString().indexOf("Name")
+      const c2 = view.state.doc.toString().indexOf("alpha")
+      view.dispatch({
+        changes: [
+          { from: c1, to: c1 + 4, insert: "" },
+          { from: c2, to: c2 + 5, insert: "" },
+        ],
+        userEvent: "delete.selection",
+        annotations: [Transaction.time.of(67_890), isolateHistory.of("before")],
+      })
+      const multi = seen[seen.length - 1]
+      expect(multi.annotation(Transaction.userEvent)).toBe("delete.selection")
+      expect(multi.annotation(Transaction.time)).toBe(67_890)
+      expect(multi.annotation(isolateHistory)).toBe("before")
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it("does not re-filter beforeinput cross-cell dispatches into multi-cursor or double-escaped pipes", () => {
+    const pipeless = "intro\n\nA | B\n--- | ---\nfoo | bar\n\ntail"
+    const view = mount(pipeless)
+    try {
+      const from = pipeless.indexOf("foo")
+      const to = pipeless.indexOf("bar") + 3
+      view.dispatch({ selection: { anchor: from, head: to } })
+      const event = new InputEvent("beforeinput", {
+        inputType: "insertText",
+        data: "x",
+        bubbles: true,
+        cancelable: true,
+      })
+      view.contentDOM.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      // Must stay a single collapsed caret (not multi-cursor from re-filtering) and keep valid outer pipe.
+      expect(view.state.selection.ranges).toHaveLength(1)
+      expect(view.state.selection.main.empty).toBe(true)
+      const row = view.state.doc.toString().split("\n")[4]
+      expect(row).toBe("x |  |")
+    } finally {
+      view.destroy()
+    }
   })
 })

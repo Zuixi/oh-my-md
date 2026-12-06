@@ -76,13 +76,19 @@ export function normalizeBlockPaste(
 
   let text = insert
   const line = doc.lineAt(from)
-  if (from > line.from || (from > 0 && doc.lineAt(line.from - 1).text.trim().length > 0)) {
+  if (from > line.from) {
     text = "\n\n" + text
+  } else if (from > 0 && doc.lineAt(line.from - 1).text.trim().length > 0) {
+    text = "\n" + text
   }
-  if (boundary.end === "htmlBlock" || to < doc.lineAt(to).to) {
+  const endLine = doc.lineAt(to)
+  const needsTrailingBlankLine = boundary.end === "htmlBlock"
+    || boundary.end === "opaque"
+    || endsWithOpaqueBlock(text)
+  if (to < endLine.to) {
     text += "\n\n"
-  } else if (boundary.end === "opaque" || endsWithOpaqueBlock(text)) {
-    text += "\n"
+  } else if (needsTrailingBlankLine) {
+    text += to === doc.length ? "\n\n" : "\n"
   }
   return { text, caret: text.length }
 }

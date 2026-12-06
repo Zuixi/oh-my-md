@@ -112,6 +112,20 @@ describe("table direct edit source fidelity", () => {
     cleanup()
   })
 
+  it("adds a trailing pipe when clearing the last present cell of a ragged pipeless row", () => {
+    const raggedPipeless = "A | B | C\n--- | --- | ---\n1 | 2"
+    const { view, cleanup } = mount(raggedPipeless)
+    try {
+      view.dispatch({ effects: beginTableEdit(targetOf(view, 1, 1)) })
+      editCell(view, "", 1_000)
+      expect(view.state.doc.toString()).toBe("A | B | C\n--- | --- | ---\n1 |  |")
+      expect(getTableEditSession(view.state)).not.toBeNull()
+      expect(tableAt(view.state, 0)?.data.rows[0]?.cells[1]).not.toBeNull()
+    } finally {
+      cleanup()
+    }
+  })
+
   it("edits an existing cell in a ragged table without rewriting missing slots", () => {
     const ragged = "| A   | B   |\n| --- | --- |\n| 1   |"
     const { view, cleanup } = mount(ragged)

@@ -105,4 +105,24 @@ describe("FindReplaceBar", () => {
     renderBar({ regex: true, patternError: "Invalid regular expression" })
     expect(screen.getByRole("alert").textContent).toContain("Invalid regex")
   })
+
+  it("disables replace input and actions in read-only mode", () => {
+    setLocale("en")
+    renderBar({ replaceOpen: true, readOnly: true })
+    expect((screen.getByLabelText("Replace") as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByRole("button", { name: "Replace" }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole("button", { name: "Replace all" }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText("Read-only")).toBeTruthy()
+  })
+
+  it("ignores Enter and Escape while IME composition is active (isComposing or keyCode 229)", () => {
+    const { onNext, onClose } = renderBar()
+    const input = screen.getByLabelText("Find")
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true })
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 })
+    expect(onNext).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
 })

@@ -120,12 +120,12 @@ describe("fixture snapshots", () => {
         "mark:omd-inline-code@698-721",
         "replace:CodeMark@720-721",
         "line:omd-blockquote-1@729-729",
+        "line:omd-h1@729-729",
         "replace:QuoteMark@729-731",
-        "line:omd-h1@731-731",
         "replace:HeaderMark@731-733",
         "line:omd-blockquote-1@740-740",
+        "line:omd-h2@740-740",
         "replace:QuoteMark@740-742",
-        "line:omd-h2@742-742",
         "replace:HeaderMark@742-745",
       ]
     `)

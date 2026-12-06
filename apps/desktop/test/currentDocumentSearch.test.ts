@@ -3,6 +3,7 @@ import { ChangeSet, EditorState, Text } from "@codemirror/state"
 import type { TransactionSpec } from "@codemirror/state"
 import { buildSearchFixture } from "../bench/searchFixtures"
 import {
+  MAX_REPLACE_ALL_MATCHES,
   PREVIOUS_SEARCH_INITIAL_WINDOW_CHARS,
   buildReplaceAll,
   collectViewportMatches,
@@ -120,13 +121,13 @@ describe("literal navigation parity", () => {
 
   it("matches punctuation literally", () => {
     const doc = Text.of(["a.b axb", "price $5 (x)"])
-    expect(collectViewportMatches(doc, request("a.b"), [{ from: 0, to: doc.length }])).toEqual([
+    expect(collectViewportMatches(doc, request("a.b"), [{ from: 0, to: doc.length }])).toMatchObject([
       { from: 0, to: 3, revision: 0 },
     ])
-    expect(collectViewportMatches(doc, request("$5 (x)"), [{ from: 0, to: doc.length }])).toEqual([
+    expect(collectViewportMatches(doc, request("$5 (x)"), [{ from: 0, to: doc.length }])).toMatchObject([
       { from: 14, to: 20, revision: 0 },
     ])
-    expect(collectViewportMatches(doc, request("a.b", { regexp: true }), [{ from: 0, to: doc.length }])).toEqual([
+    expect(collectViewportMatches(doc, request("a.b", { regexp: true }), [{ from: 0, to: doc.length }])).toMatchObject([
       { from: 0, to: 3, revision: 0 },
       { from: 4, to: 7, revision: 0 },
     ])
@@ -144,18 +145,18 @@ describe("literal navigation parity", () => {
   it("finds forward matches and wraps", () => {
     const doc = Text.of(["one two one"])
     const q = request("one")
-    expect(findNextMatch(doc, q, 0)).toEqual({ from: 0, to: 3, revision: 0 })
-    expect(findNextMatch(doc, q, 3)).toEqual({ from: 8, to: 11, revision: 0 })
-    expect(findNextMatch(doc, q, doc.length)).toEqual({ from: 0, to: 3, revision: 0 })
-    expect(findNextMatch(doc, q, 4)).toEqual({ from: 8, to: 11, revision: 0 })
+    expect(findNextMatch(doc, q, 0)).toMatchObject({ from: 0, to: 3, revision: 0 })
+    expect(findNextMatch(doc, q, 3)).toMatchObject({ from: 8, to: 11, revision: 0 })
+    expect(findNextMatch(doc, q, doc.length)).toMatchObject({ from: 0, to: 3, revision: 0 })
+    expect(findNextMatch(doc, q, 4)).toMatchObject({ from: 8, to: 11, revision: 0 })
   })
 
   it("finds previous matches and wraps", () => {
     const doc = Text.of(["one two one"])
     const q = request("one")
-    expect(findPreviousMatch(doc, q, 11)).toEqual({ from: 8, to: 11, revision: 0 })
-    expect(findPreviousMatch(doc, q, 8)).toEqual({ from: 0, to: 3, revision: 0 })
-    expect(findPreviousMatch(doc, q, 0)).toEqual({ from: 8, to: 11, revision: 0 })
+    expect(findPreviousMatch(doc, q, 11)).toMatchObject({ from: 8, to: 11, revision: 0 })
+    expect(findPreviousMatch(doc, q, 8)).toMatchObject({ from: 0, to: 3, revision: 0 })
+    expect(findPreviousMatch(doc, q, 0)).toMatchObject({ from: 8, to: 11, revision: 0 })
     expect(findPreviousMatch(Text.of(["nothing here"]), q, 4)).toBeNull()
   })
 
@@ -171,7 +172,7 @@ describe("literal navigation parity", () => {
 
   it("never blocks CJK whole-word queries", () => {
     const doc = Text.of(["中文片段中"])
-    expect(collectViewportMatches(doc, request("中文", { wholeWord: true }), [{ from: 0, to: 5 }])).toEqual([
+    expect(collectViewportMatches(doc, request("中文", { wholeWord: true }), [{ from: 0, to: 5 }])).toMatchObject([
       { from: 0, to: 2, revision: 0 },
     ])
     const repeated = Text.of(["中文中文"])
@@ -234,8 +235,11 @@ describe("matchStillValid", () => {
     const match = found(findNextMatch(doc, q, 0))
     expect(matchStillValid(doc, q, match)).toBe(true)
     expect(matchStillValid(doc, request("needle", { revision: 1 }), match)).toBe(false)
-    expect(matchStillValid(Text.of(["needle her3"]), q, match)).toBe(true)
-    expect(matchStillValid(Text.of(["n33dle here"]), q, match)).toBe(false)
+    // A match carrying `doc` identity is rejected against any other Text instance.
+    expect(matchStillValid(Text.of(["needle her3"]), q, match)).toBe(false)
+    const unbound = { from: match.from, to: match.to, revision: match.revision }
+    expect(matchStillValid(Text.of(["needle her3"]), q, unbound)).toBe(true)
+    expect(matchStillValid(Text.of(["n33dle here"]), q, unbound)).toBe(false)
     expect(matchStillValid(doc, q, { from: 2, to: 99, revision: 0 })).toBe(false)
     expect(matchStillValid(doc, q, { from: 4, to: 4, revision: 0 })).toBe(false)
   })
@@ -268,7 +272,7 @@ describe("previous windowing", () => {
     const { doc, calls } = guardText(fixture.text)
     const anchor = fixture.text.length
     const match = found(findPreviousMatch(doc, request(NEEDLE), anchor))
-    expect(match).toEqual({
+    expect(match).toMatchObject({
       from: fixture.expectedLiteralOffsets[fixture.expectedLiteralOffsets.length - 1],
       to: fixture.expectedLiteralOffsets[fixture.expectedLiteralOffsets.length - 1] + NEEDLE.length,
       revision: 0,
@@ -286,7 +290,7 @@ describe("previous windowing", () => {
     const { doc, calls } = guardText(plain)
     const overlap = NEEDLE.length - 1
     const match = found(findPreviousMatch(doc, request(NEEDLE), anchor))
-    expect(match).toEqual({ from: hitAt, to: hitAt + NEEDLE.length, revision: 0 })
+    expect(match).toMatchObject({ from: hitAt, to: hitAt + NEEDLE.length, revision: 0 })
     expect(calls.ranges).toEqual([
       [anchor - PREVIOUS_SEARCH_INITIAL_WINDOW_CHARS, anchor],
       [anchor - 512 * KIB, anchor - PREVIOUS_SEARCH_INITIAL_WINDOW_CHARS + overlap],
@@ -328,8 +332,8 @@ describe("previous windowing", () => {
     // source pair `e` + U+0301 across the first/second window boundary.
     const doc = Text.of(["x".repeat(boundary - 1) + "e\u0301" + "x".repeat(length - boundary - 1)])
     const expected = { from: boundary - 1, to: boundary + 1, revision: 0 }
-    expect(findPreviousMatch(doc, request("\u00e9", { caseSensitive: true }), length)).toEqual(expected)
-    expect(findPreviousMatch(doc, request("\u00c9"), length)).toEqual(expected)
+    expect(findPreviousMatch(doc, request("\u00e9", { caseSensitive: true }), length)).toMatchObject(expected)
+    expect(findPreviousMatch(doc, request("\u00c9"), length)).toMatchObject(expected)
   })
 
   it("wraps from the document end without rescanning earlier wrap windows", () => {
@@ -339,7 +343,7 @@ describe("previous windowing", () => {
     const overlap = NEEDLE.length - 1
     const { doc, calls } = guardText(textWithHits(length, [hitAt]))
     const match = found(findPreviousMatch(doc, request(NEEDLE), anchor))
-    expect(match).toEqual({ from: hitAt, to: hitAt + NEEDLE.length, revision: 0 })
+    expect(match).toMatchObject({ from: hitAt, to: hitAt + NEEDLE.length, revision: 0 })
     expect(calls.ranges).toEqual([
       [anchor - PREVIOUS_SEARCH_INITIAL_WINDOW_CHARS, anchor],
       [anchor - 512 * KIB, anchor - PREVIOUS_SEARCH_INITIAL_WINDOW_CHARS + overlap],
@@ -357,7 +361,7 @@ describe("previous windowing", () => {
     const hitAt = 512 * KIB
     const { doc, calls } = guardText(textWithHits(length, [hitAt]))
     const match = found(findPreviousMatch(doc, request("ne+dle", { regexp: true }), length))
-    expect(match).toEqual({ from: hitAt, to: hitAt + NEEDLE.length, revision: 0 })
+    expect(match).toMatchObject({ from: hitAt, to: hitAt + NEEDLE.length, revision: 0 })
     expect(calls.stringify).toBe(0)
     expect(calls.slices.some(([from, to]) => from === 0 && to === length)).toBe(false)
   })
@@ -496,12 +500,43 @@ describe("replaceCurrentSpec", () => {
     expect(next.selection.main.to).toBe(4 + insert.length)
   })
 
-  it("keeps named-group references literal in regex replacements", () => {
+  it("expands named capture groups $<name> when defined and keeps them literal otherwise", () => {
     const state = stateAt("abc def")
-    const spec = specOf(
+    const named = specOf(
       replaceCurrentSpec(state, request("(?<word>\\w+)", { regexp: true }), null, "<[$<word>]>"),
     )
-    expect(applied(state, spec).doc.toString()).toBe("<[$<word>]> def")
+    expect(applied(state, named).doc.toString()).toBe("<[abc]> def")
+
+    const optional = specOf(
+      replaceCurrentSpec(
+        stateAt("abc"),
+        request("(?<word>\\w+)(?<num>\\d+)?", { regexp: true }),
+        null,
+        "[$<word>:$<num>:$<missing>]",
+      ),
+    )
+    expect(applied(stateAt("abc"), optional).doc.toString()).toBe("[abc::]")
+
+    const noNamedGroups = specOf(
+      replaceCurrentSpec(state, request("(\\w+)", { regexp: true }), null, "<[$<word>]>"),
+    )
+    expect(applied(state, noNamedGroups).doc.toString()).toBe("<[$<word>]> def")
+  })
+
+  it("invalidates a cached match across a different Text document identity", () => {
+    const tabA = Text.of(["alpha beta alpha"])
+    const tabB = Text.of(["alpha beta alpha"])
+    const q = request("alpha")
+    const match = found(findNextMatch(tabA, q, 6))
+    expect(match.doc).toBe(tabA)
+    expect(matchStillValid(tabA, q, match)).toBe(true)
+    // Identical text in a different tab / reloaded Text instance must not validate.
+    expect(matchStillValid(tabB, q, match)).toBe(false)
+
+    // replaceCurrentSpec ignores the stale cross-tab match and falls back to the active doc's caret.
+    const stateB = EditorState.create({ doc: tabB, selection: { anchor: 0 } })
+    const spec = specOf(replaceCurrentSpec(stateB, q, match, "X"))
+    expect(applied(stateB, spec).doc.toString()).toBe("X beta alpha")
   })
 
   it("never slices document prefix or suffix for unsupported references", () => {
@@ -610,10 +645,22 @@ describe("buildReplaceAll", () => {
 
     const result = resultOf(buildReplaceAll(guarded, request("aa"), "bb"))
     expect(result.replacements).toBe(total)
+    expect(result.capped).toBe(false)
     expect(doc.toString()).toBe("aa ".repeat(total))
     expect(calls.stringify).toBe(0)
     expect(EditorState.create({ doc }).update({ changes: result.changes }).state.doc.toString()).toBe(
       "bb ".repeat(total),
+    )
+  })
+
+  it("caps replace-all at MAX_REPLACE_ALL_MATCHES (or explicit limit) and reports capped", () => {
+    expect(MAX_REPLACE_ALL_MATCHES).toBe(100_000)
+    const doc = Text.of(["a ".repeat(10)])
+    const result = resultOf(buildReplaceAll(doc, request("a"), "b", 4))
+    expect(result.replacements).toBe(4)
+    expect(result.capped).toBe(true)
+    expect(EditorState.create({ doc }).update({ changes: result.changes }).state.doc.toString()).toBe(
+      "b b b b a a a a a a ",
     )
   })
 })

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { type TransactionSpec, EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { editorExtensions, setLivePreview } from "../src/index"
+import { editorExtensions, setEditorPerformancePolicy, setLivePreview, WINDOWED_PERFORMANCE_POLICY } from "../src/index"
 import { LIVE_BUILD_CHUNK_CHARS, liveBuildChunk, livePreviewField } from "../src/decorations/build"
 import { LIVE_BUILD_SLICE_MS, LIVE_IDLE_TIMEOUT_MS } from "../src/decorations/buildDriver"
 
@@ -326,5 +326,39 @@ describe("live build driver", () => {
     expect(pendingOf(view)).toEqual([])
     expect(chunks).toHaveLength(2)                     // 每轮排空恰好一片
     cleanup()
+  })
+
+  it("skips redundant window checks on in-window caret moves, while waking on jumps into pending", async () => {
+    vi.useFakeTimers()
+    stepClock()
+    const doc = plainDoc(600, 120)
+    const { view, cleanup } = mountView(doc, 0)
+    setEditorPerformancePolicy(view, {
+      ...WINDOWED_PERFORMANCE_POLICY,
+      liveWindowChars: 4_000,
+      livePruneMarginChars: 2_000,
+    })
+    setVisible(view, 0, 500)
+    await Promise.resolve()
+    vi.runAllTimers()
+    await Promise.resolve()
+    vi.runAllTimers()
+    expect(pendingOf(view).length).toBeGreaterThan(0)
+
+    const microtaskSpy = vi.spyOn(globalThis, "queueMicrotask")
+    try {
+      // Moving the caret inside the already-built visible window must not re-arm the driver.
+      view.dispatch({ selection: { anchor: 100 } })
+      view.dispatch({ selection: { anchor: 200 } })
+      expect(microtaskSpy).toHaveBeenCalledTimes(0)
+
+      // Programmatic jump into an unbuilt pending region must wake the driver.
+      const pendingTarget = pendingOf(view)[0].from + 10
+      view.dispatch({ selection: { anchor: pendingTarget } })
+      expect(microtaskSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      microtaskSpy.mockRestore()
+      cleanup()
+    }
   })
 })
