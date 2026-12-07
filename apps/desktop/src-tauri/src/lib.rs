@@ -488,6 +488,7 @@ pub fn run() {
         .manage(documents::DocumentCoordinator::default())
         .manage(documents::DocumentVersionCache::default())
         .manage(session_flush::FlushGate::default())
+        .manage(updates::UpdateManager::default())
         .manage(workspace::SessionFileLock::default())
         .manage(Mutex::<windows::WindowRegistry>::default())
         .manage(logging::ExitingState::default())
@@ -628,6 +629,8 @@ pub fn run() {
                     windows::drop_pending(window.label());
                     watcher::drop_window_watches(app, window.label());
                     menu::drop_window_state(app, window.label());
+                    app.state::<updates::UpdateManager>()
+                        .forget_window(window.label());
                 }
                 tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                     // Native drops are a trusted origin: the user dragged these
@@ -692,6 +695,12 @@ pub fn run() {
             set_window_theme,
             updates::update_capability,
             updates::prepare_update_restart,
+            updates::update_status,
+            updates::update_check,
+            updates::update_download,
+            updates::update_cancel_download,
+            updates::update_install,
+            updates::update_discard,
             app_lifecycle::quit_app,
             session_flush_ack,
             app_version,

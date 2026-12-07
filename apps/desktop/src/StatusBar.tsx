@@ -1,7 +1,8 @@
 import { ChevronRight, Settings } from "lucide-react"
-import { useT } from "./i18n"
+import { useT, type Translator } from "./i18n"
 import { useEditorStatus, type EditorStatusStore } from "./editorStatusStore"
 import { shortcutFor } from "./shortcuts"
+import type { UpdateState } from "./updateCoordinator"
 import { baseName, pathWithinDir, relativeToDir } from "./workspace"
 
 export type SaveStatus = "idle" | "saving" | "save failed" | "conflict"
@@ -27,6 +28,90 @@ function buildBreadcrumb(workspace: string | null | undefined, filePath: string 
   return [baseName(filePath)]
 }
 
+function renderUpdatePill(
+  updateState: UpdateState | undefined,
+  bannerHidden: boolean | undefined,
+  onReveal: (() => void) | undefined,
+  t: Translator,
+) {
+  if (!bannerHidden || !updateState || !onReveal) return null
+  if (updateState.kind === "downloading") {
+    const hasTotal = updateState.total !== undefined && updateState.total > 0
+    const indeterminate = !hasTotal || updateState.phase === "connecting" || updateState.phase === "verifying"
+    const percent = hasTotal
+      ? Math.min(100, Math.max(0, Math.round((updateState.downloaded / updateState.total!) * 100)))
+      : 0
+    return (
+      <button
+        type="button"
+        className="statusbar-update-pill"
+        onClick={onReveal}
+        title={t("statusbar.update.showDetails")}
+      >
+        {indeterminate ? (
+          <span className="statusbar-update-spinner" aria-hidden="true" />
+        ) : (
+          <span className="statusbar-update-mini-track" aria-hidden="true">
+            <span className="statusbar-update-mini-fill" style={{ width: `${percent}%` }} />
+          </span>
+        )}
+        <span>
+          {indeterminate
+            ? t("statusbar.update.downloading")
+            : t("statusbar.update.downloadingPercent", { percent })}
+        </span>
+      </button>
+    )
+  }
+  if (updateState.kind === "downloaded") {
+    return (
+      <button
+        type="button"
+        className="statusbar-update-pill is-ready"
+        onClick={onReveal}
+        title={t("statusbar.update.showDetails")}
+      >
+        <span className="statusbar-update-dot" aria-hidden="true" />
+        <span>{t("statusbar.update.ready", { version: updateState.update.version })}</span>
+      </button>
+    )
+  }
+  if (updateState.kind === "installing") {
+    return (
+      <button
+        type="button"
+        className="statusbar-update-pill"
+        onClick={onReveal}
+        title={t("statusbar.update.showDetails")}
+      >
+        <span className="statusbar-update-spinner" aria-hidden="true" />
+        <span>{t("statusbar.update.installing")}</span>
+      </button>
+    )
+  }
+  if (
+    updateState.kind === "installed"
+    || (updateState.kind === "blocked" && updateState.afterInstall)
+    || (updateState.kind === "failed" && updateState.afterInstall)
+  ) {
+    const label = updateState.kind === "failed"
+      ? t("update.restartNow")
+      : t("statusbar.update.installed", { version: updateState.update.version })
+    return (
+      <button
+        type="button"
+        className="statusbar-update-pill is-ready"
+        onClick={onReveal}
+        title={t("statusbar.update.showDetails")}
+      >
+        <span className="statusbar-update-dot" aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+    )
+  }
+  return null
+}
+
 export function StatusBar(props: {
   statusStore: EditorStatusStore
   /** null = stats are suppressed (safe mode) until onRequestStats runs. */
@@ -38,6 +123,9 @@ export function StatusBar(props: {
   filePath?: string | null
   onOpenSettings?: () => void
   onRevealPath?: (path: string) => void
+  updateState?: UpdateState
+  updateBannerHidden?: boolean
+  onRevealUpdateBanner?: () => void
 }) {
   const t = useT()
   const { cursor, mode } = useEditorStatus(props.statusStore)
@@ -95,6 +183,7 @@ export function StatusBar(props: {
       </div>
 
       <div className="statusbar-right">
+        {renderUpdatePill(props.updateState, props.updateBannerHidden, props.onRevealUpdateBanner, t)}
         {props.normalizationReviewRequired
           ? <span className="statusbar-review">{t("statusbar.reviewRequired")}</span>
           : null}

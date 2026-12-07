@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { RELEASES_URL, windowsSetupAssetUrl } from "../src/constants"
+import { RELEASES_URL, releaseTagUrl, windowsSetupAssetUrl } from "../src/constants"
 
 /**
  * The updater deep-links check-only installs (former MSI, deb/rpm) straight to
@@ -32,5 +32,12 @@ describe("windowsSetupAssetUrl", () => {
   it("does not collide with the generic releases page constant", () => {
     expect(windowsSetupAssetUrl("0.2.0")).not.toBe(RELEASES_URL)
     expect(RELEASES_URL.endsWith("/releases/latest")).toBe(true)
+  })
+})
+
+describe("releaseTagUrl", () => {
+  it("builds the version-specific tag URL for non-Windows check-only installs", () => {
+    expect(releaseTagUrl("0.2.0")).toBe("https://github.com/Zuixi/oh-my-md/releases/tag/v0.2.0")
+    expect(releaseTagUrl("0.2.0")).not.toBe(windowsSetupAssetUrl("0.2.0"))
   })
 })

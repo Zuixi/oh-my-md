@@ -6,7 +6,7 @@
  * must read current state rather than capture it — so they live together here
  * and receive the shell's accessors once.
  */
-import { useEffect, useRef } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { loadInitialSettings, restoreDrafts, restoreSavedSession, type AppSessionInitHost } from "./appSessionInit"
 import { dirtyRecoveryKeysFor, installSessionFlush } from "./appSessionFlush"
 import { extractSessionState } from "./sessionRestore"
@@ -15,16 +15,20 @@ import type { EditorRegistry } from "./editorRegistry"
 import type { DocumentViews } from "./documentViews"
 import type { TabLifecycle } from "./appTabs"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
-import type { DesktopServices } from "./desktopServices"
+import { errorMessage, type DesktopServices } from "./desktopServices"
 import type { RecoveryWriter } from "./recoveryWriter"
 import type { RecoveryDraft } from "./recoveryAdoption"
 import type { UpdateAdapter } from "./updateAdapter"
-import type { UpdateCoordinator, UpdateFailureKind, UpdateState } from "./updateCoordinator"
+import type {
+  UpdateCoordinator, UpdateFailureKind, UpdateState, UpdateUiStatus,
+} from "./updateCoordinator"
 import {
   classifyUpdateError, createUpdateCoordinator,
 } from "./updateCoordinator"
 import { updateRestartReadiness } from "./updateRestartReadiness"
-import { RELEASES_URL, STARTUP_UPDATE_CHECK_MS, windowsSetupAssetUrl } from "./constants"
+import {
+  RELEASES_URL, STARTUP_UPDATE_CHECK_MS, releaseTagUrl, windowsSetupAssetUrl,
+} from "./constants"
 import { flushLogs } from "./logging"
 import { getGlobalLogger } from "./logger"
 import { initLocale, t as localeT } from "./i18n"
@@ -36,6 +40,19 @@ import type { AutoPairOptions } from "@omd/engine"
 
 /** Session writes are debounced to one per quiet second. */
 export const SESSION_SAVE_DEBOUNCE_MS = 1000
+
+export interface UpdateActions {
+  readonly check: () => void
+  readonly download: () => void
+  readonly cancelDownload: () => void
+  readonly hideBanner: () => void
+  readonly revealBanner: () => void
+  readonly dismiss: () => void
+  readonly retry: () => void
+  readonly requestInstall: () => void
+  readonly install: () => void
+  readonly relaunch: () => void
+}
 
 export interface AppLifecycleHost {
   readonly services: DesktopServices
@@ -51,6 +68,7 @@ export interface AppLifecycleHost {
   readonly updateAdapter: UpdateAdapter
   readonly logUpdateFailure: (failure: UpdateFailureKind) => void
   readonly setUpdateState: (state: UpdateState) => void
+  readonly setUpdateStatus: (status: UpdateUiStatus) => void
   readonly commitWorkspace: (workspace: import("./workspace").Workspace) => void
   readonly getSettings: () => UserSettings
   readonly commitSettings: (settings: UserSettings) => void
@@ -67,9 +85,15 @@ export interface AppLifecycleHost {
   readonly dispose: () => void
 }
 
-export function useAppLifecycleEffects(host: AppLifecycleHost): void {
+export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
   const { services, store, views } = host
   const startupStartedRef = useRef(false)
+  const settingsLoadedRef = useRef<{ promise: Promise<boolean>; resolve: (loadedOk: boolean) => void } | null>(null)
+  if (settingsLoadedRef.current === null) {
+    let resolve!: (loadedOk: boolean) => void
+    const promise = new Promise<boolean>(res => { resolve = res })
+    settingsLoadedRef.current = { promise, resolve }
+  }
   const localeInitRef = useRef(false)
   const sessionSaveTimerRef = useRef<number | null>(null)
   // The debounced save may still be in Rust; quit waits for it so it cannot
@@ -85,6 +109,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): void {
     if (!startupStartedRef.current) {
       startupStartedRef.current = true
       void (async () => {
+        let settingsLoadedOk = true
         const sessionInit: AppSessionInitHost = {
           services,
           documentScaleRegistry: host.documentScaleRegistry,
@@ -103,8 +128,16 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): void {
           ensureDraftTarget: host.tabs.loadDraftTarget,
           adoptRecovery: host.adoptRecovery,
           syncDoc: views.syncDoc,
+          onSettingsLoadFailed: () => { settingsLoadedOk = false },
         }
-        const initial = await loadInitialSettings(sessionInit)
+        let initial: UserSettings
+        let settled = false
+        try {
+          initial = await loadInitialSettings(sessionInit)
+          settled = true
+        } finally {
+          settingsLoadedRef.current?.resolve(settled && settingsLoadedOk)
+        }
         if (host.mountedRef.current) host.setThemeSyncReady()
         if (!localeInitRef.current) {
           localeInitRef.current = true
@@ -156,7 +189,10 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): void {
         return prepare()
       },
       openReleasePage: async () => { await services.openExternal?.(RELEASES_URL) },
-      openManualDownload: async version => { await services.openExternal?.(windowsSetupAssetUrl(version)) },
+      openManualDownload: async version => {
+        const url = isWindows() ? windowsSetupAssetUrl(version) : releaseTagUrl(version)
+        await services.openExternal?.(url)
+      },
       reportManualFailure: failure => {
         if (host.mountedRef.current) services.reportError(localeT(`update.failure.${failure}`))
       },
@@ -167,15 +203,26 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): void {
     })
     host.updateCoordinatorRef.current = coordinator
     const unsubscribe = coordinator.subscribe(host.setUpdateState)
-    updateCheckTimerRef.current = window.setTimeout(() => {
-      void coordinator.check("startup")
-    }, STARTUP_UPDATE_CHECK_MS)
+    const unsubscribeStatus = coordinator.subscribeStatus(host.setUpdateStatus)
+    if (isMainWindow()) {
+      const settingsLoaded = settingsLoadedRef.current!.promise
+      updateCheckTimerRef.current = window.setTimeout(() => {
+        void (async () => {
+          const loadedOk = await settingsLoaded
+          if (!loadedOk) return
+          if (!host.mountedRef.current || host.updateCoordinatorRef.current !== coordinator) return
+          if (!host.getSettings().autoCheckUpdates) return
+          await coordinator.check("startup")
+        })()
+      }, STARTUP_UPDATE_CHECK_MS)
+    }
     return () => {
       if (updateCheckTimerRef.current !== null) {
         window.clearTimeout(updateCheckTimerRef.current)
         updateCheckTimerRef.current = null
       }
       unsubscribe()
+      unsubscribeStatus()
       coordinator.dispose()
       if (host.updateCoordinatorRef.current === coordinator) host.updateCoordinatorRef.current = null
     }
@@ -234,4 +281,28 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): void {
     flushMaterializer: () => views.materializer.flush(),
     flushLogs,
   }), [services])
+
+  const { updateCoordinatorRef, mountedRef } = host
+  return useMemo<UpdateActions>(() => ({
+    check: () => { void updateCoordinatorRef.current?.check("manual") },
+    download: () => {
+      const coordinator = updateCoordinatorRef.current
+      if (!coordinator) return
+      void coordinator.download().catch(error => {
+        // A check-only download routes to the Release page before any download;
+        // that rejection is not published through update state.
+        if (mountedRef.current) {
+          services.reportError(errorMessage(localeT("update.releaseOpenFailed"), error))
+        }
+      })
+    },
+    cancelDownload: () => { void updateCoordinatorRef.current?.cancelDownload() },
+    hideBanner: () => { updateCoordinatorRef.current?.hideBanner() },
+    revealBanner: () => { updateCoordinatorRef.current?.revealBanner() },
+    dismiss: () => { updateCoordinatorRef.current?.dismiss() },
+    retry: () => { void updateCoordinatorRef.current?.retry() },
+    requestInstall: () => { void updateCoordinatorRef.current?.requestInstall() },
+    install: () => { void updateCoordinatorRef.current?.install() },
+    relaunch: () => { void updateCoordinatorRef.current?.relaunch() },
+  }), [services, updateCoordinatorRef, mountedRef])
 }

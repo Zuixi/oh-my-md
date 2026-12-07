@@ -103,13 +103,65 @@ fn update_capability_policy_matches_product_table() {
 }
 
 #[test]
+fn capability_enforcement_rejects_disallowed_check_and_install_commands() {
+    let full = UpdateCapability {
+        check: true,
+        install: true,
+        reason: None,
+    };
+    assert_eq!(enforce_check_capability(&full), Ok(()));
+    assert_eq!(enforce_install_capability(&full), Ok(()));
+
+    let manual_pkg = UpdateCapability {
+        check: true,
+        install: false,
+        reason: Some(UpdateCapabilityReason::ManualPackage),
+    };
+    assert_eq!(enforce_check_capability(&manual_pkg), Ok(()));
+    let install_err = enforce_install_capability(&manual_pkg).unwrap_err();
+    assert_eq!(
+        install_err,
+        UpdateCapabilityError::InstallDisabled(Some(UpdateCapabilityReason::ManualPackage))
+    );
+    assert!(install_err.to_string().contains("manual package"));
+
+    let dev = UpdateCapability {
+        check: false,
+        install: false,
+        reason: Some(UpdateCapabilityReason::Development),
+    };
+    let check_err = enforce_check_capability(&dev).unwrap_err();
+    assert_eq!(
+        check_err,
+        UpdateCapabilityError::CheckDisabled(Some(UpdateCapabilityReason::Development))
+    );
+    assert!(check_err.to_string().contains("development build"));
+    assert_eq!(
+        enforce_install_capability(&dev),
+        Err(UpdateCapabilityError::InstallDisabled(Some(
+            UpdateCapabilityReason::Development
+        )))
+    );
+
+    let unsupported = UpdateCapability {
+        check: false,
+        install: false,
+        reason: Some(UpdateCapabilityReason::Unsupported),
+    };
+    assert_eq!(
+        enforce_check_capability(&unsupported),
+        Err(UpdateCapabilityError::CheckDisabled(Some(
+            UpdateCapabilityReason::Unsupported
+        )))
+    );
+    assert!(enforce_install_capability(&unsupported)
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported installation"));
+}
+
+#[test]
 fn runtime_bundle_type_distinguishes_actual_nsis_from_actual_msi() {
-    // Root-cause regression for the MSI gap: `bundle.targets: "all"`
-    // expands to NSIS on Windows, so the old configured-target inference
-    // reported install=true for actual MSI installations. The policy must
-    // key only on the runtime bundle type, which the bundler patches into
-    // the installed binary — Nsis when installed from the NSIS setup exe,
-    // Msi when installed from an MSI.
     use tauri::utils::config::BundleType;
 
     let nsis = capability_runtime(
@@ -140,10 +192,6 @@ fn runtime_bundle_type_distinguishes_actual_nsis_from_actual_msi() {
 
 #[test]
 fn runtime_bundle_type_distinguishes_appimage_from_deb_and_rpm() {
-    // Actual runtime bundle types decide on Linux too: an AppImage install
-    // gets auto-update, while deb/rpm installs stay check-only. The old
-    // implementation consulted configured targets plus the APPIMAGE env
-    // var; the runtime bundle type alone is decisive.
     use tauri::utils::config::BundleType;
 
     let appimage = capability_runtime(
@@ -177,13 +225,6 @@ fn runtime_bundle_type_distinguishes_appimage_from_deb_and_rpm() {
 
 #[test]
 fn policy_keys_only_on_runtime_bundle_type_not_configured_targets() {
-    // The old inference read `bundle.targets` ("all" → [nsis] on Windows),
-    // which cannot tell an actual MSI install from an NSIS one — any mixed
-    // or "all" configured-target combination made the MSI row report
-    // install=true. The runtime input now carries only the detected bundle
-    // type; configured targets are no longer part of the policy at all.
-    // This pins that contract: for a given installed artifact, the
-    // capability is decided by the artifact alone.
     use tauri::utils::config::BundleType;
 
     for bundle in [BundleType::Nsis, BundleType::Msi] {
@@ -201,8 +242,6 @@ fn policy_keys_only_on_runtime_bundle_type_not_configured_targets() {
 
 #[test]
 fn update_capability_policy_windows_without_runtime_bundle_type_fails_closed() {
-    // Unpatched binary (dev build / plain exe) on Windows: no recognized
-    // bundle type → no / no.
     let runtime = capability_runtime(false, UpdatePlatform::Windows, None, false);
     assert_eq!(
         update_capability_policy(&runtime),
@@ -229,8 +268,6 @@ fn update_capability_policy_linux_without_runtime_bundle_type_fails_closed() {
 
 #[test]
 fn update_capability_policy_serializes_camel_case_fields_and_reasons() {
-    // Multi-word reason values and absent-None must match the TS interface
-    // (`reason?: "development" | "manualPackage" | "unsupported"`).
     let manual = UpdateCapability {
         check: true,
         install: false,
@@ -249,7 +286,6 @@ fn update_capability_policy_serializes_camel_case_fields_and_reasons() {
         .unwrap(),
         r#"{"check":false,"install":false,"reason":"development"}"#
     );
-    // None must omit the field (optional in TS), never send null.
     assert_eq!(
         serde_json::to_string(&UpdateCapability {
             check: true,
@@ -263,8 +299,6 @@ fn update_capability_policy_serializes_camel_case_fields_and_reasons() {
 
 #[test]
 fn prepare_update_restart_result_serializes_camel_case_variants() {
-    // The tag + variant names must serialize exactly to the TS union
-    // `{ kind: "ready" } | { kind: "timedOut" }`.
     assert_eq!(
         serde_json::to_string(&PrepareUpdateRestartResult::Ready).unwrap(),
         r#"{"kind":"ready"}"#

@@ -1,17 +1,16 @@
-//! Automatic updates: install capability policy plus the non-destructive
-//! update flush.
+//! Update install-capability policy and non-destructive restart flush.
 //!
-//! The coordinator (Task 4/5) asks Rust for one platform-owned capability
-//! result instead of scattering UA/path checks, and for a session-flush round
-//! that must NOT force exit (spec §10/§12/§13): a timed-out update flush aborts
-//! the install and keeps the app running, unlike an OS-driven quit.
+//! Rust owns one platform-driven capability answer instead of scattering
+//! user-agent or path checks in the renderer, and one session-flush round that
+//! never forces exit: a timed-out flush aborts the install and keeps editor
+//! windows open, unlike an OS-driven quit.
 
 use tauri::{Emitter, Manager};
 
 /// Platform family the policy keys on. Derived from `cfg!(target_os)` at the
 /// command site so the pure policy function stays testable on any host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UpdatePlatform {
+pub(super) enum UpdatePlatform {
     MacOs,
     Windows,
     Linux,
@@ -22,7 +21,7 @@ enum UpdatePlatform {
 /// union `reason?: "development" | "manualPackage" | "unsupported"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-enum UpdateCapabilityReason {
+pub(super) enum UpdateCapabilityReason {
     /// A debug/unpackaged build — never show the updater.
     Development,
     /// Check works, but the user installs manually from the Release page
@@ -34,15 +33,15 @@ enum UpdateCapabilityReason {
 }
 
 /// Wire payload for `update_capability`; the reason enum values need
-/// camelCase and None must be omitted (optional in TS), guarded by the
+/// camelCase and `None` must be omitted (optional in TS), guarded by the
 /// serialization tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateCapability {
-    check: bool,
-    install: bool,
+    pub(super) check: bool,
+    pub(super) install: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<UpdateCapabilityReason>,
+    pub(super) reason: Option<UpdateCapabilityReason>,
 }
 
 /// The update flush reports whether the webview acked in time; it never
@@ -55,23 +54,23 @@ pub(crate) enum PrepareUpdateRestartResult {
 }
 
 /// Pure policy inputs assembled by the `update_capability` command. Every
-/// platform/installer row of the spec §13 table is a distinct combination,
-/// so the policy tests pin the full table on any host.
+/// platform/installer row of the spec table is a distinct combination, so the
+/// policy tests pin the full table on any host.
 #[derive(Debug)]
-struct UpdateCapabilityRuntime {
-    debug: bool,
-    platform: UpdatePlatform,
+pub(super) struct UpdateCapabilityRuntime {
+    pub(super) debug: bool,
+    pub(super) platform: UpdatePlatform,
     /// The actual runtime bundle type reported by
     /// `tauri::utils::platform::bundle_type()`: `None` means the process is
     /// not running from a recognized bundle artifact (dev build, plain
     /// binary, unknown). Configured `bundle.targets` are deliberately not
     /// part of the policy — `"all"` expands to NSIS on Windows, so the
     /// configured set cannot tell an actual MSI install from an NSIS one.
-    bundle_type: Option<tauri::utils::config::BundleType>,
+    pub(super) bundle_type: Option<tauri::utils::config::BundleType>,
     /// macOS runtime fact: the process runs from a `.app` bundle. Kept
     /// separate because on macOS `bundle_type()` falls back to `App` even
     /// for unpackaged binaries and therefore cannot distinguish them.
-    inside_macos_app: bool,
+    pub(super) inside_macos_app: bool,
 }
 
 fn current_platform() -> UpdatePlatform {
@@ -104,7 +103,7 @@ fn inside_macos_app_bundle() -> bool {
 /// runtime bundle type (the marker the bundler patches into the installed
 /// binary) — never on configured `bundle.targets`, which cannot distinguish
 /// an MSI install from an NSIS one under `targets: "all"`.
-fn update_capability_policy(runtime: &UpdateCapabilityRuntime) -> UpdateCapability {
+pub(super) fn update_capability_policy(runtime: &UpdateCapabilityRuntime) -> UpdateCapability {
     if runtime.debug {
         return UpdateCapability {
             check: false,
@@ -155,8 +154,62 @@ fn update_capability_policy(runtime: &UpdateCapabilityRuntime) -> UpdateCapabili
     }
 }
 
-#[tauri::command]
-pub(crate) fn update_capability(_app: tauri::AppHandle) -> UpdateCapability {
+/// Typed enforcement error returned when a renderer invokes an updater command
+/// disallowed by the host's resolved `UpdateCapability`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UpdateCapabilityError {
+    CheckDisabled(Option<UpdateCapabilityReason>),
+    InstallDisabled(Option<UpdateCapabilityReason>),
+}
+
+impl UpdateCapabilityError {
+    fn reason_label(reason: Option<UpdateCapabilityReason>) -> &'static str {
+        match reason {
+            Some(UpdateCapabilityReason::Development) => "development build",
+            Some(UpdateCapabilityReason::ManualPackage) => "manual package",
+            Some(UpdateCapabilityReason::Unsupported) | None => "unsupported installation",
+        }
+    }
+}
+
+impl std::fmt::Display for UpdateCapabilityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::CheckDisabled(reason) => write!(
+                f,
+                "update checks are not allowed for this installation ({})",
+                Self::reason_label(reason)
+            ),
+            Self::InstallDisabled(reason) => write!(
+                f,
+                "in-app update installation is not allowed for this installation ({})",
+                Self::reason_label(reason)
+            ),
+        }
+    }
+}
+
+pub(super) fn enforce_check_capability(
+    capability: &UpdateCapability,
+) -> Result<(), UpdateCapabilityError> {
+    if capability.check {
+        Ok(())
+    } else {
+        Err(UpdateCapabilityError::CheckDisabled(capability.reason))
+    }
+}
+
+pub(super) fn enforce_install_capability(
+    capability: &UpdateCapability,
+) -> Result<(), UpdateCapabilityError> {
+    if capability.install {
+        Ok(())
+    } else {
+        Err(UpdateCapabilityError::InstallDisabled(capability.reason))
+    }
+}
+
+pub(super) fn resolve_update_capability() -> UpdateCapability {
     let runtime = UpdateCapabilityRuntime {
         debug: cfg!(debug_assertions),
         platform: current_platform(),
@@ -170,8 +223,9 @@ pub(crate) fn update_capability(_app: tauri::AppHandle) -> UpdateCapability {
     update_capability_policy(&runtime)
 }
 
-#[tauri::command]
-pub(crate) async fn prepare_update_restart(app: tauri::AppHandle) -> PrepareUpdateRestartResult {
+pub(super) async fn run_prepare_update_restart(
+    app: tauri::AppHandle,
+) -> PrepareUpdateRestartResult {
     let gate = app.state::<crate::session_flush::FlushGate>();
     if gate.in_progress() {
         // Another flush round is in flight (e.g. an OS-driven quit). Never
@@ -220,5 +274,5 @@ pub(crate) async fn prepare_update_restart(app: tauri::AppHandle) -> PrepareUpda
 }
 
 #[cfg(test)]
-#[path = "updates_tests.rs"]
+#[path = "policy_tests.rs"]
 mod tests;

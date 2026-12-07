@@ -4,10 +4,6 @@
   "description": "Capability for the main window and dynamically created editor windows (editor-N)",
   "windows": ["main", "editor-*"],
   "permissions": [
-    "core:default",
-    "updater:allow-check",
-    "updater:allow-download",
-    "updater:allow-install",
-    "process:allow-restart"
+    "core:default"
   ]
 }

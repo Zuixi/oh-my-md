@@ -65,6 +65,8 @@ export interface AppSessionInitHost {
   syncDoc(value: string, tabId: number): void
   /** 恢复成功标记（可选；仅测试/旧调用方使用）。 */
   markSessionRestored?(): void
+  /** Called when reading persisted settings failed and defaults were substituted. */
+  onSettingsLoadFailed?(): void
 }
 
 export async function loadInitialSettings(host: AppSessionInitHost): Promise<UserSettings> {
@@ -89,7 +91,7 @@ export async function loadInitialSettings(host: AppSessionInitHost): Promise<Use
       return saved
     }
   } catch {
-    /* tolerate settings read failure */
+    host.onSettingsLoadFailed?.()
   }
   return DEFAULT_SETTINGS
 }

@@ -49,7 +49,12 @@ dirs = "6"
 # through another dependency, so this adds no new transitive crates.
 getrandom = "0.2"
 tempfile = "3.27.0"
-tokio = { version = "1", features = ["time", "macros"] }
+tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "macros"] }
+# Reuse the exact reqwest/rustls/url stack already pinned by tauri-plugin-updater
+# so we do not duplicate TLS backends or pull in new transitive crates.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+url = "2"
 thiserror = "2"
 ignore = "0.4"
 notify = "8"

@@ -12,7 +12,7 @@ import type { DesktopServices } from "./desktopServices"
 import type { EditorRegistry } from "./editorRegistry"
 import type { LargeDocNotice } from "./editorScalePolicy"
 import type { QuickOpenState } from "./documentOpen"
-import type { UpdateState } from "./updateCoordinator"
+import type { UpdateState, UpdateUiStatus } from "./updateCoordinator"
 import type { AppTheme } from "./theme"
 import { DEFAULT_SETTINGS, sameAutoPair, type UserSettings } from "./settings"
 import { persistSettingsChange } from "./settingsPersistence"
@@ -31,6 +31,8 @@ export interface AppChromeState {
   readonly showTransientStatus: (message: string) => void
   readonly updateState: UpdateState
   readonly setUpdateState: Dispatch<SetStateAction<UpdateState>>
+  readonly updateStatus: UpdateUiStatus
+  readonly setUpdateStatus: Dispatch<SetStateAction<UpdateUiStatus>>
   readonly openingRef: { current: boolean }
   readonly mountedRef: { current: boolean }
   readonly settings: UserSettings
@@ -96,6 +98,12 @@ export function useAppChrome(input: {
     id => { transientStatusTimerRef.current = id },
   )
   const [updateState, setUpdateState] = useState<UpdateState>({ kind: "idle" })
+  const [updateStatus, setUpdateStatus] = useState<UpdateUiStatus>({
+    bannerHidden: false,
+    checking: false,
+    busy: false,
+    lastCheckedAtMs: null,
+  })
   const openingRef = useRef(false)
   const mountedRef = useRef(false)
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS)
@@ -197,6 +205,8 @@ export function useAppChrome(input: {
     showTransientStatus,
     updateState,
     setUpdateState,
+    updateStatus,
+    setUpdateStatus,
     openingRef,
     mountedRef,
     settings,

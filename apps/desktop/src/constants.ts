@@ -44,7 +44,9 @@ export const TROUBLESHOOTING_URL = `https://github.com/${REPO_SLUG}/blob/main/do
 /** New-issue form, so the guide's "send us the bundle" step is one click. */
 export const ISSUES_URL = `https://github.com/${REPO_SLUG}/issues/new`
 
-/** Windows CPU architectures the NSIS setup asset is published for. */
+/** Windows CPU architectures for NSIS setup URLs. Release CI currently
+ *  publishes the x64 NSIS installer only (which runs on both x64 and arm64
+ *  Windows); `arm64` is retained for future native builds. */
 export type WindowsSetupArch = "x64" | "arm64"
 
 /**
@@ -59,6 +61,11 @@ export type WindowsSetupArch = "x64" | "arm64"
  */
 export function windowsSetupAssetUrl(version: string, arch: WindowsSetupArch = "x64"): string {
   return `https://github.com/Zuixi/oh-my-md/releases/download/v${version}/oh-my-md_${version}_${arch}-setup.exe`
+}
+
+/** Version-specific GitHub Release page for check-only packages outside Windows (e.g. Linux deb/rpm). */
+export function releaseTagUrl(version: string): string {
+  return `https://github.com/${REPO_SLUG}/releases/tag/v${version}`
 }
 
 /** Startup automatic-update check delay (spec §10: eight seconds after mount).

@@ -13,6 +13,7 @@ import type { DesktopServices, DocumentErrorCode } from "./desktopServices"
 import type { ConflictActionId, TopBannerKind } from "./documentSaveCoordinator"
 import type { UpdateState } from "./updateCoordinator"
 import { UpdateBanner } from "./UpdateBanner"
+import type { UpdateActions } from "./useAppLifecycleEffects"
 import type { FindReplaceHandle } from "./useFindReplace"
 
 /**
@@ -38,6 +39,8 @@ export function AppCanvas(props: {
   readonly transientStatus: string | null
   readonly largeDocNotice: LargeDocNotice | null
   readonly updateState: UpdateState
+  readonly updateBannerHidden: boolean
+  readonly updateActions: UpdateActions
   readonly conflict: {
     readonly diffOpenTabId: number | null
     readonly diffRefreshed: boolean
@@ -49,10 +52,6 @@ export function AppCanvas(props: {
   readonly onAcceptNormalization: () => void
   readonly onKeepOriginalNumbers: () => void
   readonly onDismissLargeDoc: () => void
-  readonly onDownloadUpdate: () => void
-  readonly onDismissUpdate: () => void
-  readonly onRequestInstallUpdate: () => void
-  readonly onInstallUpdate: () => void
   readonly onFocusBlockedTab: (tabId: number) => void
   readonly getLocalContents: () => string
 }) {
@@ -87,14 +86,18 @@ export function AppCanvas(props: {
       {props.skippedMarkersMessage ? (
         <p className="normalization-skipped-status" role="status">{props.skippedMarkersMessage}</p>
       ) : null}
-      {props.updateState.kind !== "idle" ? (
+      {props.updateState.kind !== "idle" && !props.updateBannerHidden ? (
         <UpdateBanner
           state={props.updateState}
-          onDownload={props.onDownloadUpdate}
+          onDownload={props.updateActions.download}
           onViewRelease={() => { void props.services.openExternal?.(RELEASES_URL) }}
-          onDismiss={props.onDismissUpdate}
-          onRequestInstall={props.onRequestInstallUpdate}
-          onInstall={props.onInstallUpdate}
+          onDismiss={props.updateActions.dismiss}
+          onHide={props.updateActions.hideBanner}
+          onCancelDownload={props.updateActions.cancelDownload}
+          onRetry={props.updateActions.retry}
+          onRequestInstall={props.updateActions.requestInstall}
+          onInstall={props.updateActions.install}
+          onRelaunch={props.updateActions.relaunch}
           onFocusBlockedTab={props.onFocusBlockedTab}
         />
       ) : null}

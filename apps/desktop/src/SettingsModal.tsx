@@ -26,6 +26,8 @@ import {
   loggingStatusKind,
   type LoggingStatusKind,
 } from "./SettingsDiagnosticsSection"
+import { SettingsUpdatesSection } from "./SettingsUpdatesSection"
+import type { UpdateUiStatus } from "./updateCoordinator"
 
 export { loggingStatusKind, type LoggingStatusKind }
 
@@ -58,10 +60,19 @@ export interface SettingsModalProps {
   openUrl?: (url: string) => void
   /** Restart to apply a logging preference that only takes effect at startup. */
   onRestartToApplyLogging?: () => void
+  /** Reads the running application version string for the Updates section. */
+  getAppVersion?: () => Promise<string>
+  /** Live process/UI status of the update coordinator (checking / lastCheckedAtMs). */
+  updateStatus?: UpdateUiStatus
+  /** Trigger a manual update check from Settings. */
+  onCheckForUpdates?: () => void
 }
 
 export function SettingsModal(props: SettingsModalProps) {
-  const { isOpen, settings, onSave, onClose, listSystemFonts, logState, openUrl, onRestartToApplyLogging } = props
+  const {
+    isOpen, settings, onSave, onClose, listSystemFonts, logState, openUrl,
+    onRestartToApplyLogging, getAppVersion, updateStatus, onCheckForUpdates,
+  } = props
   const t = useT()
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>("general")
   // System font families: fetched once on the first picker open, then cached
@@ -226,6 +237,14 @@ export function SettingsModal(props: SettingsModalProps) {
                   )}
                 />
               </div>
+
+              <SettingsUpdatesSection
+                settings={settings}
+                onUpdate={update}
+                getAppVersion={getAppVersion}
+                updateStatus={updateStatus}
+                onCheckForUpdates={onCheckForUpdates}
+              />
             </div>
           ) : null}
 

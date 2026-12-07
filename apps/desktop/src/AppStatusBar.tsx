@@ -2,6 +2,7 @@ import type { DocumentScaleRegistry } from "./documentScaleRegistry"
 import type { DocumentStore } from "./documentStore"
 import type { EditorStatusStore } from "./editorStatusStore"
 import { StatusBar, type SaveStatus } from "./StatusBar"
+import type { UpdateState } from "./updateCoordinator"
 import { useDocumentStats } from "./useDocumentStats"
 
 /**
@@ -21,6 +22,9 @@ export function AppStatusBar(props: {
   readonly filePath: string | null
   readonly onOpenSettings: () => void
   readonly onRevealPath?: (path: string) => void
+  readonly updateState?: UpdateState
+  readonly updateBannerHidden?: boolean
+  readonly onRevealUpdateBanner?: () => void
 }) {
   const { stats, requestStats } = useDocumentStats({
     store: props.store,
@@ -39,6 +43,9 @@ export function AppStatusBar(props: {
       filePath={props.filePath}
       onOpenSettings={props.onOpenSettings}
       onRevealPath={props.onRevealPath}
+      updateState={props.updateState}
+      updateBannerHidden={props.updateBannerHidden}
+      onRevealUpdateBanner={props.onRevealUpdateBanner}
     />
   )
 }
