@@ -2,6 +2,46 @@
 
 All notable changes to this project are documented here, generated from conventional commits.
 
+## v0.1.9 - 2026-12-07
+
+### Features
+
+- **Resumable Rust automatic updater & progress UI**: Moved update downloads, HTTP `Range` resumption, cancellation, minisign verification, and capability enforcement into narrow Rust commands with per-window isolation and signature-keyed caching; added an accessible progress bar with speed/ETA, Cancel/Resume, a collapsible StatusBar progress pill, clickable blocked-tab navigation, and two-stage/post-install restart safety (#103).
+- **Updates settings panel**: Added **Settings → General → Updates** with current version display, startup auto-check toggle, localized last-checked timestamp, and manual **Check now** trigger (#103).
+- **Large-document search & editing UX**: Routed Safe Mode regex Find, Replace, and Replace All through a dedicated Web Worker with timeout termination and cancel-on-close, added 256 KiB caret-centered viewport search highlights, wired live `tabSize` hot-swap, and added IME composition guards in Find/Replace (#101).
+- **Table direct-edit UX polish**: Added multiline `<br>` and pipe-escaped cell paste, single-transaction IME `compositionend`, tall-table `ArrowUp` scroll-into-view, hidden syntax-mark stepping, `Escape` anchoring at table start, and unified image paste with localized errors (#101).
+
+### Performance
+
+- **Faster live preview & lower tab memory**: Accelerated windowed/progressive decoration builds and steady-state ordered-list scans, evicted heavy undo history on large detached tabs while keeping document/mode/caret/scroll position, and preserved `scrollTop` synchronously across hidden tab switches (#101).
+
+### Bug Fixes & Engineering
+
+- **Windows new-window WebView2 deadlock**: Moved editor window creation (`Ctrl+Shift+N`, menu, and file-open routing) onto asynchronous background spawning to avoid WebView2 `WebMessageReceived` COM deadlocks, with atomic label reservation, startup theme wiring, and localized error reporting (#97).
+- **Outline & export heading text projection**: Fixed headings containing inline escapes or formatting (such as `## 3\. Title`) losing surrounding plain text in the outline, and unified visible heading text projection across outline items, anchor lookup, and HTML export heading IDs (#102).
+- **Editing & widget lifecycle hardening**: Bounded block/code/math/image widget lifecycles, isolated block selection overlays and drag controllers per `EditorView`, preserved history/event annotations in table selection guards, and fixed Source-mode caret clamping and read-only guards (#101).
+- **Toolchain & dependency governance**: Unified CI/Release on Rust 1.98.0 (MSRV 1.90), aligned Tauri 2.12 / Windows FFI crates and `@codemirror/view` 6.44.2, and added Dependabot governance and lockfile drift guards (#98).
+
+---
+
+### 新功能 (Features)
+
+- **Rust 可断点续传自动更新与进度界面**：将更新下载、HTTP `Range` 断点续传、取消、minisign 签名校验与能力控制下沉到窄接口 Rust 命令，支持按窗口隔离与按签名分键缓存；新增无障碍进度条（速度/剩余时间、取消/继续）、可折叠到状态栏的进度胶囊、可点击定位的阻塞标签列表，以及两阶段与安装后重启安全校验 (#103)。
+- **更新设置面板**：新增 **设置 → 通用 → 更新**，支持查看当前版本、开关启动自动检查更新、本地化上次检查时间显示与手动「立即检查」(#103)。
+- **大文档搜索与编辑体验增强**：将安全模式正则查找、替换与全部替换迁移至独立 Web Worker，支持超时中止与关闭即取消；新增以光标为中心的 256 KiB 视口搜索高亮、实时 `tabSize` 热切换，以及查找/替换输入框的中文 IME 组词保护 (#101)。
+- **表格直接编辑体验打磨**：支持多行 `<br>` 与竖线转义粘贴、单事务 IME `compositionend`、高表格按 `↑` 自动滚动入视口、隐藏语法标记跨步、`Escape` 定位表首，并将图片粘贴统一到带中英文报错的粘贴管线 (#101)。
+
+### 性能优化 (Performance)
+
+- **实时预览加速与多标签内存瘦身**：优化视口窗口化/渐进式装饰构建与有序列表稳态扫描，对超大非活动标签页释放沉重的撤销历史同时保留文档/模式/光标与滚动位置，并在切换隐藏标签时同步保留 `scrollTop` (#101)。
+
+### 问题修复与工程化 (Bug Fixes & Engineering)
+
+- **修复 Windows 新建窗口 WebView2 死锁**：将新建编辑窗口（`Ctrl+Shift+N`、菜单及文件打开路由）改为异步后台创建，避免触发 WebView2 `WebMessageReceived` COM 回调死锁，并补齐原子窗口标签预留、启动主题透传与本地化错误提示 (#97)。
+- **修复大纲与导出标题文本提取**：修复包含转义字符或行内语法的标题（如 `## 3\. 标题`）在大纲中丢失普通文本的问题，统一大纲、锚点跳转与 HTML 导出标题 ID 的可见文本投影 (#102)。
+- **编辑与组件生命周期加固**：收敛代码块/公式/图片等组件与弹窗生命周期，按 `EditorView` 隔离渲染态选区与拖拽控制器，修复表格选区守卫的撤销/事件注解透传，以及源码态光标夹紧与只读守卫 (#101)。
+- **工具链与依赖治理升级**：将 CI 与发布流水线统一升级至 Rust 1.98.0（MSRV 1.90），对齐 Tauri 2.12 / Windows FFI 依赖与 `@codemirror/view` 6.44.2，并完善 Dependabot 治理与锁文件漂移守卫 (#98)。
+
 ## v0.1.8 - 2026-12-02
 
 ### Features
