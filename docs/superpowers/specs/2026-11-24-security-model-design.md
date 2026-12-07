@@ -323,9 +323,12 @@ The process-global Tauri asset scope is not an authorization mechanism. Target:
 - CSP: `script-src 'self'`; no `unsafe-inline`, `unsafe-eval`, remote scripts, or
   `object`/`frame` origins. Keep `create`/`eval` out of the renderer.
 - Tauri capabilities and plugin permissions are part of this boundary. Keep
-  `capabilities/default.json` minimal; native dialog commands stay Rust-only;
-  opener/updater/process permissions are reviewed as system capabilities, not
-  convenient defaults.
+  `capabilities/default.json` minimal (`["core:default"]` only); native dialog,
+  updater (`update_check`, `update_download`, `update_cancel_download`,
+  `update_install`, `update_discard`, `update_status`, `prepare_update_restart`),
+  and process lifecycle (`quit_app`, `restart_app`) commands stay Rust-only —
+  raw `dialog:*`, `updater:*`, and `process:*` plugin permissions are withheld
+  from the renderer and enforced by `tauriConfig.test.ts` + `command-inventory.toml`.
 - Development-only relaxations (dev server origin, broader CSP/connect-src) must
   be gated by build mode and covered by a release check that inspects the
   packaged CSP/capabilities. Never copy a dev exception into

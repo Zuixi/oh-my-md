@@ -84,7 +84,13 @@
 "snapshot_document" = "scoped_io"
 "take_pending_open_files" = "internal"
 "updates::prepare_update_restart" = "system"
+"updates::update_cancel_download" = "system"
 "updates::update_capability" = "pure"
+"updates::update_check" = "system"
+"updates::update_discard" = "internal"
+"updates::update_download" = "system"
+"updates::update_install" = "system"
+"updates::update_status" = "internal"
 "watch_paths" = "scoped_io"
 "write_recovery" = "scoped_io"
 

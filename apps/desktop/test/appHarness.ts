@@ -53,7 +53,9 @@ export interface FakeUpdateHandle {
   readonly version: string
   readonly notes: string
   readonly publishedAt?: string
+  readonly cachedBytes?: number
   readonly download: Mock<(onEvent: (event: AdapterDownloadEvent) => void) => Promise<void>>
+  readonly cancelDownload: Mock<() => Promise<void>>
   readonly install: Mock<() => Promise<void>>
   readonly close: Mock<() => Promise<void>>
   emitDownload(event: AdapterDownloadEvent): void
@@ -62,7 +64,7 @@ export interface FakeUpdateHandle {
 }
 
 export function makeFakeUpdateHandle(
-  overrides: Partial<Pick<FakeUpdateHandle, "currentVersion" | "version" | "notes" | "publishedAt">> = {},
+  overrides: Partial<Pick<FakeUpdateHandle, "currentVersion" | "version" | "notes" | "publishedAt" | "cachedBytes">> = {},
 ): FakeUpdateHandle {
   let onEvent: ((event: AdapterDownloadEvent) => void) | null = null
   let resolveDownload: (() => void) | null = null
@@ -72,12 +74,16 @@ export function makeFakeUpdateHandle(
     version: overrides.version ?? "0.1.1",
     notes: overrides.notes ?? "Bug fixes and polish.",
     publishedAt: overrides.publishedAt,
+    cachedBytes: overrides.cachedBytes,
     download: vi.fn(async eventCallback => {
       onEvent = eventCallback
       await new Promise<void>((resolve, reject) => {
         resolveDownload = resolve
         rejectDownload = reject
       })
+    }),
+    cancelDownload: vi.fn(async () => {
+      rejectDownload?.(new Error("download cancelled"))
     }),
     install: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
@@ -141,7 +147,7 @@ export interface AppHarness {
   pauseNextSave: () => { promise: Promise<void>; resolve: (value: void) => void; reject: (reason?: unknown) => void }
   /** Narrow automatic-update fakes (spec Task 5): a controllable check plan. */
   updates: {
-    nextAvailable: (overrides?: Partial<Pick<FakeUpdateHandle, "currentVersion" | "version" | "notes" | "publishedAt">>) => FakeUpdateHandle
+    nextAvailable: (overrides?: Partial<Pick<FakeUpdateHandle, "currentVersion" | "version" | "notes" | "publishedAt" | "cachedBytes">>) => FakeUpdateHandle
     nextNoUpdate: () => void
     nextCheckError: (error: Error) => void
     lastHandle: () => FakeUpdateHandle | null
@@ -333,6 +339,7 @@ interface HarnessContext {
 
 interface FakeUpdater extends UpdateAdapter {
   check: Mock<() => Promise<AdapterUpdate | null>>
+  cancelDownload: Mock<() => Promise<void>>
   relaunch: Mock<() => Promise<void>>
 }
 
@@ -379,6 +386,9 @@ function createFakeUpdateAdapter(context: HarnessContext): FakeUpdater {
         return plan.handle
       }
       return null
+    }),
+    cancelDownload: vi.fn(async () => {
+      await context.lastUpdateHandle?.cancelDownload()
     }),
     relaunch: vi.fn(async () => undefined),
   }

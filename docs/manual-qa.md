@@ -484,30 +484,35 @@ Live Preview 打开含跳号有序列表（如 `1.` / `3.` / `7.`）时会改写
 - [ ] README / README-zh 的 unsigned 警告、自动更新矩阵（含 MSI/deb 手动）与安装说明与实际系统提示一致。
 - [ ] 人工检查 Draft 标题、说明、完整资产与校验和后再点击 **Publish release**；自动化或 agent 不得发布。
 
-## 自动更新（Automatic updates，0.1.0+）
+## Automatic Updates (0.1.0+)
 
-自动化已覆盖（变动后需通过）：`pnpm --filter @omd/desktop exec vitest run test/updateCoordinator.test.ts test/updateRestartReadiness.test.ts test/updateAdapter.test.ts test/UpdateBanner.test.tsx test/App.updateCheck.test.tsx test/updateManifest.test.ts test/updateWorkflows.test.ts test/releaseWorkflow.test.ts test/tauriConfig.test.ts test/versionSync.test.ts`；Rust `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml update_capability` 与 `... session_flush`。以下为需真实打包产物 / 双平台安装目视的项，未跑标 **NOT RUN**。
+Automated coverage (must pass after changes): `pnpm --filter @omd/desktop exec vitest run test/updateCoordinator.test.ts test/updateCoordinator.resumable.test.ts test/updateCoordinator.manualPackage.test.ts test/updateRestartReadiness.test.ts test/updateAdapter.test.ts test/UpdateBanner.test.tsx test/App.updateCheck.test.tsx test/SettingsUpdatesSection.test.tsx test/updateManifest.test.ts test/updateWorkflows.test.ts test/releaseWorkflow.test.ts test/tauriConfig.test.ts test/versionSync.test.ts`; Rust `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml updates` and `... session_flush`. Items below require real packaged builds / multi-OS verification; mark untested items **NOT RUN**.
 
-### 发现与下载（绝不静默下载）
-- [ ] 打包产物启动后约 8 秒静默检查一次稳定通道；无更新或检查失败均无横幅、不下载（失败仅日志）
-- [ ] 菜单「检查更新…」手动触发：有更新 → 非模态横幅显示版本 + 纯文本说明 + Download update / View release notes / Later；无更新 → toast 提示已是最新；网络失败 → 可重试错误
-- [ ] 点击 Download update 后才开始下载；下载中显示字节与百分比（总量已知时）+ Hide（隐藏不取消下载）；完成显示 Restart and install / Later
-- [ ] 点 Later 后横幅可关闭、进程内不安装；重启进程后可再次检查/下载
-- [ ] 无“自动降级”：稳定通道版本等于或低于当前版本时手动检查提示已是最新，绝不提供降级安装
+### Discovery, Settings & Resumable Download (Never Silent)
+- [ ] Packaged app checks the stable channel ~8 seconds after startup on the main window only when `Settings → General → Updates → Check for updates automatically` is enabled (secondary windows do not duplicate the check); no banner and no download when up to date or on startup failure (failure logged only)
+- [ ] `Settings → General → Updates`: displays current version, toggles startup auto-check (`autoCheckUpdates`, persisted across restarts), shows localized "Last checked" timestamp, and provides "Check now" (disabled while checking or while a download/install is busy)
+- [ ] Manual check via menu/command palette/Settings: update found → non-modal banner with version + scrollable plain-text notes + primary Download update / View release / Later; up to date → toast; failure → retryable error banner with Retry & Release fallback
+- [ ] Clicking Download update shows an accessible progress bar (`role="progressbar"`): indeterminate during Connecting/Verifying or unknown length, determinate with bytes/percent/speed/ETA once `Content-Length` is known
+- [ ] **Cancel & Resume**: clicking Cancel during download stops the transfer, returns to `available` with paused notice, and keeps `.part` in `<app_cache_dir>/updates/`; clicking Resume download (including after restarting the app) resumes via HTTP `Range` without starting from 0
+- [ ] **Hide to StatusBar pill**: clicking Hide during download (or Later after download) collapses the banner into a clickable StatusBar pill (mini progress bar + percentage, or "Update ready") without losing progress or the downloaded package; clicking the pill re-opens the banner; completion/failure auto-reveals the banner
+- [ ] No automatic downgrade: when stable version is equal to or older than the running version, manual check reports up to date
 
-### 平台包路由（真实安装产物）
-- [ ] macOS（DMG 安装）/ Windows NSIS / Linux AppImage：检查=可、安装=可
-- [ ] Windows MSI：检查=可、安装=不可——主按钮打开官方 GitHub Release 页面而非下载（验证真实 MSI 运行时 marker 检测）— **NOT RUN**（需 Windows 实机）
-- [ ] Linux deb（或 rpm 等非 AppImage 安装）：检查=可、安装=不可，走 Release 页面 — **NOT RUN**（需 Linux 实机）
-- [ ] `pnpm dev` 未打包产物：不检查、不安装（development/unsupported），无横幅
+### Platform Package Routing & Real-Installer `bundle_type()` Verification (Release Gate)
+- [ ] **Real-artifact `update_capability` verification (P1 release gate)**: install and launch actual packaged installers on all three OSes and confirm `tauri::utils::platform::bundle_type()` patches the runtime marker as expected — **NOT RUN** (requires packaged builds on each OS):
+  - macOS DMG (`.app/Contents/MacOS/`): `check=true, install=true`
+  - Windows NSIS (`*-setup.exe`): `check=true, install=true`
+  - Windows MSI: `check=true, install=false` (`manualPackage`) — primary button says "Download installer (NSIS)" and opens the versioned NSIS setup asset URL
+  - Linux AppImage: `check=true, install=true`
+  - Linux deb / rpm: `check=true, install=false` (`manualPackage`) — primary button says "Download from Release" and opens the versioned Release tag URL (never the Windows `.exe`)
+- [ ] `pnpm dev` / unpackaged binary: `check=false, install=false` (`development` / `unsupported`), no startup banner
 
-### 文档安全闸门与最终确认
-- [ ] dirty 文档 → blocked：列出受影响标签（displayName + 原因）+ View first problem document + Dismiss；不提供强制退出/丢弃/覆盖/自动接受规范化
-- [ ] 保存冲突（saveConflict）、保存失败（saveFailed）、待确认规范化（pendingNormalization）、打开中（openOperation）、保存中（activeSave）分别显示对应 block 文案
-- [ ] 清除全部障碍后 Restart and install → 进入 readyToInstall 最终确认：文案明确说明安装将关闭并重启 oh-my-md、所有文档已保存；只有该最终确认后的「安装」才调用安装器
-- [ ] session-flush 超时（不 ack）：安装中止、应用保持运行、可继续编辑（Rust 单测覆盖；GUI 模拟需构造不可 ack）— **NOT RUN**
-- [ ] Windows 安装后由 NSIS 引导重启；macOS/AppImage 安装完成后 Tauri relaunch；重启后为高版本
-- [ ] 安装失败/签名校验失败：应用保持运行（可行时）并显示官方 Release 链接；绝不回退到未经验证的 URL、无 override 按钮
+### Document-Safety Gate, Final Confirmation & Multi-Window Isolation
+- [ ] Dirty / conflicted / save-failed / pending-normalization / opening / active-save documents block installation: banner lists affected tabs (clickable to jump to any tab) + **Try again** + View first problem document + Later; never offers force quit, discard-all, overwrite, or auto-accept normalization
+- [ ] Resolving blockers and clicking **Try again** (or **Restart and install**) runs `prepare_update_restart` and enters `readyToInstall` with distinct final confirmation button (**Confirm restart & install**); only that final confirmation invokes `update_install`
+- [ ] `session-flush` timeout: installation aborts cleanly and editor remains open for editing — **NOT RUN** (covered by Rust unit tests)
+- [ ] Multi-window isolation: checking/closing a secondary window does not clear or overwrite the main window's pending or verified update
+- [ ] Windows NSIS installer relaunches the app; macOS/AppImage calls `restart_app` (writing clean-exit session markers); if `restart_app` fails after install succeeds, banner shows `installed` state with **Restart now** instead of misreporting an install failure
+- [ ] Install failure / minisign signature failure: install failure preserves verified `.part` for retry; signature failure rejects installation, removes corrupt `.part`, shows official Release link, and never exposes an override button
 
 ### 发布与 stable 控制面（Draft ≠ stable）
 - [ ] artifact-only 手动运行（workflow_dispatch）：三平台构建 + 签名 + 校验和，停在 workflow artifacts，不创建 Release（真实产物文件名与 manifest glob 匹配在此暴露）

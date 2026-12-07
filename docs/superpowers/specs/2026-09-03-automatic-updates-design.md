@@ -16,8 +16,8 @@ The first production path uses Tauri 2's official updater and complete updater b
 
 - Platform code signing and notarization are deferred until external account approval is available.
 - Tauri updater minisign signatures are mandatory. They are independent of Apple and Microsoft code-signing certificates.
-- The application checks for updates eight seconds after startup, but never downloads silently.
-- The user explicitly confirms download, then separately confirms restart and installation.
+- The application checks for updates eight seconds after startup on the main window when `autoCheckUpdates` is enabled (default `true`, configurable in Settings → General → Updates), and never downloads silently.
+- The user explicitly confirms download (with progress bar, cancellation, and HTTP Range resumption across attempts/restarts), then separately confirms restart and installation.
 - Installation is blocked while any document is dirty, conflicted, save-failed, pending ordered-list normalization, opening, or actively saving.
 - There is one `stable` channel. There are no beta/nightly channels, forced updates, or automatic downgrades.
 - macOS, Windows, and Linux AppImage installations support automatic installation.
@@ -36,10 +36,10 @@ The initial implementation does not provide:
 - downgrade installation;
 - beta, nightly, staged, or percentage rollouts;
 - a custom update service;
-- resumable download UI or a cancellation promise unsupported by Tauri;
-- persistence of partially or fully downloaded updater bundles across application restarts;
 - custom binary patching in an installed application directory;
 - automatic updating for deb installations.
+
+> **Update (2026-12-07 — Rust-owned resumable updater):** Download ownership moved from the renderer's `@tauri-apps/plugin-updater` wrapper into narrow Rust commands (`updates/`). Cancellation, signature-keyed HTTP `Range` resumption (`.part` checkpoints in `<app_cache_dir>/updates/`), size/timeout/redirect guards, and Settings controls (`autoCheckUpdates`, last checked time, Check now) are now part of the shipped contract. Raw `updater:*` and `process:*` plugin permissions are withheld from `capabilities/default.json`.
 
 ## 4. Trust Model
 
@@ -203,9 +203,17 @@ Withdrawal prevents new discovery. It cannot cancel a download already in progre
 
 ### 9.1 Ownership
 
-Desktop React owns update orchestration and user-visible state. Tauri's updater plugin owns manifest fetch, download, signature verification, platform installation, and relaunch integration. Rust exposes only narrow host facts and reuses the existing session-flush gate.
+Desktop React (`updateCoordinator.ts`, `UpdateBanner.tsx`, `StatusBar.tsx`, `SettingsUpdatesSection.tsx`) owns update UI orchestration, document readiness, and user confirmation. Rust (`src-tauri/src/updates/`) owns the full native update engine behind narrow IPC commands (`update_capability`, `update_status`, `update_check`, `update_download`, `update_cancel_download`, `update_install`, `update_discard`, `prepare_update_restart`):
 
-Do not grow the update state machine directly inside `App.tsx`. Add a focused `updateCoordinator.ts`; `App.tsx` supplies document readiness and renders its state.
+- Renderer capabilities (`capabilities/default.json`) withhold `updater:allow-*` and `process:allow-restart`; the webview never holds a raw Tauri `Update` handle.
+- Rust enforces `resolve_update_capability()` directly at the entry of `update_check` (requires `check == true`), `update_download` (requires `install == true`), and `update_install` (requires `install == true`), rejecting disallowed invocations (e.g., dev builds or `ManualPackage` MSI/deb/rpm installs) with a typed error so capability policy does not rely solely on renderer compliance.
+- `UpdateManager` isolates check status (`checking`, `last_checked_at_ms`), per-window check gates, and checked/verified update slots per window label (`slots_by_window`) and validates monotonic `generation` tokens on `download`, `install`, and `discard` (cleaning up destroyed windows in `WindowEvent::Destroyed`), while enforcing a single process-wide download/install lock.
+- Manifest fetch (`update_check`) parses the configured `plugins.updater.endpoints` list (reserving multi-endpoint/mirror support) with `connect_timeout = 15s`, `read_timeout = 30s`, total check timeout `60s`, and an explicit redirect policy forbidding `https` → non-`https` downgrades.
+- Resumable download (`updates/download.rs`) streams artifacts into `<app_cache_dir>/updates/<version>-<target>-<blake3(version\0target\0signature)>.part` with HTTP `Range` (`Accept-Encoding: identity`), `MAX_UPDATE_BYTES` (512 MiB) enforcement (automatically resetting an oversized stale `.part`), overall `UPDATER_DOWNLOAD_TIMEOUT` (10 min), atomic `.full`/`.backup` swap when a proxy ignores `Range`, cancellable transient network retries, and Rust-side `ProgressThrottle` (1% / 256 KiB) over a Tauri `Channel<UpdateDownloadEvent>`.
+- Verification uses `tauri_plugin_updater::Update::verify` (official minisign trust root) on `spawn_blocking` after download (including on the `already_verified` fast path) and again immediately before `update.install(bytes)` so verified packages are not held as multi-megabyte buffers in RAM and cannot be tampered with between download and install. An install failure preserves the verified slot and `.part` file for retry; a relaunch failure after successful install transitions to a distinct `installed` state with `Restart now` / `Restart later` actions instead of misreporting an install failure.
+- Non-Windows relaunch routes through `app_lifecycle::restart_app` (`FlushGate::mark_restart_flushed` + `app.request_restart()`). Because `restart_app` bypasses `ExitRequested`'s quit flush, both the post-install relaunch in `install()` and manual `relaunch()` from `installed` re-run `flushPendingEdits → checkRestartReadiness → prepareRestart` immediately before invoking `restart_app`, blocking on any mid-install or post-install edits without re-running `update_install`.
+
+Do not grow the update state machine directly inside `App.tsx`. Keep state ownership in `updateCoordinator.ts`; `App.tsx` supplies document readiness and renders its projection.
 
 ### 9.2 Public state projection
 
@@ -309,24 +317,24 @@ Show version and plain-text notes with:
 
 ### 11.2 Downloading
 
-Show bytes and percentage when total size is known, with **Hide**. Do not promise cancellation or resumability.
+Show an accessible progress bar (`role="progressbar"`, determinate when total size is known and indeterminate while connecting, verifying, or when total is unknown), bytes, percentage, smoothed transfer speed, and ETA, with **Cancel** (stops download/verification and preserves the `.part` checkpoint for resumption), **Hide** (collapses into a clickable StatusBar progress/ready pill without losing state), and **Manual download** (Release page fallback).
 
 ### 11.3 Downloaded
 
 Show:
 
 - **Restart and install**
-- **Later**
+- **Later** (collapses into the StatusBar "Update ready" pill so the downloaded update stays reachable)
 
-Downloaded state lasts for the process lifetime. A later process may check and download again.
+Verified checkpoints live in `<app_cache_dir>/updates/` keyed by `(version, target, signature)` and resume seamlessly across cancellations or restarts.
 
 ### 11.4 Blocked
 
-List affected tabs and reasons, preserving document names but no full paths. Provide **View first problem document** and **Dismiss**. Do not offer force quit, discard-all, overwrite, automatic normalization acceptance, or recovery-only installation.
+List affected tabs and reasons (each item clickable to focus that tab), preserving document names with no full paths. Provide **Try again** (`requestInstall`), **View first problem document**, and **Later**. Do not offer force quit, discard-all, overwrite, automatic normalization acceptance, or recovery-only installation.
 
-### 11.5 Final confirmation
+### 11.5 Final confirmation and post-install restart
 
-After readiness and session flush succeed, enter `readyToInstall` and show a final confirmation stating that installation closes and restarts oh-my-md and that all documents are saved. Only the separate `install()` action invokes installation. On Windows, updater installation terminates the process and the NSIS installer relaunches it, so all safety checks and confirmation must precede the call; macOS and AppImage call Tauri process relaunch after installation resolves.
+After readiness and session flush succeed, enter `readyToInstall` and show a final confirmation stating that installation closes and restarts oh-my-md and that all documents are saved, with a distinct primary action (**Confirm restart & install**). Only the separate `install()` action invokes installation. On Windows, updater installation terminates the process and the NSIS installer relaunches it, so all safety checks and confirmation must precede the call; macOS and AppImage invoke `restart_app` after installation resolves. If `restart_app` fails after installation has already succeeded, enter `installed` and offer **Restart now** rather than reporting an install failure.
 
 ## 12. Document-Safety Gate
 
@@ -389,13 +397,15 @@ Expected policy:
 
 | Runtime | Check | Install |
 | --- | ---: | ---: |
-| Packaged macOS application | yes | yes |
-| Windows NSIS installation | yes | yes |
-| Windows MSI installation | yes | no; open Release |
-| Linux AppImage (`APPIMAGE` is present) | yes | yes |
-| Linux deb/other package | yes | no; open Release |
+| Packaged macOS application (`.app/Contents/MacOS/`) | yes | yes |
+| Windows NSIS installation (`bundle_type() == Nsis`) | yes | yes |
+| Windows MSI installation (`bundle_type() == Msi`) | yes | no; deep-link NSIS installer |
+| Linux AppImage (`bundle_type() == AppImage`) | yes | yes |
+| Linux deb/rpm package (`bundle_type() == Deb \| Rpm`) | yes | no; open versioned Release tag |
 | Development/unpackaged binary | no | no |
 | Unknown | no | no |
+
+> **Runtime bundle-type note:** Windows and Linux capability detection uses `tauri::utils::platform::bundle_type()` (the `__TAURI_BUNDLE_TYPE` marker patched by `tauri-bundler` into packaged binaries) rather than checking `APPIMAGE` directly. Unknown or unpatched binaries fail closed to `unsupported`. Before shipping a release, verify `update_capability` on real packaged artifacts across macOS, Windows (NSIS/MSI), and Linux (AppImage/deb/rpm) per `docs/manual-qa.md`.
 
 MSI is deliberately check-only: a generic `windows-x86_64` manifest entry would otherwise let an MSI installation consume the NSIS updater and mix installer ownership.
 

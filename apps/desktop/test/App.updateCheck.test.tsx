@@ -11,7 +11,10 @@ import {
   type FakeUpdateHandle,
 } from "./appHarness"
 import App from "../src/App"
-import { STARTUP_UPDATE_CHECK_MS, RELEASES_URL, windowsSetupAssetUrl } from "../src/constants"
+import {
+  STARTUP_UPDATE_CHECK_MS, RELEASES_URL, releaseTagUrl, windowsSetupAssetUrl,
+} from "../src/constants"
+import { DEFAULT_SETTINGS } from "../src/settings"
 import type { PrepareUpdateRestartResult } from "../src/desktopServices"
 
 vi.mock("@omd/engine", async importOriginal => {
@@ -53,8 +56,19 @@ vi.mock("../src/Editor", async importOriginal => {
   }
 })
 
+const originalUserAgentDesc = Object.getOwnPropertyDescriptor(window.navigator, "userAgent")
+
+function stubUserAgent(value: string) {
+  Object.defineProperty(window.navigator, "userAgent", { value, configurable: true })
+}
+
 afterEach(() => {
   vi.useRealTimers()
+  if (originalUserAgentDesc) {
+    Object.defineProperty(window.navigator, "userAgent", originalUserAgentDesc)
+  } else {
+    delete (window.navigator as { userAgent?: string }).userAgent
+  }
   resetMountedApps()
 })
 
@@ -174,7 +188,8 @@ describe("App update integration", () => {
     await waitFor(() => expect(harness.services.reportError).toHaveBeenCalled())
     expect(String(vi.mocked(harness.services.reportError).mock.calls[0][0]))
       .toContain("Could not reach the update service")
-    expect(screen.queryByRole("button", { name: "Open Release" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Open Release" })).toBeTruthy()
   })
 
   it("downloads only after the explicit user action, showing progress and completion", async () => {
@@ -192,8 +207,7 @@ describe("App update integration", () => {
     expect(document.querySelector(".update-banner-message")?.textContent)
       .toContain("Downloading oh-my-md")
 
-    handle.emitDownload({ kind: "started", total: 1024 })
-    handle.emitDownload({ kind: "progress", chunkLength: 256 })
+    handle.emitDownload({ kind: "snapshot", downloaded: 256, total: 1024, resumed: false })
     await waitFor(() => {
       const progress = document.querySelector(".update-banner-progress")?.textContent
       expect(progress).toContain("256 B")
@@ -206,7 +220,8 @@ describe("App update integration", () => {
         .toContain("ready to install"))
   })
 
-  it("routes a check-only package to the versioned installer without ever downloading", async () => {
+  it("routes a Windows check-only package to the versioned NSIS installer without downloading", async () => {
+    stubUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
     const harness = makeAppHarness()
     harness.services.updateCapability = vi.fn(async () => ({ check: true, install: false }))
     const handle = harness.updates.nextAvailable()
@@ -225,7 +240,27 @@ describe("App update integration", () => {
     expect(handle.download).not.toHaveBeenCalled()
   })
 
+  it("routes a Linux check-only package to the versioned Release tag page without downloading", async () => {
+    stubUserAgent("Mozilla/5.0 (X11; Linux x86_64)")
+    const harness = makeAppHarness()
+    harness.services.updateCapability = vi.fn(async () => ({ check: true, install: false }))
+    const handle = harness.updates.nextAvailable()
+    const openExternal = vi.fn(async () => undefined)
+    harness.services.openExternal = openExternal
+
+    harness.renderApp()
+    openPaletteAndRun("check")
+    const button = await screen.findByRole("button", { name: "Download from Release" })
+    expect(screen.queryByRole("button", { name: "Download installer (NSIS)" })).toBeNull()
+
+    fireEvent.click(button)
+    await waitFor(() =>
+      expect(openExternal).toHaveBeenCalledWith(releaseTagUrl(handle.version)))
+    expect(handle.download).not.toHaveBeenCalled()
+  })
+
   it("falls back to the Release page when the installer deep-link open fails", async () => {
+    stubUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
     const harness = makeAppHarness()
     harness.services.updateCapability = vi.fn(async () => ({ check: true, install: false }))
     harness.updates.nextAvailable()
@@ -241,6 +276,7 @@ describe("App update integration", () => {
   })
 
   it("reports a Release-page open failure at the service boundary", async () => {
+    stubUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
     const harness = makeAppHarness()
     harness.services.updateCapability = vi.fn(async () => ({ check: true, install: false }))
     harness.updates.nextAvailable()
@@ -396,7 +432,7 @@ describe("App update integration", () => {
     expect(handle.install).not.toHaveBeenCalled()
     expect(harness.updates.relaunch()).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
+    fireEvent.click(screen.getByRole("button", { name: "Confirm restart & install" }))
     await waitFor(() => expect(handle.install).toHaveBeenCalled())
     await waitFor(() => expect(harness.updates.relaunch()).toHaveBeenCalled())
   })
@@ -415,7 +451,7 @@ describe("App update integration", () => {
     await harness.openFileTab("/notes/a.md", "saved")
     edit(harness, 1, "edited after confirmation")
 
-    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
+    fireEvent.click(screen.getByRole("button", { name: "Confirm restart & install" }))
 
     await waitFor(() => expect(updateBannerList()?.textContent).toContain("a.md"))
     expect(updateBannerList()?.textContent).toContain("Unsaved changes")
@@ -423,7 +459,7 @@ describe("App update integration", () => {
     expect(harness.updates.relaunch()).not.toHaveBeenCalled()
   })
 
-  it("hiding during a download hides the banner but the completed download reappears", async () => {
+  it("hiding during a download collapses into a StatusBar pill, stays hidden across progress, and reappears on completion", async () => {
     const harness = makeAppHarness()
     harness.services.updateCapability = vi.fn(async () => ({ check: true, install: true }))
     const handle = harness.updates.nextAvailable()
@@ -436,11 +472,120 @@ describe("App update integration", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Hide" }))
     await waitFor(() => expect(document.querySelector(".update-banner")).toBeNull())
+    expect(document.querySelector(".statusbar-update-pill")).toBeTruthy()
 
+    // Subsequent progress updates the StatusBar pill without re-popping the banner.
+    handle.emitDownload({ kind: "snapshot", downloaded: 500, total: 1000, resumed: false })
+    await waitFor(() =>
+      expect(document.querySelector(".statusbar-update-pill")?.textContent).toContain("50%"))
+    expect(document.querySelector(".update-banner")).toBeNull()
+
+    // Clicking the StatusBar pill reveals the banner again.
+    fireEvent.click(document.querySelector(".statusbar-update-pill")!)
+    await waitFor(() => expect(document.querySelector(".update-banner")).toBeTruthy())
+
+    // Hide again and finish: terminal downloaded state auto-reveals the banner.
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }))
+    await waitFor(() => expect(document.querySelector(".update-banner")).toBeNull())
     handle.finishDownload()
     await waitFor(() =>
       expect(document.querySelector(".update-banner-message")?.textContent)
         .toContain("ready to install"))
+  })
+
+  it("cancelling a download returns cleanly to a resumable available state without error toast", async () => {
+    const harness = makeAppHarness()
+    harness.services.updateCapability = vi.fn(async () => ({ check: true, install: true }))
+    const handle = harness.updates.nextAvailable()
+
+    harness.renderApp()
+    openPaletteAndRun("check")
+    await waitFor(() => screen.getByRole("button", { name: "Download update" }))
+    fireEvent.click(screen.getByRole("button", { name: "Download update" }))
+    await waitFor(() => expect(handle.download).toHaveBeenCalled())
+
+    handle.emitDownload({ kind: "snapshot", downloaded: 4096, total: 8192, resumed: false })
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Resume download" })).toBeTruthy())
+    expect(harness.services.reportError).not.toHaveBeenCalled()
+  })
+
+  it("skips the 8s startup check when autoCheckUpdates is disabled in settings", async () => {
+    const harness = makeAppHarness()
+    harness.services.updateCapability = vi.fn(async () => ({ check: true, install: true }))
+    harness.services.getSettings = vi.fn(async () => ({ ...DEFAULT_SETTINGS, autoCheckUpdates: false }))
+    harness.updates.nextAvailable({ version: "0.9.9" })
+
+    vi.useFakeTimers()
+    harness.renderApp()
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => { await Promise.resolve() })
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(STARTUP_UPDATE_CHECK_MS + 100) })
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => { await Promise.resolve() })
+    }
+
+    expect(harness.updates.adapter().check).not.toHaveBeenCalled()
+    expect(document.querySelector(".update-banner")).toBeNull()
+  })
+
+  it("waits for slow settings load before deciding whether to run the startup update check", async () => {
+    let resolveSettings!: (value: typeof DEFAULT_SETTINGS) => void
+    const harness = makeAppHarness()
+    harness.services.updateCapability = vi.fn(async () => ({ check: true, install: true }))
+    harness.services.getSettings = vi.fn(
+      () => new Promise<typeof DEFAULT_SETTINGS>(res => { resolveSettings = res }),
+    )
+    harness.updates.nextAvailable({ version: "0.9.9" })
+
+    vi.useFakeTimers()
+    harness.renderApp()
+
+    // Timer fires while getSettings() is still pending -> must NOT check yet.
+    await act(async () => { await vi.advanceTimersByTimeAsync(STARTUP_UPDATE_CHECK_MS + 100) })
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => { await Promise.resolve() })
+    }
+    expect(harness.updates.adapter().check).not.toHaveBeenCalled()
+
+    // Now settings load with autoCheckUpdates: false -> still must NOT check.
+    resolveSettings({ ...DEFAULT_SETTINGS, autoCheckUpdates: false })
+    for (let i = 0; i < 8; i += 1) {
+      await act(async () => { await Promise.resolve() })
+    }
+    expect(harness.updates.adapter().check).not.toHaveBeenCalled()
+    expect(document.querySelector(".update-banner")).toBeNull()
+  })
+
+  it("shows an installed banner with Restart now and StatusBar pill when relaunch fails after install", async () => {
+    const harness = makeAppHarness()
+    const handle = await reachDownloaded(harness)
+    harness.updates.relaunch()
+      .mockRejectedValueOnce(new Error("restart failed"))
+      .mockResolvedValueOnce(undefined)
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
+    await waitFor(() => screen.getByRole("button", { name: "Confirm restart & install" }))
+    fireEvent.click(screen.getByRole("button", { name: "Confirm restart & install" }))
+
+    await waitFor(() =>
+      expect(document.querySelector(".update-banner-message")?.textContent)
+        .toContain("has been installed"))
+    expect(handle.install).toHaveBeenCalledTimes(1)
+    expect(harness.services.reportError).not.toHaveBeenCalled()
+
+    // Clicking Restart later collapses into a StatusBar pill, clicking the pill reveals it again.
+    fireEvent.click(screen.getByRole("button", { name: "Restart later" }))
+    await waitFor(() => expect(document.querySelector(".update-banner")).toBeNull())
+    const pill = document.querySelector(".statusbar-update-pill")
+    expect(pill?.textContent).toContain("Restart")
+    fireEvent.click(pill!)
+    await waitFor(() => screen.getByRole("button", { name: "Restart now" }))
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart now" }))
+    await waitFor(() => expect(harness.updates.relaunch()).toHaveBeenCalledTimes(2))
   })
 
   it("disposes the coordinator and suppresses late publications after unmount", async () => {
@@ -457,7 +602,7 @@ describe("App update integration", () => {
     rendered.unmount()
     expect(handle.close).toHaveBeenCalled()
 
-    handle.emitDownload({ kind: "started", total: 8 })
+    handle.emitDownload({ kind: "snapshot", downloaded: 0, total: 8, resumed: false })
     handle.finishDownload()
     await act(async () => { await Promise.resolve() })
     expect(document.querySelector(".update-banner")).toBeNull()
@@ -497,5 +642,21 @@ describe("App update integration", () => {
     }
     expect(harness.updates.adapter().check.mock.calls.length)
       .toBe(before + 1)
+  })
+
+  it("skips the startup update check when loading persisted settings fails", async () => {
+    const harness = makeAppHarness()
+    harness.services.updateCapability = vi.fn(async () => ({ check: true, install: true }))
+    harness.services.getSettings = vi.fn(async () => { throw new Error("settings unreadable") })
+    harness.updates.nextAvailable()
+
+    vi.useFakeTimers()
+    harness.renderApp()
+    await act(async () => { await vi.advanceTimersByTimeAsync(STARTUP_UPDATE_CHECK_MS) })
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => { await Promise.resolve() })
+    }
+
+    expect(harness.updates.adapter().check).not.toHaveBeenCalled()
   })
 })

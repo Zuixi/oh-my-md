@@ -46,6 +46,7 @@ describe("settings model", () => {
       loggingEnabled: false,
       loggingGeneration: 0,
       verboseLogging: false,
+      autoCheckUpdates: true,
     })
   })
 
@@ -133,6 +134,7 @@ describe("settings model", () => {
       loggingEnabled: true,
       loggingGeneration: 0,
       verboseLogging: true,
+      autoCheckUpdates: false,
     } satisfies UserSettings)
 
     const parsed = parseSettings(json)
@@ -159,6 +161,7 @@ describe("settings model", () => {
       loggingEnabled: true,
       loggingGeneration: 0,
       verboseLogging: true,
+      autoCheckUpdates: false,
     })
   })
 
@@ -297,5 +300,21 @@ describe("logging opt-in setting", () => {
     const settings = sanitizeSettings({ loggingEnabled: false, verboseLogging: true })
     expect(settings.loggingEnabled).toBe(false)
     expect(settings.verboseLogging).toBe(true)
+  })
+})
+
+describe("autoCheckUpdates setting", () => {
+  it("defaults to true and only disables on explicit boolean false", () => {
+    expect(DEFAULT_SETTINGS.autoCheckUpdates).toBe(true)
+    expect(sanitizeSettings(undefined).autoCheckUpdates).toBe(true)
+    expect(sanitizeSettings({}).autoCheckUpdates).toBe(true)
+    expect(sanitizeSettings({ autoCheckUpdates: "false" as never }).autoCheckUpdates).toBe(true)
+    expect(sanitizeSettings({ autoCheckUpdates: 0 as never }).autoCheckUpdates).toBe(true)
+    expect(sanitizeSettings({ autoCheckUpdates: true }).autoCheckUpdates).toBe(true)
+    expect(sanitizeSettings({ autoCheckUpdates: false }).autoCheckUpdates).toBe(false)
+  })
+
+  it("defaults to true for legacy settings.json lacking the field", () => {
+    expect(parseSettings(JSON.stringify({ theme: "dark" })).autoCheckUpdates).toBe(true)
   })
 })

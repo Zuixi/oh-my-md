@@ -107,27 +107,27 @@ describe("Tauri frontend security configuration", () => {
     expect(libRs).toContain(".plugin(tauri_plugin_process::init())")
   })
 
-  it("grants least-privilege updater check/download/install and process restart permissions", () => {
+  it("withholds direct updater and process plugin permissions from the webview", () => {
     const capability = readJson("../src-tauri/capabilities/default.json") as {
       permissions: string[]
     }
 
+    // All update network fetches, resumable downloads, signature verification,
+    // installation, and clean restarts go through narrow Rust commands rather
+    // than direct webview plugin grants.
     for (const permission of [
+      "updater:default",
       "updater:allow-check",
       "updater:allow-download",
       "updater:allow-install",
+      "updater:allow-download-and-install",
+      "process:default",
       "process:allow-restart",
+      "process:allow-exit",
     ]) {
-      expect(capability.permissions).toContain(permission)
+      expect(capability.permissions).not.toContain(permission)
     }
-
-    // The updater default set would also grant download-and-install (one
-    // combined action that skips the coordinator's confirmation), and process
-    // default would grant exit. Neither is needed or granted.
-    expect(capability.permissions).not.toContain("updater:default")
-    expect(capability.permissions).not.toContain("updater:allow-download-and-install")
-    expect(capability.permissions).not.toContain("process:default")
-    expect(capability.permissions).not.toContain("process:allow-exit")
+    expect(capability.permissions).toEqual(["core:default"])
   })
 
   it("does not enable insecure updater transport or downgrade behavior", () => {

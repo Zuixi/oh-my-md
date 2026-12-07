@@ -94,7 +94,8 @@ export default function App(props: AppProps) {
   // ---- UI state ----------------------------------------------------------
   const chrome = useAppChrome({ services, registry })
   const {
-    transientStatus, setTransientStatus, showTransientStatus, updateState, setUpdateState,
+    transientStatus, setTransientStatus, showTransientStatus,
+    updateState, setUpdateState, updateStatus, setUpdateStatus,
     openingRef, mountedRef, settings, setSettings, settingsRef, settingsSaveRef,
     logState, handleSaveSettings,
     settingsOpen, setSettingsOpen, aboutOpen, setAboutOpen,
@@ -250,7 +251,7 @@ export default function App(props: AppProps) {
   })
 
   // ---- lifecycle & shell effects ---------------------------------------
-  useAppLifecycleEffects({
+  const updateActions = useAppLifecycleEffects({
     services,
     store,
     registry,
@@ -264,6 +265,7 @@ export default function App(props: AppProps) {
     updateAdapter,
     logUpdateFailure,
     setUpdateState,
+    setUpdateStatus,
     commitWorkspace,
     getSettings: () => settingsRef.current,
     commitSettings: next => { settingsRef.current = next; setSettings(next) },
@@ -298,18 +300,6 @@ export default function App(props: AppProps) {
     setSidebarWidth,
     setSourceMode,
   })
-
-  function runUpdateDownload(): void {
-    const coordinator = updateCoordinatorRef.current
-    if (!coordinator) return
-    void coordinator.download().catch(error => {
-      // A check-only download routes to the Release page before any download;
-      // that rejection is not published through update state.
-      if (mountedRef.current) {
-        services.reportError(errorMessage(t("update.releaseOpenFailed"), error))
-      }
-    })
-  }
 
   function commitSidebarWidth(px: number): void {
     setSidebarWidth(px)
@@ -427,6 +417,8 @@ export default function App(props: AppProps) {
           transientStatus={transientStatus}
           largeDocNotice={largeDocNotices[workspace.activeId] ?? null}
           updateState={updateState}
+          updateBannerHidden={updateStatus.bannerHidden}
+          updateActions={updateActions}
           conflict={{
             diffOpenTabId: conflictSave.diffOpenTabId,
             diffRefreshed: conflictSave.diffRefreshed,
@@ -438,10 +430,6 @@ export default function App(props: AppProps) {
           onAcceptNormalization={acceptNormalization}
           onKeepOriginalNumbers={keepOriginalNumbers}
           onDismissLargeDoc={() => setLargeDocNotice(null, workspace.activeId)}
-          onDownloadUpdate={runUpdateDownload}
-          onDismissUpdate={() => { updateCoordinatorRef.current?.dismiss() }}
-          onRequestInstallUpdate={() => { void updateCoordinatorRef.current?.requestInstall() }}
-          onInstallUpdate={() => { void updateCoordinatorRef.current?.install() }}
           onFocusBlockedTab={tabId => tabs.activateTab(tabId)}
           getLocalContents={() => store.getTabDoc(store.getWorkspace().activeId)}
         />
@@ -465,6 +453,9 @@ export default function App(props: AppProps) {
               })
             }
           : undefined}
+        updateState={updateState}
+        updateBannerHidden={updateStatus.bannerHidden}
+        onRevealUpdateBanner={updateActions.revealBanner}
       />
       <AppOverlays
         services={services}
@@ -486,6 +477,8 @@ export default function App(props: AppProps) {
         onRestartForLogging={() => {
           void restartToApplyLogging(services, () => settingsSaveRef.current)
         }}
+        updateStatus={updateStatus}
+        onCheckForUpdates={updateActions.check}
         aboutOpen={aboutOpen}
         onCloseAbout={() => setAboutOpen(false)}
         lightboxTarget={lightbox.target}

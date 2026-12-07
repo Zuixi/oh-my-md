@@ -413,11 +413,11 @@ describe("createUpdateCoordinator", () => {
     expect(deps.prepareRestart).not.toHaveBeenCalled()
   })
 
-  it("accumulates chunk lengths into download progress and keeps the same handle", async () => {
+  it("tracks snapshot download progress and keeps the same handle", async () => {
     const events: AdapterDownloadEvent[] = [
-      { kind: "started", total: 1000 },
-      { kind: "progress", chunkLength: 120 },
-      { kind: "progress", chunkLength: 180 },
+      { kind: "snapshot", downloaded: 0, total: 1000 },
+      { kind: "snapshot", downloaded: 120, total: 1000 },
+      { kind: "snapshot", downloaded: 300, total: 1000 },
       { kind: "finished" },
     ]
     const handle = makeHandle({
@@ -438,9 +438,9 @@ describe("createUpdateCoordinator", () => {
       { kind: "checking", source: "manual" },
       { kind: "available", installSupported: true, update: UPDATE },
       { kind: "downloading", update: UPDATE, downloaded: 0 },
-      { kind: "downloading", update: UPDATE, downloaded: 0, total: 1000 },
-      { kind: "downloading", update: UPDATE, downloaded: 120, total: 1000 },
-      { kind: "downloading", update: UPDATE, downloaded: 300, total: 1000 },
+      { kind: "downloading", update: UPDATE, downloaded: 0, total: 1000, phase: "downloading" },
+      { kind: "downloading", update: UPDATE, downloaded: 120, total: 1000, phase: "downloading" },
+      { kind: "downloading", update: UPDATE, downloaded: 300, total: 1000, phase: "downloading" },
       { kind: "downloading", update: UPDATE, downloaded: 300, total: 1000 },
       { kind: "downloaded", update: UPDATE },
     ])
@@ -448,7 +448,7 @@ describe("createUpdateCoordinator", () => {
 
   it("keeps total absent while the download size is unknown", async () => {
     const handle = makeHandle({
-      download: vi.fn(async (onEvent) => onEvent?.({ kind: "progress", chunkLength: 8 })),
+      download: vi.fn(async (onEvent) => onEvent?.({ kind: "snapshot", downloaded: 8 })),
     })
     const { deps, updater } = makeEnv()
     updater.check.mockResolvedValueOnce(handle)
@@ -461,7 +461,7 @@ describe("createUpdateCoordinator", () => {
     const downloading = states.filter((state) => state.kind === "downloading")
     expect(downloading).toEqual([
       { kind: "downloading", update: UPDATE, downloaded: 0 },
-      { kind: "downloading", update: UPDATE, downloaded: 8 },
+      { kind: "downloading", update: UPDATE, downloaded: 8, phase: "downloading" },
     ])
   })
 
@@ -707,7 +707,7 @@ describe("createUpdateCoordinator", () => {
         .mockReturnValueOnce({ ready: true, reasons: [] })
         .mockReturnValueOnce({ ready: false, reasons })
         .mockReturnValueOnce({ ready: true, reasons: [] })
-        .mockReturnValueOnce({ ready: true, reasons: [] }),
+        .mockReturnValue({ ready: true, reasons: [] }),
     })
     const coordinator = createUpdateCoordinator(deps)
     const { states } = collect(coordinator)

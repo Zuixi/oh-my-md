@@ -101,6 +101,8 @@ export interface UserSettings {
    * `VERBOSE_LOGGING_SETTINGS_KEY`). The `OMD_LOG` env var still wins.
    */
   verboseLogging: boolean
+  /** Whether to check for updates automatically on startup (main window only). Default `true`. */
+  autoCheckUpdates: boolean
 }
 
 export const DEFAULT_SETTINGS: UserSettings = {
@@ -129,6 +131,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   loggingEnabled: false,
   loggingGeneration: 0,
   verboseLogging: false,
+  autoCheckUpdates: true,
 }
 
 export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined): UserSettings {
@@ -205,6 +208,7 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
     ? raw.loggingGeneration
     : 0
   const verboseLogging = raw.verboseLogging === true
+  const autoCheckUpdates = raw.autoCheckUpdates !== false
 
   return {
     theme,
@@ -229,6 +233,7 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
     loggingEnabled,
     loggingGeneration,
     verboseLogging,
+    autoCheckUpdates,
   }
 }
 
