@@ -5,14 +5,13 @@ import { resolveEmoji } from "../parse/emoji"
 import { decodeHtmlEntity } from "../parse/entities"
 import { parseFenceInfo } from "../fenceInfo"
 import { linkParts, type LinkParts } from "../semantic/link"
-import { isEffectiveHeading, isEffectiveSetextHeading } from "../semantic/heading"
+import { headingPlainText, isEffectiveHeading, isEffectiveSetextHeading } from "../semantic/heading"
 import { imageParts } from "../semantic/image"
 import { escapeParts } from "../semantic/breaks"
 import {
   footnoteIdFromDef,
   footnoteIdFromRef,
   footnoteSlug,
-  headingPlainText,
   prepareExportDocument,
   taskCheckboxHtml,
   type ExportContext,
@@ -67,8 +66,8 @@ function inline(node: SyntaxNode, state: EditorState, ctx: ExportContext): strin
   return children(node, state, ctx)
 }
 
-function headingTag(level: number, node: SyntaxNode, state: EditorState, ctx: ExportContext, inner: string): string {
-  const id = ctx.nextHeadingId(headingPlainText(node, state))
+function headingTag(level: number, node: SyntaxNode, ctx: ExportContext, inner: string): string {
+  const id = ctx.nextHeadingId(headingPlainText(node, ctx.refs))
   const attr = id ? ` id="${escapeHtml(id)}"` : ""
   return `<h${level}${attr}>${inner.trim()}</h${level}>`
 }
@@ -116,20 +115,20 @@ function render(node: SyntaxNode, state: EditorState, ctx: ExportContext): strin
   switch (node.name) {
     case "Document": return children(node, state, ctx)
     case "FrontMatter": return ""
-    case "ATXHeading1": return headingTag(1, node, state, ctx, inline(node, state, ctx))
+    case "ATXHeading1": return headingTag(1, node, ctx, inline(node, state, ctx))
     case "SetextHeading1":
       return isEffectiveSetextHeading(node)
-        ? headingTag(1, node, state, ctx, inline(node, state, ctx))
+        ? headingTag(1, node, ctx, inline(node, state, ctx))
         : `<p>${inline(node, state, ctx)}</p>`
-    case "ATXHeading2": return headingTag(2, node, state, ctx, inline(node, state, ctx))
+    case "ATXHeading2": return headingTag(2, node, ctx, inline(node, state, ctx))
     case "SetextHeading2":
       return isEffectiveSetextHeading(node)
-        ? headingTag(2, node, state, ctx, inline(node, state, ctx))
+        ? headingTag(2, node, ctx, inline(node, state, ctx))
         : `<p>${inline(node, state, ctx)}</p>`
-    case "ATXHeading3": return headingTag(3, node, state, ctx, inline(node, state, ctx))
-    case "ATXHeading4": return headingTag(4, node, state, ctx, inline(node, state, ctx))
-    case "ATXHeading5": return headingTag(5, node, state, ctx, inline(node, state, ctx))
-    case "ATXHeading6": return headingTag(6, node, state, ctx, inline(node, state, ctx))
+    case "ATXHeading3": return headingTag(3, node, ctx, inline(node, state, ctx))
+    case "ATXHeading4": return headingTag(4, node, ctx, inline(node, state, ctx))
+    case "ATXHeading5": return headingTag(5, node, ctx, inline(node, state, ctx))
+    case "ATXHeading6": return headingTag(6, node, ctx, inline(node, state, ctx))
     case "Paragraph": return `<p>${inline(node, state, ctx)}</p>`
     case "Emphasis": return `<em>${inline(node, state, ctx)}</em>`
     case "StrongEmphasis": return `<strong>${inline(node, state, ctx)}</strong>`
@@ -352,18 +351,18 @@ function renderRich(
         s => `<section class="omd-fn-def" id="fn-${slug}"><span class="omd-fn-label">${escapeHtml(id)}.</span> ${s.trim()}</section>`,
       )
     }
-    case "ATXHeading1": return richChildren(node, state, opts, ctx).then(s => headingTag(1, node, state, ctx, s))
+    case "ATXHeading1": return richChildren(node, state, opts, ctx).then(s => headingTag(1, node, ctx, s))
     case "SetextHeading1":
       return richChildren(node, state, opts, ctx).then(s =>
-        isEffectiveSetextHeading(node) ? headingTag(1, node, state, ctx, s) : `<p>${s}</p>`)
-    case "ATXHeading2": return richChildren(node, state, opts, ctx).then(s => headingTag(2, node, state, ctx, s))
+        isEffectiveSetextHeading(node) ? headingTag(1, node, ctx, s) : `<p>${s}</p>`)
+    case "ATXHeading2": return richChildren(node, state, opts, ctx).then(s => headingTag(2, node, ctx, s))
     case "SetextHeading2":
       return richChildren(node, state, opts, ctx).then(s =>
-        isEffectiveSetextHeading(node) ? headingTag(2, node, state, ctx, s) : `<p>${s}</p>`)
-    case "ATXHeading3": return richChildren(node, state, opts, ctx).then(s => headingTag(3, node, state, ctx, s))
-    case "ATXHeading4": return richChildren(node, state, opts, ctx).then(s => headingTag(4, node, state, ctx, s))
-    case "ATXHeading5": return richChildren(node, state, opts, ctx).then(s => headingTag(5, node, state, ctx, s))
-    case "ATXHeading6": return richChildren(node, state, opts, ctx).then(s => headingTag(6, node, state, ctx, s))
+        isEffectiveSetextHeading(node) ? headingTag(2, node, ctx, s) : `<p>${s}</p>`)
+    case "ATXHeading3": return richChildren(node, state, opts, ctx).then(s => headingTag(3, node, ctx, s))
+    case "ATXHeading4": return richChildren(node, state, opts, ctx).then(s => headingTag(4, node, ctx, s))
+    case "ATXHeading5": return richChildren(node, state, opts, ctx).then(s => headingTag(5, node, ctx, s))
+    case "ATXHeading6": return richChildren(node, state, opts, ctx).then(s => headingTag(6, node, ctx, s))
     case "Paragraph": return richChildren(node, state, opts, ctx).then(s => `<p>${s}</p>`)
     case "Emphasis": return richChildren(node, state, opts, ctx).then(s => `<em>${s}</em>`)
     case "StrongEmphasis": return richChildren(node, state, opts, ctx).then(s => `<strong>${s}</strong>`)

@@ -123,4 +123,8 @@ describe("imageParts", () => {
       title: null,
     })
   })
+
+  it("drops hard-break markers and resolves emoji inside image alt text", () => {
+    expect(parts("![a\\\nb :smile:](a.png)")?.alt).toBe("a\nb 😄")
+  })
 })

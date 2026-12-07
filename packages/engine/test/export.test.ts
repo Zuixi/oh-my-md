@@ -246,6 +246,23 @@ describe("html export", () => {
     })
     expect(titledHtml).toContain("<title>Q4 &lt;Report&gt; &amp; Notes</title>")
   })
+
+  it("derives heading ids from visible heading text matching outline anchors", async () => {
+    const doc = [
+      "## 3\\. Write your own skills",
+      "",
+      "## See [my *guide*](https://example.com) &amp; <kbd>Ctrl</kbd>",
+      "",
+      "## [ref][id] Heading",
+      "",
+      "[id]: https://ref.example",
+    ].join("\n")
+    for (const html of [exportHtml(makeState(doc)), await exportRichHtml(makeState(doc))]) {
+      expect(html).toContain('<h2 id="3-write-your-own-skills">3. Write your own skills</h2>')
+      expect(html).toContain('<h2 id="see-my-guide-ctrl">See <a href="https://example.com">my <em>guide</em></a> &amp; <kbd>Ctrl</kbd></h2>')
+      expect(html).toContain('<h2 id="ref-heading"><a href="https://ref.example">ref</a> Heading</h2>')
+    }
+  })
 })
 
 describe("rich html export", () => {

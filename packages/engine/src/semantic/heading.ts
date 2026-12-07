@@ -1,4 +1,6 @@
 import type { SyntaxNode } from "@lezer/common"
+import { visibleInlineText } from "./inlineText"
+import type { MarkdownReferenceContext, MarkdownSlice } from "./references"
 
 /**
  * Minimum underline length (`--` or `==`) required before a `SetextHeading`
@@ -11,6 +13,8 @@ import type { SyntaxNode } from "@lezer/common"
  * transient single-character `-` / `=` lines as plain paragraph text.
  */
 export const MIN_SETEXT_UNDERLINE_CHARS = 2
+
+const HEADING_LINE_BREAK_RE = /[ \t]*\r?\n[ \t]*/g
 
 export function isEffectiveSetextHeading(node: SyntaxNode): boolean {
   if (node.name !== "SetextHeading1" && node.name !== "SetextHeading2") return false
@@ -27,4 +31,17 @@ export function isEffectiveHeading(node: SyntaxNode): boolean {
     return isEffectiveSetextHeading(node)
   }
   return /^ATXHeading[1-6]$/.test(node.name)
+}
+
+/**
+ * Visible plain text of a heading node, shared by the document outline,
+ * anchor navigation, and HTML export heading IDs.
+ */
+export function headingPlainText(
+  node: SyntaxNode,
+  source: MarkdownSlice | MarkdownReferenceContext,
+): string {
+  return visibleInlineText(source, node, node.from, node.to)
+    .replace(HEADING_LINE_BREAK_RE, " ")
+    .trim()
 }

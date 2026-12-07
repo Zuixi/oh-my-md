@@ -48,20 +48,6 @@ function createHeadingIdGenerator(): (plainText: string) => string {
   }
 }
 
-export function headingPlainText(node: SyntaxNode, state: EditorState): string {
-  const parts: string[] = []
-  let pos = node.from
-  for (let child = node.firstChild; child && child.from < node.to; child = child.nextSibling) {
-    if (child.from > pos) parts.push(state.doc.sliceString(pos, child.from))
-    if (child.name !== "HeaderMark") {
-      parts.push(state.doc.sliceString(child.from, child.to))
-    }
-    pos = Math.min(child.to, node.to)
-  }
-  if (pos < node.to) parts.push(state.doc.sliceString(pos, node.to))
-  return parts.join("").trim()
-}
-
 export function taskCheckboxHtml(raw: string): string {
   const checked = /^\[[xX]\]$/.test(raw.trim())
   return checked
