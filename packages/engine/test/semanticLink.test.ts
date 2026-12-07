@@ -209,4 +209,10 @@ describe("linkParts", () => {
     const inlineNode = requireNode(inline, "Link")
     expect(linkParts(inlineNode, boundedContext(inline, inlineNode))?.text).toBe("a b")
   })
+
+  it("extracts nested image alt text instead of leaking image URLs in link labels", () => {
+    const source = "[![Logo *v2*](logo.png)](https://x.example)"
+    const node = requireNode(source, "Link")
+    expect(linkParts(node, boundedContext(source, node))?.text).toBe("Logo v2")
+  })
 })

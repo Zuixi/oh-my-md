@@ -317,4 +317,65 @@ describe("OutlinePanel stays stable while typing above a heading", () => {
     view.destroy()
     host.remove()
   })
+
+  it("renders full visible heading text in the outline for headings containing escapes and inline syntax", () => {
+    const doc = [
+      "## First, pick where your agents live",
+      "",
+      "## 3\\. Write your own skills",
+      "",
+      "## See [my *guide*](https://example.com) now",
+    ].join("\n")
+
+    const docStore = createDocumentStore(createWorkspace())
+    const tabId = docStore.getWorkspace().activeId
+    const statusStore = createEditorStatusStore()
+    let view!: EditorView
+    const registry = {
+      getView: (id: number) => (id === tabId ? view : undefined),
+      getActiveView: () => view,
+    } as unknown as EditorRegistry
+    const scale = { isSafeMode: () => false } as unknown as DocumentScaleRegistry
+    const controller = createOutlineController({
+      store: docStore,
+      registry,
+      documentScaleRegistry: scale,
+    })
+
+    const host = document.createElement("div")
+    document.body.appendChild(host)
+    view = createEditor(host, {
+      doc,
+      tabId,
+      documentId: 1,
+      getDocPath: () => null,
+      getDocumentId: () => 1,
+      onDocumentUpdate: vi.fn(),
+      onStatusChange: status => statusStore.publish(status),
+      onError: vi.fn(),
+    })
+
+    controller.setPanelOpen(true)
+    controller.refresh(view)
+    const onJump = vi.fn()
+    render(
+      <ConnectedOutlinePanel
+        controller={controller}
+        statusStore={statusStore}
+        onJump={onJump}
+      />,
+    )
+
+    expect(screen.getAllByRole("button").map(button => button.textContent)).toEqual([
+      "First, pick where your agents live",
+      "3. Write your own skills",
+      "See my guide now",
+    ])
+    fireEvent.click(screen.getByRole("button", { name: "3. Write your own skills" }))
+    expect(onJump).toHaveBeenCalledWith(doc.indexOf("## 3\\. Write your own skills"))
+
+    controller.dispose()
+    view.destroy()
+    host.remove()
+  })
 })
