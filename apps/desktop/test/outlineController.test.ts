@@ -1,104 +1,96 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ChangeSet } from "@codemirror/state"
-import type { EditorView } from "@codemirror/view"
-import type { OutlineItem } from "@omd/engine"
+import { createDocumentIndexClient } from "../src/documentIndexClient"
 import { createDocumentStore } from "../src/documentStore"
+import { createOutlineController } from "../src/outlineController"
 import { createWorkspace } from "../src/workspace"
-import type { EditorRegistry } from "../src/editorRegistry"
-import type { DocumentScaleRegistry } from "../src/documentScaleRegistry"
-import {
-  OUTLINE_DEBOUNCE_MS,
-  createOutlineController,
-} from "../src/outlineController"
-
-const outline = vi.hoisted(() => vi.fn<() => OutlineItem[]>(() => []))
-vi.mock("../src/Editor", async importOriginal => ({
-  ...(await importOriginal<typeof import("../src/Editor")>()),
-  documentOutline: outline,
-}))
 
 describe("outline controller lifecycle", () => {
-  beforeEach(() => { vi.useFakeTimers(); outline.mockClear() })
+  beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  it("re-subscribes to the store after dispose, so StrictMode keeps refreshing", () => {
+  it("re-subscribes after dispose so StrictMode keeps receiving index updates", () => {
     const store = createDocumentStore(createWorkspace())
-    const view = {} as EditorView
-    const registry = {
-      getView: (tabId: number) => (tabId === store.getWorkspace().activeId ? view : undefined),
-      getActiveView: () => view,
-    } as unknown as EditorRegistry
-    const scale = { isSafeMode: () => false } as unknown as DocumentScaleRegistry
-    const controller = createOutlineController({ store, registry, documentScaleRegistry: scale })
+    const active = store.getActiveSession()
+    const documentIndex = createDocumentIndexClient({ coalesceMs: 0 })
+    const controller = createOutlineController({ store, documentIndex })
 
-    controller.setPanelOpen(true)
-    vi.advanceTimersByTime(OUTLINE_DEBOUNCE_MS + 1)
-    expect(outline).toHaveBeenCalledTimes(1)
+    documentIndex.openDocument({
+      tabId: active.id,
+      documentId: active.documentId,
+      version: 0,
+      doc: "",
+      active: true,
+    })
+    vi.advanceTimersByTime(10)
+    expect(controller.getItems()).toEqual([])
 
     const subscriber = vi.fn()
     const unsubscribe = controller.subscribe(subscriber)
 
-    // StrictMode unmount → remount against the same controller instance.
     controller.dispose()
     controller.reset()
 
-    outline.mockReturnValueOnce([{ level: 1, text: "Heading", from: 0 }])
-    store.bumpDocVersion(store.getWorkspace().activeId)
-    vi.advanceTimersByTime(OUTLINE_DEBOUNCE_MS + 1)
-    expect(outline).toHaveBeenCalledTimes(2)
+    store.bumpDocVersion(active.id)
+    documentIndex.replaceDocument({
+      tabId: active.id,
+      documentId: active.documentId,
+      version: store.getDocVersion(active.id),
+      doc: "# Heading",
+      active: true,
+    })
+    vi.advanceTimersByTime(10)
+
     expect(subscriber).toHaveBeenCalledTimes(1)
-    expect(controller.getItems()).toHaveLength(1)
+    expect(controller.getItems().map(item => item.text)).toEqual(["Heading"])
 
     unsubscribe()
     controller.dispose()
+    documentIndex.dispose()
   })
 
-  it("composes active-tab changes in O(1) without notifying subscribers and ignores background tabs", () => {
+  it("composes active-tab changes in O(1), retains newer edits when an older snapshot lands, and ignores background tabs", () => {
     const store = createDocumentStore(createWorkspace())
-    const activeId = store.getWorkspace().activeId
-    const view = {} as EditorView
-    const registry = {
-      getView: (tabId: number) => (tabId === activeId ? view : undefined),
-      getActiveView: () => view,
-    } as unknown as EditorRegistry
-    const scale = { isSafeMode: () => false } as unknown as DocumentScaleRegistry
-    const controller = createOutlineController({ store, registry, documentScaleRegistry: scale })
+    const active = store.getActiveSession()
+    const documentIndex = createDocumentIndexClient({ coalesceMs: 0 })
+    const controller = createOutlineController({ store, documentIndex })
 
-    outline.mockReturnValueOnce([
-      { level: 1, text: "First", from: 0 },
-      { level: 1, text: "Second", from: 10 },
-    ])
-    controller.refresh(view)
+    documentIndex.openDocument({
+      tabId: active.id,
+      documentId: active.documentId,
+      version: 0,
+      doc: "# First\n\n# Second\n",
+      active: true,
+    })
+    vi.advanceTimersByTime(10)
+    const secondStart = "# First\n\n".length
+    expect(controller.getItems().map(item => item.from)).toEqual([0, secondStart])
 
     const subscriber = vi.fn()
     const unsubscribe = controller.subscribe(subscriber)
 
-    // Background tab edits must not shift the active tab's tracked offsets.
-    controller.mapChanges(activeId + 99, ChangeSet.of({ from: 9, insert: "xyz" }, 20))
-    expect(controller.mapOffset(10)).toBe(10)
-    expect(controller.resolveCurrentIndex(9)).toBe(0)
+    controller.mapChanges(active.id + 99, 1, ChangeSet.of({ from: secondStart - 1, insert: "xyz" }, 18))
+    expect(controller.mapOffset(secondStart)).toBe(secondStart)
+    expect(controller.resolveCurrentIndex(secondStart - 1)).toBe(0)
 
-    // Multiple active-tab edits compose without notifying list subscribers.
-    controller.mapChanges(activeId, ChangeSet.of({ from: 9, insert: "ab" }, 20))
-    controller.mapChanges(activeId, ChangeSet.of({ from: 11, insert: "c" }, 22))
+    controller.mapChanges(active.id, 1, ChangeSet.of({ from: secondStart - 1, insert: "ab" }, 18))
+    controller.mapChanges(active.id, 2, ChangeSet.of({ from: secondStart + 1, insert: "c" }, 20))
     expect(subscriber).not.toHaveBeenCalled()
-    expect(controller.getItems().map(i => i.from)).toEqual([0, 10])
     expect(controller.mapOffset(0)).toBe(0)
-    expect(controller.mapOffset(10)).toBe(13)
-    expect(controller.resolveCurrentIndex(12)).toBe(0)
-    expect(controller.resolveCurrentIndex(13)).toBe(1)
+    expect(controller.mapOffset(secondStart)).toBe(secondStart + 3)
+    expect(controller.resolveCurrentIndex(secondStart + 2)).toBe(0)
+    expect(controller.resolveCurrentIndex(secondStart + 3)).toBe(1)
 
-    // A mismatched change length (e.g. stale change after a swap) resets pending changes safely.
-    controller.mapChanges(activeId, ChangeSet.of({ from: 0, insert: "x" }, 5))
-    expect(controller.mapOffset(10)).toBe(10)
+    controller.mapChanges(active.id, 3, ChangeSet.of({ from: 0, insert: "x" }, 5))
+    expect(controller.mapOffset(secondStart)).toBe(secondStart)
 
-    // Invalidating the active tab also clears pending changes.
-    controller.mapChanges(activeId, ChangeSet.of({ from: 9, insert: "z" }, 20))
-    expect(controller.mapOffset(10)).toBe(11)
-    controller.invalidate(activeId)
-    expect(controller.mapOffset(10)).toBe(10)
+    controller.mapChanges(active.id, 4, ChangeSet.of({ from: secondStart - 1, insert: "z" }, 18))
+    expect(controller.mapOffset(secondStart)).toBe(secondStart + 1)
+    controller.invalidate(active.id)
+    expect(controller.mapOffset(secondStart)).toBe(secondStart)
 
     unsubscribe()
     controller.dispose()
+    documentIndex.dispose()
   })
 })

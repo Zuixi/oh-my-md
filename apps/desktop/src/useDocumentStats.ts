@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { documentStats } from "@omd/engine"
+import type { DocumentIndexClient } from "./documentIndexClient"
 import { useStatsEpoch, useWorkspace, type DocumentStore } from "./documentStore"
 
-/** `documentStats` scans the whole document; keep it off the per-keystroke path. */
 export const STATS_DEBOUNCE_MS = 250
 
 const NOOP_UNSUBSCRIBE = (): void => {}
@@ -13,67 +13,110 @@ export interface DocumentStatsSnapshot {
 }
 
 export interface DocumentStatsController {
-  /** null = suppressed (safe-mode tab) until `requestStats` is invoked. */
   readonly stats: DocumentStatsSnapshot | null
+  readonly canRequestStats: boolean
   readonly requestStats: () => void
 }
 
-/**
- * Word/character counts for the active tab.
- *
- * The subscription lives here, not in `App`: a materialized keystroke re-renders
- * only the component that shows the numbers. Line counts never come from here —
- * those read the CodeMirror rope directly (a full-text split is forbidden).
- */
 export function useDocumentStats(input: {
   readonly store: DocumentStore
-  /**
-   * Over-scale (safe-mode) tabs only count on demand, so an idle status bar
-   * cannot drag a 50MB document back into a full scan.
-   */
   readonly isSafeMode: () => boolean
+  readonly documentIndex?: DocumentIndexClient
 }): DocumentStatsController {
-  const workspace = useWorkspace(input.store)
-  const statsEpoch = useStatsEpoch(input.store)
-  const [requested, setRequested] = useState<{ readonly tabId: number; readonly epoch: number } | null>(null)
+  const { store, documentIndex } = input
+  const workspace = useWorkspace(store)
+  const statsEpoch = useStatsEpoch(store)
+  const active = store.getActiveSession()
+  const [requested, setRequested] = useState<{
+    readonly tabId: number
+    readonly documentId: number
+    readonly epoch: number
+    readonly snapshot: DocumentStatsSnapshot | null
+  } | null>(null)
   const statsRequested = requested !== null
-    && requested.tabId === workspace.activeId
+    && requested.tabId === active.id
+    && requested.documentId === active.documentId
     && requested.epoch === statsEpoch
 
-  // A tab switch, scale-tier flip, or whole-document reload retires an on-demand
-  // count so the number asked for on one document cannot bleed into another.
-  useEffect(() => { setRequested(null) }, [workspace.activeId, statsEpoch])
+  useEffect(() => { setRequested(null) }, [active.id, active.documentId, statsEpoch])
 
   const safeMode = input.isSafeMode()
+  const useIndexedPath = documentIndex !== undefined
   const enabled = !safeMode || statsRequested
 
+  const subscribeIndex = useCallback(
+    (listener: () => void) => (
+      useIndexedPath && !safeMode
+        ? documentIndex.subscribeTab(workspace.activeId, listener)
+        : NOOP_UNSUBSCRIBE
+    ),
+    [documentIndex, useIndexedPath, safeMode, workspace.activeId],
+  )
+  const getIndexedSnapshot = useCallback((): DocumentStatsSnapshot | null => {
+    if (!useIndexedPath || safeMode) return null
+    const active = store.getActiveSession()
+    const indexed = documentIndex.getSnapshot(active.id)
+    if (indexed && indexed.documentId === active.documentId) return indexed.snapshot.stats
+    return null
+  }, [documentIndex, store, useIndexedPath, safeMode])
+  const indexedStats = useSyncExternalStore(subscribeIndex, getIndexedSnapshot, getIndexedSnapshot)
+
   const subscribeDoc = useCallback(
-    (listener: () => void) => (enabled ? input.store.subscribeState(listener) : NOOP_UNSUBSCRIBE),
-    [input.store, enabled],
+    (listener: () => void) => (!useIndexedPath && enabled ? store.subscribeState(listener) : NOOP_UNSUBSCRIBE),
+    [store, useIndexedPath, enabled],
   )
   const getDocSnapshot = useCallback(
-    () => (enabled ? input.store.getTabDoc(input.store.getWorkspace().activeId) : ""),
-    [input.store, enabled],
+    () => (!useIndexedPath && enabled ? store.getTabDoc(store.getWorkspace().activeId) : ""),
+    [store, useIndexedPath, enabled],
   )
   const doc = useSyncExternalStore(subscribeDoc, getDocSnapshot, getDocSnapshot)
   const [deferredDoc, setDeferredDoc] = useState(doc)
 
   useEffect(() => {
-    if (!enabled) return
+    if (useIndexedPath || !enabled) return
     const timer = window.setTimeout(() => setDeferredDoc(doc), STATS_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [doc, enabled])
+  }, [doc, useIndexedPath, enabled])
 
-  const stats = useMemo(
-    () => (!enabled ? null : documentStats(deferredDoc)),
-    [deferredDoc, enabled],
+  const legacyStats = useMemo(
+    () => (useIndexedPath || !enabled ? null : documentStats(deferredDoc)),
+    [deferredDoc, useIndexedPath, enabled],
   )
 
   const requestStats = useCallback(() => {
-    const activeId = input.store.getWorkspace().activeId
-    setDeferredDoc(input.store.getTabDoc(activeId))
-    setRequested({ tabId: activeId, epoch: input.store.getStatsEpoch() })
-  }, [input.store])
+    const current = store.getActiveSession()
+    if (useIndexedPath) {
+      if (!safeMode) documentIndex.ensureIndexed(current.id)
+      const snapshot = documentStats(store.getTabDoc(current.id))
+      setRequested({
+        tabId: current.id,
+        documentId: current.documentId,
+        epoch: store.getStatsEpoch(),
+        snapshot,
+      })
+      return
+    }
+    setDeferredDoc(store.getTabDoc(current.id))
+    setRequested({
+      tabId: current.id,
+      documentId: current.documentId,
+      epoch: store.getStatsEpoch(),
+      snapshot: null,
+    })
+  }, [store, documentIndex, useIndexedPath, safeMode])
 
-  return { stats, requestStats }
+  if (useIndexedPath) {
+    const resolvedStats = safeMode
+      ? (statsRequested ? requested.snapshot : null)
+      : (indexedStats ?? (statsRequested ? requested.snapshot : null))
+    const canRequestStats = resolvedStats === null && (
+      safeMode || documentIndex.isDeferred(workspace.activeId)
+    )
+    return { stats: resolvedStats, canRequestStats, requestStats }
+  }
+  return {
+    stats: legacyStats,
+    canRequestStats: legacyStats === null && safeMode,
+    requestStats,
+  }
 }

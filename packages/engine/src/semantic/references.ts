@@ -1,44 +1,51 @@
 import {
   type EditorState,
   type Extension,
+  StateEffect,
   StateField,
   type Transaction,
 } from "@codemirror/state"
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
-import type { Parser, Tree } from "@lezer/common"
-import { markdownLanguageSupport } from "../parse/markdown"
+import type { Tree } from "@lezer/common"
+import { markdownStructureParser } from "../parse/markdownStructure"
 import { destinationOf, titleOf } from "./inlineText"
 
-/** The bounded text reader a semantic accessor is given. */
-export interface MarkdownSlice {
-  sliceString(from: number, to: number): string
-}
+import {
+  buildReferenceTargets,
+  createReferenceContextFromDefinitions,
+  makeReferenceResolver,
+  normalizeReferenceLabel,
+  sameReferenceTargets,
+  type MarkdownReferenceContext,
+  type MarkdownSlice,
+  type ReferenceDefinition,
+  type ReferenceResolver,
+  type ReferenceTarget,
+  type SliceFn,
+} from "./referenceModel"
 
-/**
- * Read-only Markdown view for link/image semantics: text slices plus one
- * normalized-label reference lookup. Never a second AST — the resolver only
- * holds definition facts (`label → href/title`).
- */
-export interface MarkdownReferenceContext extends MarkdownSlice {
-  resolveReference(label: string): { readonly href: string; readonly title: string | null } | null
+export {
+  createReferenceContextFromDefinitions,
+  normalizeReferenceLabel,
+  type MarkdownReferenceContext,
+  type MarkdownSlice,
+  type ReferenceDefinition,
+  type ReferenceTarget,
 }
-
-interface ReferenceTarget {
-  readonly href: string
-  readonly title: string | null
-}
-
-type ReferenceResolver = (label: string) => ReferenceTarget | null
 
 interface Range {
   readonly from: number
   readonly to: number
 }
 
-/** One `[label]: destination "title"` definition, kept as ranges + facts. */
-interface DefinitionFact extends Range, ReferenceTarget {
-  readonly label: string
+type DefinitionFact = ReferenceDefinition
+
+export interface ExternalReferencesPayload {
+  readonly docLength: number
+  readonly definitions: readonly ReferenceDefinition[]
 }
+
+export const setExternalReferences = StateEffect.define<ExternalReferencesPayload>()
 
 interface ReferenceIndex {
   readonly defs: readonly DefinitionFact[]
@@ -58,16 +65,6 @@ export const referenceIndexScanStats = {
   reset() {
     this.scannedBlocks = 0
   },
-}
-
-type SliceFn = (from: number, to: number) => string
-
-// CommonMark label normalization: strip the surrounding brackets a LinkLabel
-// slice carries, trim, collapse internal whitespace, case-fold.
-function normalizeLabel(raw: string): string {
-  let label = raw.trim()
-  if (label.startsWith("[") && label.endsWith("]")) label = label.slice(1, -1)
-  return label.trim().replace(/\s+/g, " ").toLowerCase()
 }
 
 /**
@@ -104,7 +101,7 @@ function collectDefinitions(tree: Tree, range: Range, slice: SliceFn): Definitio
       const label = node.node.getChild("LinkLabel")
       const url = node.node.getChild("URL")
       if (!label || !url) return false
-      const key = normalizeLabel(slice(label.from, label.to))
+      const key = normalizeReferenceLabel(slice(label.from, label.to))
       if (!key) return false
       out.push({
         from: node.from,
@@ -162,42 +159,16 @@ function subtractRanges(ranges: readonly Range[], holes: readonly Range[]): Rang
   return out
 }
 
-function buildTargets(defs: readonly DefinitionFact[]): Map<string, ReferenceTarget> {
-  const targets = new Map<string, ReferenceTarget>()
-  // `defs` is document-ordered, so the first definition of a label wins.
-  for (const def of defs) {
-    if (!targets.has(def.label)) targets.set(def.label, { href: def.href, title: def.title })
-  }
-  return targets
-}
-
-function sameTargets(
-  a: ReadonlyMap<string, ReferenceTarget>,
-  b: ReadonlyMap<string, ReferenceTarget>,
-): boolean {
-  if (a.size !== b.size) return false
-  for (const [label, target] of a) {
-    const other = b.get(label)
-    if (!other || other.href !== target.href || other.title !== target.title) return false
-  }
-  return true
-}
-
-function makeResolver(targets: ReadonlyMap<string, ReferenceTarget>): ReferenceResolver {
-  return label => {
-    const key = normalizeLabel(label)
-    return (key && targets.get(key)) || null
-  }
-}
-
 function finishIndex(
   defs: readonly DefinitionFact[],
   scanned: readonly Range[],
   previous: ReferenceIndex | null,
 ): ReferenceIndex {
-  const targets = buildTargets(defs)
+  const targets = buildReferenceTargets(defs)
   const resolve =
-    previous && sameTargets(previous.targets, targets) ? previous.resolve : makeResolver(targets)
+    previous && sameReferenceTargets(previous.targets, targets)
+      ? previous.resolve
+      : makeReferenceResolver(targets)
   return { defs, scanned, targets, resolve }
 }
 
@@ -284,10 +255,33 @@ function mapChangedIndex(tr: Transaction, value: ReferenceIndex): ReferenceIndex
   return scanGaps(tr.state, defs, scanned, gapsBetween(scanned, extent), value)
 }
 
+function applyExternalReferences(
+  tr: Transaction,
+  current: ReferenceIndex,
+  payload: ExternalReferencesPayload,
+): ReferenceIndex {
+  if (payload.docLength !== tr.startState.doc.length) return current
+  const sorted = [...payload.definitions].sort((a, b) => a.from - b.from)
+  const startLength = tr.startState.doc.length
+  const seeded: ReferenceIndex = {
+    defs: sorted,
+    scanned: startLength > 0 ? [{ from: 0, to: startLength }] : [],
+    targets: current.targets,
+    resolve: current.resolve,
+  }
+  if (tr.docChanged) return mapChangedIndex(tr, seeded)
+  return finishIndex(sorted, seeded.scanned, current)
+}
+
 const referenceIndexField = StateField.define<ReferenceIndex>({
   create: createIndex,
   update(value, tr) {
-    return tr.docChanged ? mapChangedIndex(tr, value) : growIndex(tr, value)
+    let next = tr.docChanged ? mapChangedIndex(tr, value) : growIndex(tr, value)
+    for (const effect of tr.effects) {
+      if (!effect.is(setExternalReferences)) continue
+      next = applyExternalReferences(tr, next, effect.value)
+    }
+    return next
   },
 })
 
@@ -326,13 +320,11 @@ export function snapshotReferenceContext(state: EditorState): MarkdownReferenceC
   if (!resolve) {
     const slice: SliceFn = (from, to) => state.doc.sliceString(from, to)
     const defs = collectDefinitions(tree, { from: 0, to: treeExtent(state) }, slice)
-    resolve = makeResolver(buildTargets(defs))
+    resolve = makeReferenceResolver(buildReferenceTargets(defs))
     snapshotResolvers.set(tree, resolve)
   }
   return contextFor(state, resolve)
 }
-
-let fragmentParser: Parser | null = null
 
 export function referenceContextForTree(
   tree: Tree,
@@ -340,11 +332,10 @@ export function referenceContextForTree(
   slice: SliceFn,
 ): MarkdownReferenceContext {
   const defs = collectDefinitions(tree, { from: 0, to: extent }, slice)
-  return { sliceString: slice, resolveReference: makeResolver(buildTargets(defs)) }
+  return createReferenceContextFromDefinitions(defs, slice)
 }
 
 export function stringReferenceContext(source: string): MarkdownReferenceContext {
-  fragmentParser ??= markdownLanguageSupport().language.parser
-  const tree = fragmentParser.parse(source)
+  const tree = markdownStructureParser().parse(source)
   return referenceContextForTree(tree, source.length, (from, to) => source.slice(from, to))
 }

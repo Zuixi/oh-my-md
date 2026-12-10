@@ -1,6 +1,11 @@
 import { syntaxTree } from "@codemirror/language"
 import type { EditorState } from "@codemirror/state"
 import type { SyntaxNode } from "@lezer/common"
+import {
+  FOOTNOTE_DEF_SUFFIX_LEN,
+  FOOTNOTE_PREFIX_LEN,
+  FOOTNOTE_REF_SUFFIX_LEN,
+} from "./documentIndex/extract"
 
 export interface FootnoteTarget {
   readonly id: string
@@ -12,9 +17,9 @@ export interface FootnoteTarget {
 function footnoteId(state: EditorState, node: SyntaxNode, kind: FootnoteTarget["kind"]): string {
   if (kind === "definition") {
     const mark = node.getChild("FootnoteMark")
-    if (mark) return state.doc.sliceString(mark.from + 2, mark.to - 2)
+    if (mark) return state.doc.sliceString(mark.from + FOOTNOTE_PREFIX_LEN, mark.to - FOOTNOTE_DEF_SUFFIX_LEN)
   }
-  return state.doc.sliceString(node.from + 2, node.to - 1)
+  return state.doc.sliceString(node.from + FOOTNOTE_PREFIX_LEN, node.to - FOOTNOTE_REF_SUFFIX_LEN)
 }
 
 function covers(pos: number, from: number, to: number): boolean {

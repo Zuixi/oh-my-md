@@ -45,3 +45,13 @@ export function headingPlainText(
     .replace(HEADING_LINE_BREAK_RE, " ")
     .trim()
 }
+
+export function headingSlug(text: string): string {
+  return text
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .trim()
+    .replace(/\s+/g, "-")
+}

@@ -280,9 +280,9 @@ describe("extension drift", () => {
   }
 
   function registeredExtensions(): string[] {
-    const path = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "parse", "markdown.ts")
+    const path = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "parse", "markdownStructure.ts")
     const source = readFileSync(path, "utf8")
-    const list = /extensions:\s*\[([\s\S]*?)\n\s*\]/.exec(source)?.[1] ?? ""
+    const list = /MARKDOWN_SYNTAX_EXTENSIONS[^=]*=\s*\[([\s\S]*?)\n\]/.exec(source)?.[1] ?? ""
     return [...list.matchAll(/\b[A-Z][A-Za-z0-9]*\b/g)].map(match => match[0])
   }
 

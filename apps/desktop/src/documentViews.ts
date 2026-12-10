@@ -17,6 +17,7 @@ import {
 } from "./Editor"
 import type { EditorStatusStore } from "./editorStatusStore"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
+import type { DocumentIndexClient } from "./documentIndexClient"
 import {
   clearTabNormalization, projectNormalizationNotice, type NormalizationByTab,
 } from "./normalizationState"
@@ -48,6 +49,7 @@ export interface DocumentViewsDeps {
   readonly store: DocumentStore
   readonly registry: EditorRegistry
   readonly documentScaleRegistry: DocumentScaleRegistry
+  readonly documentIndex: DocumentIndexClient
   readonly editorStatusStore: EditorStatusStore
   readonly recoveryWriter: RecoveryWriter
   readonly getSettings: () => UserSettings
@@ -63,8 +65,7 @@ export interface DocumentViewsDeps {
   readonly commitNormalization: (next: NormalizationByTab) => void
   /** Drops one tab's outline cache (a reload restarts its version at 0). */
   readonly invalidateOutline: (tabId: number) => void
-  /** Advances tracked outline heading positions through an incoming edit. */
-  readonly mapOutlineChanges?: (tabId: number, changes: ChangeDesc) => void
+  readonly mapOutlineChanges?: (tabId: number, version: number, changes: ChangeDesc) => void
   /** Pending line jump / focus requests handed over once the target view is active. */
   readonly pendingJump: { current: PendingJumpTarget | null }
   readonly pendingFocus: { current: boolean }
@@ -97,13 +98,35 @@ export interface DocumentViews {
 }
 
 export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
-  const { store, registry, documentScaleRegistry, services } = deps
+  const { store, registry, documentScaleRegistry, documentIndex, services } = deps
+
+  const readTabDoc = (tabId: number): Text | string | null => {
+    const viewDoc = registry.getView(tabId)?.state.doc
+    if (viewDoc && typeof (viewDoc as { sliceString?: unknown }).sliceString === "function") {
+      return viewDoc
+    }
+    if (viewDoc) return flattenDoc(viewDoc)
+    return store.docs().has(tabId) ? store.getTabDoc(tabId) : null
+  }
+
+  const syncIndexOpen = (tabId: number, documentId: number, doc: Text | string): void => {
+    documentIndex.openDocument({
+      tabId,
+      documentId,
+      version: store.getDocVersion(tabId),
+      doc,
+      active: store.getWorkspace().activeId === tabId,
+      includeStats: !documentScaleRegistry.isSafeMode(tabId),
+      readDoc: () => readTabDoc(tabId),
+    })
+  }
 
   const syncDoc = (value: string, tabId = store.getWorkspace().activeId): void => {
     store.setTabDoc(tabId, value)
     // Re-classify from the live line count; unchanged tiers neither dispatch nor
     // publish a notice.
     deps.applyScalePolicy.refresh(registry.getView(tabId), tabId)
+    documentIndex.setIncludeStats(tabId, !documentScaleRegistry.isSafeMode(tabId))
   }
 
   const saveRecovery = (tab: EditorSession, contents: string): void => {
@@ -133,10 +156,35 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     const tab = store.getWorkspace().tabs.find(item => item.id === update.tabId)
     if (!tab || tab.documentId !== update.documentId) return
     if (update.docChanged) {
-      if (update.changes) deps.mapOutlineChanges?.(update.tabId, update.changes)
-      // Version is the outline/find cache axis: selection-only updates do not
-      // invalidate an outline.
       store.bumpDocVersion(update.tabId)
+      const nextVersion = store.getDocVersion(update.tabId)
+      if (update.changes) deps.mapOutlineChanges?.(update.tabId, nextVersion, update.changes)
+      const isActive = store.getWorkspace().activeId === update.tabId
+      const includeStats = !documentScaleRegistry.isSafeMode(update.tabId)
+      if (update.changeSet) {
+        documentIndex.applyChanges({
+          tabId: update.tabId,
+          documentId: update.documentId,
+          version: nextVersion,
+          changes: update.changeSet,
+          active: isActive,
+          includeStats,
+          readDoc: () => readTabDoc(update.tabId),
+        })
+      } else {
+        const currentDoc = readTabDoc(update.tabId)
+        if (currentDoc !== null) {
+          documentIndex.replaceDocument({
+            tabId: update.tabId,
+            documentId: update.documentId,
+            version: nextVersion,
+            doc: currentDoc,
+            active: isActive,
+            includeStats,
+            readDoc: () => readTabDoc(update.tabId),
+          })
+        }
+      }
       materializer.queue(update.tabId)
     }
     deps.commitNormalization(projectNormalizationNotice(
@@ -207,6 +255,11 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       readOnly,
       performancePolicy: documentScaleRegistry.performancePolicy(tabId),
       onInspectMedia: target => { if (isActiveBinding()) deps.onInspectMedia?.(target) },
+      getDocumentIndexSnapshot: () => {
+        const indexed = documentIndex.getSnapshot(tabId)
+        return indexed && indexed.documentId === documentId ? indexed.snapshot : null
+      },
+      mapDocumentIndexPosition: pos => documentIndex.mapSnapshotPosition(tabId, pos),
     }
   }
 
@@ -243,6 +296,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       deps.commitNormalization(clearTabNormalization(store.getNormalizationByTab(), committed.id))
       store.setDocVersion(committed.id, 0)
       deps.invalidateOutline(committed.id)
+      syncIndexOpen(committed.id, committed.documentId, docText ?? contents)
       registry.discardDetachedState(committed.id)
       documentScaleRegistry.takeText(committed.id)
       documentScaleRegistry.resetLiveBytes(committed.id)
@@ -279,6 +333,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     // cannot overwrite it (Spec 05a).
     materializer.discard(nextSession.id)
     syncDoc(contents, nextSession.id)
+    syncIndexOpen(nextSession.id, nextSession.documentId, readTabDoc(nextSession.id) ?? contents)
     return true
   }
 
@@ -290,19 +345,16 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       // An evicted view is rebuilt on activation, not here, so a background
       // eviction cannot be undone by an unrelated workspace commit.
       if (registry.isEvicted(tab.id)) continue
+      const stagedText = documentScaleRegistry.takeText(tab.id)
+      const initialContents = store.getTabDoc(tab.id)
       const view = createEditor(
         el,
-        // Streaming open's staged Text is consumed here for a fresh large tab.
-        editorOptions(
-          store.getTabDoc(tab.id),
-          tab.id,
-          tab.documentId,
-          documentScaleRegistry.takeText(tab.id),
-        ),
+        editorOptions(initialContents, tab.id, tab.documentId, stagedText),
       )
       registry.add(tab.id, view)
       if (tab.id === store.getWorkspace().activeId) registry.setActiveView(tab.id)
       deps.applyScalePolicy(view, tab.id)
+      syncIndexOpen(tab.id, tab.documentId, stagedText ?? initialContents)
     }
     jumpPending()
     focusPendingEditor()

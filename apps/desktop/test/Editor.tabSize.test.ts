@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view"
 import { createEditor, setEditorTabSize } from "../src/Editor"
 import { createEditorRegistry } from "../src/editorRegistry"
 import { createDocumentStore } from "../src/documentStore"
+import { createDocumentIndexClient } from "../src/documentIndexClient"
 import { createDocumentScaleRegistry } from "../src/documentScaleRegistry"
 import { createEditorScalePolicyApplier } from "../src/editorScalePolicy"
 import { createEditorStatusStore } from "../src/editorStatusStore"
@@ -111,6 +112,7 @@ describe("editor tabSize hot-swap", () => {
       store,
       registry,
       documentScaleRegistry: scaleRegistry,
+      documentIndex: createDocumentIndexClient({ coalesceMs: 0 }),
       editorStatusStore: createEditorStatusStore(),
       recoveryWriter: createRecoveryWriter(),
       getSettings: () => currentSettings,

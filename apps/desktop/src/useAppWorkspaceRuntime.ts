@@ -6,9 +6,10 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { Text } from "@codemirror/state"
-import type { MediaInspectTarget } from "@omd/engine"
+import { setExternalReferences, type MediaInspectTarget } from "@omd/engine"
 import type { EditorStatusStore } from "./editorStatusStore"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
+import type { DocumentIndexClient } from "./documentIndexClient"
 import { createEditorScalePolicyApplier } from "./editorScalePolicy"
 import type { DocumentStore } from "./documentStore"
 import type { EditorRegistry } from "./editorRegistry"
@@ -39,6 +40,7 @@ export interface AppWorkspaceRuntimeInput {
   readonly store: DocumentStore
   readonly registry: EditorRegistry
   readonly documentScaleRegistry: DocumentScaleRegistry
+  readonly documentIndex: DocumentIndexClient
   readonly editorStatusStore: EditorStatusStore
   readonly outlineController: OutlineController
   readonly recoveryWriter: RecoveryWriter
@@ -62,6 +64,7 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     store,
     registry,
     documentScaleRegistry,
+    documentIndex,
     editorStatusStore,
     outlineController,
     recoveryWriter,
@@ -186,6 +189,7 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     store,
     registry,
     documentScaleRegistry,
+    documentIndex,
     editorStatusStore,
     recoveryWriter,
     getSettings: () => settingsRef.current,
@@ -199,7 +203,7 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     commitWorkspace,
     commitNormalization,
     invalidateOutline: tabId => outlineController.invalidate(tabId),
-    mapOutlineChanges: (tabId, changes) => outlineController.mapChanges(tabId, changes),
+    mapOutlineChanges: (tabId, version, changes) => outlineController.mapChanges(tabId, version, changes),
     pendingJump: pendingJumpRef,
     pendingFocus: pendingFocusRef,
     materializeDelayMs: docMaterializeMs,
@@ -213,6 +217,7 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     registry,
     views,
     documentScaleRegistry,
+    documentIndex,
     recoveryWriter,
     tabSaveQueues: tabSaveQueuesRef.current,
     getOpenCoordinator: () => openCoordinatorRef.current!,
@@ -220,7 +225,6 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     commitNormalization,
     commitSaveState,
     invalidateOutline: tabId => outlineController.invalidate(tabId),
-    refreshOutline: view => outlineController.refresh(view),
     applyScalePolicy: applyDocumentScalePolicy,
     reportError: reportUserError,
     setOpeningLabel,
@@ -234,11 +238,29 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
   activateTabRef.current = tabs.activateTab
   requestCloseTabRef.current = tabs.requestCloseTab
 
-  // A dirty tab arms its own timer (one per tab), so leaving it for another tab
-  // can no longer cancel its pending autosave.
   useEffect(() => {
     for (const tabId of dirtyIds) autosave.schedule(tabId)
   }, [dirtyIds, autosave])
+
+  useEffect(() => {
+    return documentIndex.onReferencesReady(event => {
+      const tab = store.getWorkspace().tabs.find(item => item.id === event.tabId)
+      if (!tab || tab.documentId !== event.documentId) return
+      if (store.getDocVersion(event.tabId) !== event.version) return
+      const view = registry.getView(event.tabId)
+      if (!view) return
+      try {
+        view.dispatch({
+          effects: setExternalReferences.of({
+            docLength: event.docLength,
+            definitions: event.references,
+          }),
+        })
+      } catch {
+        /* fake views without CM referenceIndexField */
+      }
+    })
+  }, [documentIndex, store, registry])
 
   const adoptRecovery = useMemo(() => createRecoveryAdopter({
     getWorkspace: () => store.getWorkspace(),

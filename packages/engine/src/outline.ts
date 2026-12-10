@@ -1,13 +1,8 @@
 import { syntaxTree } from "@codemirror/language"
 import type { EditorState } from "@codemirror/state"
+import { HEADING_LEVEL } from "./documentIndex/extract"
 import { headingPlainText, isEffectiveHeading } from "./semantic/heading"
 import { editorReferenceContext } from "./semantic/references"
-
-const HEADING_LEVEL: Record<string, number> = {
-  ATXHeading1: 1, ATXHeading2: 2, ATXHeading3: 3,
-  ATXHeading4: 4, ATXHeading5: 5, ATXHeading6: 6,
-  SetextHeading1: 1, SetextHeading2: 2,
-}
 
 export interface OutlineItem {
   level: number
@@ -38,7 +33,7 @@ export function collectOutline(state: EditorState): OutlineItem[] {
  * ordered output that is the deepest enclosing heading (VS Code / Typora
  * outline semantics); array order is not assumed, only scanned.
  */
-export function outlineCurrentIndex(items: OutlineItem[], pos: number): number {
+export function outlineCurrentIndex(items: readonly OutlineItem[], pos: number): number {
   let current = -1
   for (let i = 0; i < items.length; i++) {
     if (items[i].from <= pos) current = i

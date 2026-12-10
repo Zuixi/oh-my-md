@@ -44,6 +44,25 @@ export const LARGE_DOC_LINES = 30000
 export const SAFE_MODE_LINES = 50000
 
 export { collectOutline, outlineCurrentIndex, type OutlineItem } from "./outline"
+export {
+  DEFAULT_MAX_INDEXED_CHARS,
+  DEFAULT_MAX_INDEXED_DOCS,
+  DEFAULT_PARSE_SLICE_MS,
+  EMPTY_DOCUMENT_INDEX_SNAPSHOT,
+  createDocumentIndexEngine,
+  extractDocumentIndexSnapshot,
+  findAnchorPosition,
+  findFootnoteDefinitionPosition,
+  findFootnoteReferencePosition,
+  sameDocumentStats,
+  sameOutlineHeadings,
+  type DocumentIndexEngine,
+  type DocumentIndexSnapshot,
+  type DocumentIndexStepResult,
+  type FootnoteEntry,
+  type HtmlAnchor,
+  type OutlineHeading,
+} from "./documentIndex/index"
 export { codeHighlightStyle } from "./highlight/codeHighlight"
 export { exportHtml, exportRichHtml, type ExportRichHtmlOptions } from "./export/html"
 export {
@@ -108,10 +127,14 @@ export { applyToggle, isLivePreview, setLivePreview } from "./modes/livePreview"
 export {
   editorReferenceContext,
   referenceIndexExtension,
+  setExternalReferences,
   snapshotReferenceContext,
   stringReferenceContext,
+  type ExternalReferencesPayload,
   type MarkdownReferenceContext,
   type MarkdownSlice,
+  type ReferenceDefinition,
+  type ReferenceTarget,
 } from "./semantic/references"
 export { linkParts, type LinkParts } from "./semantic/link"
 export { imageParts, type ImageParts } from "./semantic/image"
@@ -134,7 +157,7 @@ export {
 } from "./format/codeLines"
 export { continueFence, continueFenceSpec, fenceKeymap, isUnclosedFenceLine } from "./format/fences"
 export { tableKeymap } from "./format/tableKeymap"
-export { documentStats, type DocumentStats } from "./stats"
+export { documentStats, documentStatsForText, type DocumentStats } from "./stats"
 export { buildTextFromChunks, createTextAssembler, type ChunkedTextAssembler } from "./docText"
 export {
   insertLink,

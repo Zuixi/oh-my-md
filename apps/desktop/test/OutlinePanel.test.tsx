@@ -6,9 +6,8 @@ import type { OutlineItem } from "@omd/engine"
 import { createDocumentStore } from "../src/documentStore"
 import { createEditor } from "../src/Editor"
 import { createEditorStatusStore } from "../src/editorStatusStore"
-import { createOutlineController, OUTLINE_DEBOUNCE_MS, useOutlineItems, type OutlineController } from "../src/outlineController"
-import type { DocumentScaleRegistry } from "../src/documentScaleRegistry"
-import type { EditorRegistry } from "../src/editorRegistry"
+import { INDEX_CHANGE_COALESCE_MS, createDocumentIndexClient } from "../src/documentIndexClient"
+import { createOutlineController, useOutlineItems, type OutlineController } from "../src/outlineController"
 import { OutlineList, OutlinePanel } from "../src/OutlinePanel"
 import { createWorkspace } from "../src/workspace"
 
@@ -214,18 +213,14 @@ describe("OutlinePanel stays stable while typing above a heading", () => {
     ].join("\n")
 
     const docStore = createDocumentStore(createWorkspace())
-    const tabId = docStore.getWorkspace().activeId
+    const active = docStore.getActiveSession()
+    const tabId = active.id
     const statusStore = createEditorStatusStore()
+    const documentIndex = createDocumentIndexClient()
     let view!: EditorView
-    const registry = {
-      getView: (id: number) => (id === tabId ? view : undefined),
-      getActiveView: () => view,
-    } as unknown as EditorRegistry
-    const scale = { isSafeMode: () => false } as unknown as DocumentScaleRegistry
     const controller = createOutlineController({
       store: docStore,
-      registry,
-      documentScaleRegistry: scale,
+      documentIndex,
     })
 
     const host = document.createElement("div")
@@ -233,21 +228,40 @@ describe("OutlinePanel stays stable while typing above a heading", () => {
     view = createEditor(host, {
       doc,
       tabId,
-      documentId: 1,
+      documentId: active.documentId,
       getDocPath: () => null,
-      getDocumentId: () => 1,
+      getDocumentId: () => active.documentId,
       onDocumentUpdate: update => {
         if (update.docChanged) {
-          if (update.changes) controller.mapChanges(update.tabId, update.changes)
           docStore.bumpDocVersion(update.tabId)
+          const nextVersion = docStore.getDocVersion(update.tabId)
+          if (update.changes) controller.mapChanges(update.tabId, nextVersion, update.changes)
+          if (update.changeSet) {
+            documentIndex.applyChanges({
+              tabId: update.tabId,
+              documentId: update.documentId,
+              version: nextVersion,
+              changes: update.changeSet,
+              active: true,
+              readDoc: () => view.state.doc,
+            })
+          }
         }
       },
       onStatusChange: status => statusStore.publish(status),
       onError: vi.fn(),
     })
 
+    documentIndex.openDocument({
+      tabId,
+      documentId: active.documentId,
+      version: 0,
+      doc: view.state.doc,
+      active: true,
+      readDoc: () => view.state.doc,
+    })
     controller.setPanelOpen(true)
-    controller.refresh(view)
+    vi.advanceTimersByTime(10)
     const commits = vi.fn()
     const onJump = vi.fn()
     render(
@@ -296,7 +310,7 @@ describe("OutlinePanel stays stable while typing above a heading", () => {
     expect(currentItem()?.textContent).toBe("秒拍模式")
 
     // After the debounce settles, the section must still be the first heading.
-    act(() => { vi.advanceTimersByTime(OUTLINE_DEBOUNCE_MS + 10) })
+    act(() => { vi.advanceTimersByTime(INDEX_CHANGE_COALESCE_MS + 20) })
     expect(currentItem()?.textContent).toBe("秒拍模式")
 
     // Pressing Enter at the start of the second heading keeps the caret in that section.
@@ -314,11 +328,13 @@ describe("OutlinePanel stays stable while typing above a heading", () => {
     expect(currentItem()?.textContent).toBe("Dashcam 架构设计调整")
 
     controller.dispose()
+    documentIndex.dispose()
     view.destroy()
     host.remove()
   })
 
   it("renders full visible heading text in the outline for headings containing escapes and inline syntax", () => {
+    vi.useFakeTimers()
     const doc = [
       "## First, pick where your agents live",
       "",
@@ -328,18 +344,14 @@ describe("OutlinePanel stays stable while typing above a heading", () => {
     ].join("\n")
 
     const docStore = createDocumentStore(createWorkspace())
-    const tabId = docStore.getWorkspace().activeId
+    const active = docStore.getActiveSession()
+    const tabId = active.id
     const statusStore = createEditorStatusStore()
+    const documentIndex = createDocumentIndexClient({ coalesceMs: 0 })
     let view!: EditorView
-    const registry = {
-      getView: (id: number) => (id === tabId ? view : undefined),
-      getActiveView: () => view,
-    } as unknown as EditorRegistry
-    const scale = { isSafeMode: () => false } as unknown as DocumentScaleRegistry
     const controller = createOutlineController({
       store: docStore,
-      registry,
-      documentScaleRegistry: scale,
+      documentIndex,
     })
 
     const host = document.createElement("div")
@@ -347,16 +359,23 @@ describe("OutlinePanel stays stable while typing above a heading", () => {
     view = createEditor(host, {
       doc,
       tabId,
-      documentId: 1,
+      documentId: active.documentId,
       getDocPath: () => null,
-      getDocumentId: () => 1,
+      getDocumentId: () => active.documentId,
       onDocumentUpdate: vi.fn(),
       onStatusChange: status => statusStore.publish(status),
       onError: vi.fn(),
     })
 
+    documentIndex.openDocument({
+      tabId,
+      documentId: active.documentId,
+      version: 0,
+      doc: view.state.doc,
+      active: true,
+    })
     controller.setPanelOpen(true)
-    controller.refresh(view)
+    vi.advanceTimersByTime(10)
     const onJump = vi.fn()
     render(
       <ConnectedOutlinePanel
@@ -375,7 +394,26 @@ describe("OutlinePanel stays stable while typing above a heading", () => {
     expect(onJump).toHaveBeenCalledWith(doc.indexOf("## 3\\. Write your own skills"))
 
     controller.dispose()
+    documentIndex.dispose()
     view.destroy()
     host.remove()
+  })
+
+  it("renders a degraded error message with a Retry button when indexing fails with no items", () => {
+    const statusStore = createEditorStatusStore()
+    const onRetry = vi.fn()
+    render(
+      <OutlinePanel
+        items={[]}
+        error="parse error"
+        onRetry={onRetry}
+        statusStore={statusStore}
+        onJump={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole("status").textContent).toContain("Outline unavailable")
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 })

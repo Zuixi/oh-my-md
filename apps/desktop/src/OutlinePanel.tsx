@@ -5,7 +5,9 @@ import { useT } from "./i18n"
 import type { EditorStatusStore } from "./editorStatusStore"
 
 export function OutlinePanel(props: {
-  items: OutlineItem[]
+  items: readonly OutlineItem[]
+  error?: string | null
+  onRetry?: () => void
   resolveCurrentIndex?: (head: number) => number
   mapOffset?: (from: number) => number
   statusStore: EditorStatusStore
@@ -17,15 +19,26 @@ export function OutlinePanel(props: {
   return (
     <aside className="outline">
       <div className="sidebar-title">{t("outline.title")}</div>
-      <div ref={revealRef}>
-        <OutlineList
-          items={props.items}
-          resolveCurrentIndex={props.resolveCurrentIndex}
-          mapOffset={props.mapOffset}
-          statusStore={props.statusStore}
-          onJump={props.onJump}
-        />
-      </div>
+      {props.error && props.items.length === 0 ? (
+        <div className="outline-error" role="status">
+          <span>{t("outline.error")}</span>
+          {props.onRetry ? (
+            <button type="button" className="outline-retry-btn" onClick={props.onRetry}>
+              {t("outline.retry")}
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <div ref={revealRef}>
+          <OutlineList
+            items={props.items}
+            resolveCurrentIndex={props.resolveCurrentIndex}
+            mapOffset={props.mapOffset}
+            statusStore={props.statusStore}
+            onJump={props.onJump}
+          />
+        </div>
+      )}
     </aside>
   )
 }
@@ -39,7 +52,7 @@ export function OutlinePanel(props: {
  * index, so a snapshot that maps to the same section commits nothing.
  */
 function useCurrentOutlineIndex(
-  items: OutlineItem[],
+  items: readonly OutlineItem[],
   store: EditorStatusStore,
   resolveCurrentIndex?: (head: number) => number,
 ): number {
@@ -62,7 +75,7 @@ function useCurrentOutlineIndex(
  * panel scroll — untouched; same pattern as FileTree's active-row reveal.
  */
 function useCurrentReveal(
-  items: OutlineItem[],
+  items: readonly OutlineItem[],
   store: EditorStatusStore,
   revealRef: React.RefObject<HTMLDivElement | null>,
   resolveCurrentIndex?: (head: number) => number,
@@ -86,7 +99,7 @@ function useCurrentReveal(
  * not update current (documented in docs/manual-qa.md).
  */
 export function OutlineList(props: {
-  items: OutlineItem[]
+  items: readonly OutlineItem[]
   resolveCurrentIndex?: (head: number) => number
   mapOffset?: (from: number) => number
   statusStore: EditorStatusStore

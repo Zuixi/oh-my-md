@@ -2,6 +2,12 @@
   "name": "@omd/engine",
   "private": true,
   "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./document-index": "./src/documentIndex/index.ts",
+    "./src/decorations/build": "./src/decorations/build.ts",
+    "./src/decorations/widgets/table": "./src/decorations/widgets/table.ts"
+  },
   "scripts": {
     "test": "tsc --noEmit && vitest run",
     "bench": "vitest bench --run --reporter=verbose",

@@ -1,6 +1,7 @@
 import { Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { describe, expect, it, vi } from "vitest"
+import { createDocumentIndexClient } from "../src/documentIndexClient"
 import { createDocumentScaleRegistry } from "../src/documentScaleRegistry"
 import { createDocumentStore } from "../src/documentStore"
 import { createDocumentViews, type PendingJumpTarget } from "../src/documentViews"
@@ -42,6 +43,7 @@ describe("documentViews resetTabDocument safe-mode latch", () => {
       store,
       registry,
       documentScaleRegistry: scaleRegistry,
+      documentIndex: createDocumentIndexClient({ coalesceMs: 0 }),
       editorStatusStore: statusStore,
       recoveryWriter: createRecoveryWriter(),
       getSettings: () => DEFAULT_SETTINGS,
@@ -114,6 +116,7 @@ describe("documentViews resetTabDocument safe-mode latch", () => {
       store,
       registry,
       documentScaleRegistry: scaleRegistry,
+      documentIndex: createDocumentIndexClient({ coalesceMs: 0 }),
       editorStatusStore: createEditorStatusStore(),
       recoveryWriter: createRecoveryWriter(),
       getSettings: () => DEFAULT_SETTINGS,
@@ -194,6 +197,7 @@ describe("documentViews resetTabDocument safe-mode latch", () => {
       store,
       registry,
       documentScaleRegistry: scaleRegistry,
+      documentIndex: createDocumentIndexClient({ coalesceMs: 0 }),
       editorStatusStore: createEditorStatusStore(),
       recoveryWriter: createRecoveryWriter(),
       getSettings: () => DEFAULT_SETTINGS,
