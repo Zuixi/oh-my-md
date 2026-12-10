@@ -92,6 +92,7 @@ export interface TabTrack {
   resyncedVersion: number
   resyncAttempts: number
   fallbackRetriedVersion: number
+  reportedErrorVersion: number
 }
 
 export function createTabTrack(
@@ -114,6 +115,79 @@ export function createTabTrack(
     resyncedVersion: -1,
     resyncAttempts: 0,
     fallbackRetriedVersion: -1,
+    reportedErrorVersion: -1,
+  }
+}
+
+export function clearTrackTimer(track: TabTrack): void {
+  if (track.coalesceTimer !== null) {
+    clearTimeout(track.coalesceTimer)
+    track.coalesceTimer = null
+  }
+}
+
+export function queueTrackChanges(track: TabTrack, changes: ChangeSet): void {
+  if (track.pendingReplace !== null) {
+    const doc = track.readDoc?.()
+    if (doc !== null && doc !== undefined) track.pendingReplace = doc
+    return
+  }
+  if (track.pendingChanges === null) {
+    track.pendingChanges = changes
+    return
+  }
+  if (track.pendingChanges.newLength === changes.length) {
+    track.pendingChanges = track.pendingChanges.compose(changes)
+    return
+  }
+  track.pendingChanges = null
+  const doc = track.readDoc?.()
+  if (doc !== null && doc !== undefined) track.pendingReplace = doc
+}
+
+export interface IndexSubscriptionHub {
+  readonly notifyTab: (tabId: number) => void
+  readonly notifyReferences: (event: ReferencesReadyEvent) => void
+  readonly subscribe: (listener: () => void) => () => void
+  readonly subscribeTab: (tabId: number, listener: () => void) => () => void
+  readonly onReferencesReady: (listener: (event: ReferencesReadyEvent) => void) => () => void
+}
+
+export function createIndexSubscriptionHub(): IndexSubscriptionHub {
+  const listeners = new Set<() => void>()
+  const tabListeners = new Map<number, Set<() => void>>()
+  const referenceListeners = new Set<(event: ReferencesReadyEvent) => void>()
+
+  return {
+    notifyTab: tabId => {
+      for (const listener of [...listeners]) listener()
+      const scoped = tabListeners.get(tabId)
+      if (!scoped) return
+      for (const listener of [...scoped]) listener()
+    },
+    notifyReferences: event => {
+      for (const listener of [...referenceListeners]) listener(event)
+    },
+    subscribe: listener => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    subscribeTab: (tabId, listener) => {
+      let set = tabListeners.get(tabId)
+      if (!set) {
+        set = new Set()
+        tabListeners.set(tabId, set)
+      }
+      set.add(listener)
+      return () => {
+        set?.delete(listener)
+        if (set?.size === 0) tabListeners.delete(tabId)
+      }
+    },
+    onReferencesReady: listener => {
+      referenceListeners.add(listener)
+      return () => { referenceListeners.delete(listener) }
+    },
   }
 }
 

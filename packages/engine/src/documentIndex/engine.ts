@@ -2,6 +2,11 @@ import { ChangeSet, type Text } from "@codemirror/state"
 import { TreeFragment, type ChangedRange, type PartialParse, type Tree } from "@lezer/common"
 import { markdownStructureParser } from "../parse/markdownStructure"
 import { extractDocumentIndexSnapshot } from "./extract"
+import {
+  resolveIncrementalStats,
+  updateIncrementalStats,
+  type IncrementalStatsState,
+} from "./incrementalStats"
 import { TextInput } from "./textInput"
 import type { DocumentIndexSnapshot } from "./types"
 
@@ -16,6 +21,7 @@ interface IndexedEntry {
   fragments: readonly TreeFragment[]
   pendingParse: PartialParse | null
   snapshot: DocumentIndexSnapshot | null
+  statsCache: IncrementalStatsState | null
   lastTouched: number
 }
 
@@ -92,6 +98,11 @@ export function createDocumentIndexEngine(options?: {
     entry.pendingParse = null
     entry.snapshot = extractDocumentIndexSnapshot(tree, entry.doc, {
       includeStats: entry.includeStats,
+      computeStats: bodyStart => {
+        const resolved = resolveIncrementalStats(entry.statsCache, entry.doc, bodyStart)
+        entry.statsCache = resolved.state
+        return resolved.stats
+      },
     })
     return entry.snapshot
   }
@@ -108,6 +119,7 @@ export function createDocumentIndexEngine(options?: {
       fragments: [],
       pendingParse: null,
       snapshot: null,
+      statsCache: null,
       lastTouched: ++touchClock,
     }
     entries.set(key, entry)
@@ -130,15 +142,21 @@ export function createDocumentIndexEngine(options?: {
     if (statsToggled) {
       entry.includeStats = changeOptions.includeStats!
       entry.snapshot = null
+      if (!entry.includeStats) entry.statsCache = null
     }
     if (changes.empty) return true
     const changedRanges: ChangedRange[] = []
     changes.iterChangedRanges((fromA, toA, fromB, toB) => {
       changedRanges.push({ fromA, toA, fromB, toB })
     })
-    totalChars -= entry.doc.length
-    entry.doc = changes.apply(entry.doc)
-    totalChars += entry.doc.length
+    const oldDoc = entry.doc
+    const nextDoc = changes.apply(oldDoc)
+    totalChars -= oldDoc.length
+    entry.doc = nextDoc
+    totalChars += nextDoc.length
+    entry.statsCache = entry.includeStats && entry.statsCache
+      ? updateIncrementalStats(entry.statsCache, oldDoc, nextDoc, changes)
+      : null
     entry.fragments = entry.fragments.length > 0
       ? TreeFragment.applyChanges(entry.fragments, changedRanges)
       : []
@@ -154,6 +172,7 @@ export function createDocumentIndexEngine(options?: {
     touch(entry)
     if (entry.includeStats === includeStats) return false
     entry.includeStats = includeStats
+    if (!includeStats) entry.statsCache = null
     entry.snapshot = null
     return true
   }

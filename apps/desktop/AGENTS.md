@@ -16,7 +16,7 @@ apps/desktop/
 │   ├── appTabs.ts               # activate/lazy-load/new/close tab lifecycle
 │   ├── autosaveScheduler.ts     # One autosave timer per tab (never per active tab)
 │   ├── outlineController.ts     # Pure DocumentIndex subscriber + hover preview + degraded error/retry + O(1) offset mapping
-│   ├── documentIndex.worker.ts · documentIndexClient.ts  # Off-thread whole-doc incremental Markdown index (defer >2MiB on open/growth, resume on shrink or ensureIndexed)
+│   ├── documentIndexHandler.ts · documentIndex.worker.ts · documentIndexClient.ts  # Off-thread whole-doc incremental Markdown index (shared worker/fallback handler, defer >2MiB on open/growth, resume on shrink or ensureIndexed)
 │   ├── useDocumentCoordinators.ts · useAppWorkspaceRuntime.ts  # Save/open/tree/commands · runtime refs/views/tabs/autosave
 │   ├── useAppLifecycleEffects.ts · useAppChrome.ts · useShellEffects.ts  # Startup/updates/session · UI state · appearance effects
 │   ├── useDocumentStats.ts · useSnapshotHistory.ts · useWorkspaceWatcher.ts · useGlobalShortcuts.ts

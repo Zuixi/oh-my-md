@@ -1,9 +1,7 @@
-import type { Text } from "@codemirror/state"
 import {
-  DEFAULT_PARSE_SLICE_MS,
-  createDocumentIndexEngine,
-  createTextAssembler,
-} from "@omd/engine"
+  createDocumentIndexWorkerHandler,
+  type DocumentIndexWorkerHandlerOptions,
+} from "./documentIndexHandler"
 import type {
   DocumentIndexWorkerRequest,
   DocumentIndexWorkerResponse,
@@ -16,207 +14,49 @@ export interface DocumentIndexWorkerLike {
   terminate(): void
 }
 
-export function createInProcessIndexWorker(): DocumentIndexWorkerLike {
-  const engine = createDocumentIndexEngine()
-  const metaByTab = new Map<number, { documentId: number; version: number; dirty: boolean }>()
-  const stagedByTab = new Map<number, {
-    documentId: number
-    version: number
-    includeStats: boolean
-    assembler: ReturnType<typeof createTextAssembler>
-  }>()
-  let timer: ReturnType<typeof setTimeout> | null = null
-  let activeTabId: number | null = null
+export function createInProcessIndexWorker(
+  options?: DocumentIndexWorkerHandlerOptions,
+): DocumentIndexWorkerLike {
   let terminated = false
+  let inPostMessage = false
+  const pendingEmits = new Set<ReturnType<typeof setTimeout>>()
 
-  const emit = (response: DocumentIndexWorkerResponse): void => {
+  const deliver = (response: DocumentIndexWorkerResponse): void => {
     if (terminated) return
     adapter.onmessage?.({ data: response } as MessageEvent<DocumentIndexWorkerResponse>)
   }
 
-  const pickDirty = (): number | null => {
-    if (activeTabId !== null && metaByTab.get(activeTabId)?.dirty) return activeTabId
-    for (const [tabId, meta] of metaByTab) {
-      if (meta.dirty) return tabId
+  const handler = createDocumentIndexWorkerHandler(response => {
+    if (terminated) return
+    // Defer responses triggered inside postMessage so fallback matches real Worker async isolation.
+    if (inPostMessage) {
+      const timer = setTimeout(() => {
+        pendingEmits.delete(timer)
+        deliver(response)
+      }, 0)
+      pendingEmits.add(timer)
+      return
     }
-    return null
-  }
-
-  const schedule = (): void => {
-    if (terminated || timer !== null) return
-    timer = setTimeout(() => {
-      timer = null
-      if (terminated) return
-      const tabId = pickDirty()
-      if (tabId === null) return
-      const meta = metaByTab.get(tabId)
-      if (!meta) return
-      const result = engine.step(String(tabId), DEFAULT_PARSE_SLICE_MS)
-      if (result.kind === "ready") {
-        meta.dirty = false
-        emit({
-          type: "snapshot",
-          tabId,
-          documentId: meta.documentId,
-          version: meta.version,
-          snapshot: result.snapshot,
-        })
-      } else if (result.kind === "missing") {
-        meta.dirty = false
-        emit({
-          type: "resyncNeeded",
-          tabId,
-          documentId: meta.documentId,
-          version: meta.version,
-        })
-      }
-      if (pickDirty() !== null) schedule()
-    }, 0)
-  }
-
-  const openText = (
-    tabId: number,
-    documentId: number,
-    version: number,
-    doc: Text,
-    priority: boolean,
-    includeStats: boolean,
-  ): void => {
-    stagedByTab.delete(tabId)
-    if (priority) activeTabId = tabId
-    engine.open(String(tabId), doc, { includeStats })
-    metaByTab.set(tabId, { documentId, version, dirty: true })
-    schedule()
-  }
+    deliver(response)
+  }, options)
 
   const adapter: DocumentIndexWorkerLike = {
     onmessage: null,
     onerror: null,
     postMessage(request) {
       if (terminated) return
-      switch (request.type) {
-        case "open": {
-          const assembler = createTextAssembler()
-          assembler.push(request.text)
-          openText(
-            request.tabId,
-            request.documentId,
-            request.version,
-            assembler.finish(),
-            request.priority,
-            request.includeStats,
-          )
-          return
-        }
-        case "openStart":
-          if (request.priority) activeTabId = request.tabId
-          stagedByTab.set(request.tabId, {
-            documentId: request.documentId,
-            version: request.version,
-            includeStats: request.includeStats,
-            assembler: createTextAssembler(),
-          })
-          return
-        case "openChunk": {
-          const staged = stagedByTab.get(request.tabId)
-          if (staged && staged.documentId === request.documentId) staged.assembler.push(request.chunk)
-          return
-        }
-        case "openEnd": {
-          const staged = stagedByTab.get(request.tabId)
-          if (!staged || staged.documentId !== request.documentId) return
-          openText(
-            request.tabId,
-            request.documentId,
-            request.version,
-            staged.assembler.finish(),
-            request.priority,
-            staged.includeStats,
-          )
-          return
-        }
-        case "change": {
-          if (request.priority) activeTabId = request.tabId
-          const meta = metaByTab.get(request.tabId)
-          if (
-            !meta
-            || meta.documentId !== request.documentId
-            || !engine.applyChanges(
-              String(request.tabId),
-              request.changesJson,
-              { includeStats: request.includeStats },
-            )
-          ) {
-            emit({
-              type: "resyncNeeded",
-              tabId: request.tabId,
-              documentId: request.documentId,
-              version: request.version,
-            })
-            return
-          }
-          meta.version = request.version
-          meta.dirty = true
-          schedule()
-          return
-        }
-        case "setIncludeStats": {
-          if (request.priority) activeTabId = request.tabId
-          const meta = metaByTab.get(request.tabId)
-          if (!meta || meta.documentId !== request.documentId || !engine.has(String(request.tabId))) {
-            emit({
-              type: "resyncNeeded",
-              tabId: request.tabId,
-              documentId: request.documentId,
-              version: request.version,
-            })
-            return
-          }
-          if (engine.setIncludeStats(String(request.tabId), request.includeStats)) {
-            meta.dirty = true
-            schedule()
-          }
-          return
-        }
-        case "prioritize": {
-          activeTabId = request.tabId
-          const meta = metaByTab.get(request.tabId)
-          if (
-            request.documentId !== undefined
-            && request.version !== undefined
-            && (
-              !meta
-              || meta.documentId !== request.documentId
-              || meta.version !== request.version
-              || !engine.has(String(request.tabId))
-            )
-          ) {
-            emit({
-              type: "resyncNeeded",
-              tabId: request.tabId,
-              documentId: request.documentId,
-              version: request.version,
-            })
-            return
-          }
-          if (meta?.dirty) schedule()
-          return
-        }
-        case "close":
-          stagedByTab.delete(request.tabId)
-          metaByTab.delete(request.tabId)
-          engine.remove(String(request.tabId))
-          if (activeTabId === request.tabId) activeTabId = null
-          return
+      inPostMessage = true
+      try {
+        handler.handleMessage(request)
+      } finally {
+        inPostMessage = false
       }
     },
     terminate() {
       terminated = true
-      if (timer !== null) clearTimeout(timer)
-      timer = null
-      stagedByTab.clear()
-      metaByTab.clear()
-      engine.clear()
+      for (const timer of pendingEmits) clearTimeout(timer)
+      pendingEmits.clear()
+      handler.dispose()
       adapter.onmessage = null
       adapter.onerror = null
     },

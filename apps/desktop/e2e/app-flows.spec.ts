@@ -407,3 +407,26 @@ test("indexes complete outline off-thread beyond 3000-char init and 100KB MaxPar
   await expect(activeEditor(page)).toContainText("Final Beyond 100KB")
   expect(await appErrors(page)).toEqual([])
 })
+
+test("auto-indexes a >2MiB deferred document when the outline panel is already open", async ({ page }) => {
+  await openHarness(page)
+
+  // Open the outline panel BEFORE opening the >2MiB file.
+  await page.locator(".outline-toggle-btn").click()
+  const outlinePanel = page.locator("#outline-panel")
+  await expect(outlinePanel).not.toHaveClass(/is-hidden/)
+
+  // 2.15 MiB (~2,150 lines) — exceeds INDEX_EAGER_MAX_CHARS (2 MiB) without triggering Safe Mode (50k lines / 10 MiB).
+  const line = `${"word ".repeat(200)}\n`
+  const deferredDoc = `# Deferred Opening\n\n${line.repeat(2_200)}\n## Deferred Ending\n`
+  expect(deferredDoc.length).toBeGreaterThan(2 * 1024 * 1024)
+
+  await setDiskExternal(page, ROADMAP_PATH, deferredDoc)
+  await roadmapTreeItem(page).click()
+  await expect(page.locator(".topbar-file")).toHaveText("roadmap.md")
+
+  // Outline must populate automatically without typing or toggling the panel.
+  await expect(outlinePanel.getByRole("button", { name: "Deferred Opening" })).toBeVisible({ timeout: 15_000 })
+  await expect(outlinePanel.getByRole("button", { name: "Deferred Ending" })).toBeVisible({ timeout: 15_000 })
+  expect(await appErrors(page)).toEqual([])
+})
