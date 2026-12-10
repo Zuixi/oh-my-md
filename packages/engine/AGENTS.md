@@ -20,7 +20,8 @@ Read the applicable subdomain guides for source changes and the tests exercising
 packages/engine/
 ├── src/
 │   ├── index.ts                 # Public barrel: editorExtensions, collectOutline, exportHtml, shortcuts, nav/table APIs
-│   ├── outline.ts · stats.ts    # Read-only heading outline and word/character counts
+│   ├── documentIndex/           # Worker-safe whole-doc incremental index (headings, refs, anchors, footnotes, stats)
+│   ├── outline.ts · stats.ts    # Read-only heading outline and word/character counts (rope-aware)
 │   ├── docText.ts               # Streamed-chunk → CM Text assembly (LARGE-tier open ingest)
 │   ├── safeModeRendering.ts · performancePolicy.ts · performancePolicyDiagnostics.ts
 │   ├── links.ts · footnotesNav.ts · fenceInfo.ts
@@ -44,7 +45,7 @@ packages/engine/
 
 ## Public Surface & Domain Rules
 
-1. **Expose host APIs only through `src/index.ts`:** Desktop code must consume `editorExtensions(options)` and exported pure helpers (`collectOutline`, `exportHtml`, `exportRichHtml`, `DEFAULT_PRINT_SETUP`, `renderPrintCss`, `sanitizePrintSetup`, `prepareSmartPaste`, `planSmartPaste`, `preparePlainTextFallback`, `normalizeBlockPaste`, semantic accessors/reference contexts, link/footnote nav, table range edits, ordered-list normalization commands) — never reach into internal engine submodules or re-parse Markdown.
+1. **Expose host APIs only through `src/index.ts` (and `@omd/engine/document-index` for Workers):** Desktop code must consume `editorExtensions(options)` and exported pure helpers (`collectOutline`, `createDocumentIndexEngine`, `exportHtml`, `exportRichHtml`, `DEFAULT_PRINT_SETUP`, `renderPrintCss`, `sanitizePrintSetup`, `prepareSmartPaste`, `planSmartPaste`, `preparePlainTextFallback`, `normalizeBlockPaste`, semantic accessors/reference contexts, link/footnote nav, table range edits, ordered-list normalization commands) — never reach into internal engine submodules or re-parse Markdown. Worker entry points import from `@omd/engine/document-index` so `@codemirror/view` and nested code-language grammars stay out of the worker bundle.
 2. **Pure command helpers:** Table edit helpers return range changes and formatting specs return `TransactionSpec | null`. Ordered-list accept/reject helpers return discriminated results: check `kind` before consuming `.transaction`; `stale` has no transaction. These helpers never dispatch.
 3. **Host-injected capabilities:** Resolve image URLs via `EngineOptions.resolveImageSrc` and localized fallback strings via `EngineOptions.imageBrokenLabel` and `EngineOptions.mermaidLabels` (never import desktop i18n or Tauri APIs).
 4. **No stock completion/pairing:** Only the `:`-only `emojiCompletion` and `format/autoPair.ts` are permitted; never enable stock `closeBrackets`, `indentOnInput`, or generic `autocompletion`.

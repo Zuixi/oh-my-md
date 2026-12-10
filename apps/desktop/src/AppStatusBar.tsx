@@ -1,3 +1,4 @@
+import type { DocumentIndexClient } from "./documentIndexClient"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
 import type { DocumentStore } from "./documentStore"
 import type { EditorStatusStore } from "./editorStatusStore"
@@ -14,6 +15,7 @@ export function AppStatusBar(props: {
   readonly statusStore: EditorStatusStore
   readonly store: DocumentStore
   readonly documentScaleRegistry: DocumentScaleRegistry
+  readonly documentIndex?: DocumentIndexClient
   /** Lines read straight from the active view's rope (never a text split). */
   readonly getActiveLines: () => number
   readonly normalizationReviewRequired: boolean
@@ -26,8 +28,9 @@ export function AppStatusBar(props: {
   readonly updateBannerHidden?: boolean
   readonly onRevealUpdateBanner?: () => void
 }) {
-  const { stats, requestStats } = useDocumentStats({
+  const { stats, canRequestStats, requestStats } = useDocumentStats({
     store: props.store,
+    documentIndex: props.documentIndex,
     isSafeMode: () => props.documentScaleRegistry
       .evaluate(props.store.getWorkspace().activeId, props.getActiveLines())
       .safeMode,
@@ -36,9 +39,10 @@ export function AppStatusBar(props: {
     <StatusBar
       statusStore={props.statusStore}
       stats={stats}
+      statsPending={stats === null && !canRequestStats}
       normalizationReviewRequired={props.normalizationReviewRequired}
       saveStatus={props.saveStatus}
-      onRequestStats={stats === null ? requestStats : undefined}
+      onRequestStats={canRequestStats ? requestStats : undefined}
       workspace={props.workspace}
       filePath={props.filePath}
       onOpenSettings={props.onOpenSettings}

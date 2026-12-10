@@ -6,7 +6,12 @@ import type { EditorRegistry } from "./editorRegistry"
 import type { EditorStatusStore } from "./editorStatusStore"
 import { useT } from "./i18n"
 import { OutlineList, OutlinePanel } from "./OutlinePanel"
-import { useOutlineHover, useOutlineItems, type OutlineController } from "./outlineController"
+import {
+  useOutlineError,
+  useOutlineHover,
+  useOutlineItems,
+  type OutlineController,
+} from "./outlineController"
 import { shortcutFor } from "./shortcuts"
 
 /**
@@ -26,6 +31,7 @@ export function AppOutlinePanel(props: {
   const outline = props.outline
   const items = useOutlineItems(outline)
   const hover = useOutlineHover(outline)
+  const error = useOutlineError(outline)
 
   useEffect(() => {
     outline.setPanelOpen(props.outlineOpen)
@@ -62,6 +68,8 @@ export function AppOutlinePanel(props: {
         <OutlinePanel
           key={activeTabId}
           items={items}
+          error={error}
+          onRetry={outline.retry}
           resolveCurrentIndex={outline.resolveCurrentIndex}
           mapOffset={outline.mapOffset}
           statusStore={props.statusStore}
@@ -94,7 +102,14 @@ export function AppOutlinePanel(props: {
               <span className="outline-hover-hint">{t("outline.preview.hint")}</span>
             </div>
             <div className="outline-hover-body">
-              {items.length === 0 ? (
+              {error && items.length === 0 ? (
+                <div className="outline-error" role="status">
+                  <span>{t("outline.error")}</span>
+                  <button type="button" className="outline-retry-btn" onClick={outline.retry}>
+                    {t("outline.retry")}
+                  </button>
+                </div>
+              ) : items.length === 0 ? (
                 <div className="sidebar-empty">{t("outline.empty")}</div>
               ) : (
                 <OutlineList

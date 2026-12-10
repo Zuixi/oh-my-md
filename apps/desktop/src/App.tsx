@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react"
 import { createEditorStatusStore } from "./editorStatusStore"
 import { useAppChrome } from "./useAppChrome"
 import { createDocumentScaleRegistry } from "./documentScaleRegistry"
+import { createDocumentIndexClient } from "./documentIndexClient"
 import {
   createDocumentStore, useDirtyTabIds, useNormalizationByTab, useSaveStateByTab, useWorkspace,
 } from "./documentStore"
@@ -77,8 +78,11 @@ export default function App(props: AppProps) {
     safeModeLines: SAFE_MODE_LINES,
     safeModeBytes: SAFE_MODE_BYTES,
   }))
+  const [documentIndex] = useState(() => createDocumentIndexClient({
+    onError: event => services.reportError(errorMessage(t("outline.error"), event.message)),
+  }))
   const [outlineController] = useState(() => createOutlineController({
-    store, registry, documentScaleRegistry,
+    store, documentIndex,
   }))
   const [recoveryWriter] = useState(createRecoveryWriter)
 
@@ -121,6 +125,7 @@ export default function App(props: AppProps) {
     store,
     registry,
     documentScaleRegistry,
+    documentIndex,
     editorStatusStore,
     outlineController,
     recoveryWriter,
@@ -274,10 +279,14 @@ export default function App(props: AppProps) {
     applySpellcheck, applyAutoPair, applyTabSize,
     adoptRecovery,
     isOpening: () => openingRef.current,
-    resetDisposed: () => outlineController.reset(),
+    resetDisposed: () => {
+      documentIndex.reset()
+      outlineController.reset()
+    },
     dispose: () => {
       autosave.dispose()
       outlineController.dispose()
+      documentIndex.dispose()
       openCoordinator.dispose()
     },
   })
@@ -438,6 +447,7 @@ export default function App(props: AppProps) {
         statusStore={editorStatusStore}
         store={store}
         documentScaleRegistry={documentScaleRegistry}
+        documentIndex={documentIndex}
         getActiveLines={() => {
           try { return registry.getActiveView()?.state.doc.lines ?? 0 } catch { return 0 }
         }}

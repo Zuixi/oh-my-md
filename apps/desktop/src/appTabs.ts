@@ -18,6 +18,7 @@ import { flattenDoc } from "./normalizationCoordinator"
 import { initialSaveState, removeTabSaveState, type SaveStateByTab } from "./documentSaveState"
 import type { EditorView } from "@codemirror/view"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
+import type { DocumentIndexClient } from "./documentIndexClient"
 import type { DocumentStore } from "./documentStore"
 import type { EditorRegistry } from "./editorRegistry"
 import type { DocumentViews } from "./documentViews"
@@ -36,6 +37,7 @@ export interface TabLifecycleDeps {
   readonly registry: EditorRegistry
   readonly views: DocumentViews
   readonly documentScaleRegistry: DocumentScaleRegistry
+  readonly documentIndex: DocumentIndexClient
   readonly recoveryWriter: RecoveryWriter
   readonly tabSaveQueues: TabSaveQueues
   readonly getOpenCoordinator: () => DocumentOpen
@@ -43,8 +45,6 @@ export interface TabLifecycleDeps {
   readonly commitNormalization: (next: NormalizationByTab) => void
   readonly commitSaveState: (next: SaveStateByTab) => void
   readonly invalidateOutline: (tabId: number) => void
-  readonly refreshOutline: (view: EditorView | null) => void
-  /** Re-applies the per-view scale policy after a revived view is rebuilt. */
   readonly applyScalePolicy: (view: EditorView, tabId: number) => void
   readonly reportError: (message: string) => void
   readonly setOpeningLabel: (label: string | null) => void
@@ -116,11 +116,21 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       void loadLazyTab(tab)
       return
     }
-    views.syncDoc(
-      store.docs().has(id) ? store.getTabDoc(id) : flattenDoc(nextView.state.doc),
-      id,
-    )
-    deps.refreshOutline(nextView)
+    const tabContents = store.docs().has(id) ? store.getTabDoc(id) : flattenDoc(nextView.state.doc)
+    views.syncDoc(tabContents, id)
+    if (tab && !deps.documentIndex.hasDocument(id, tab.documentId)) {
+      deps.documentIndex.openDocument({
+        tabId: id,
+        documentId: tab.documentId,
+        version: store.getDocVersion(id),
+        doc: tabContents,
+        active: true,
+        includeStats: !deps.documentScaleRegistry.isSafeMode(id),
+        readDoc: () => (store.docs().has(id) ? store.getTabDoc(id) : flattenDoc(nextView.state.doc)),
+      })
+    } else {
+      deps.documentIndex.setActiveTab(id)
+    }
     views.jumpPending()
     views.focusPendingEditor()
   }
@@ -246,6 +256,7 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       clearRecoveryAfterForget(deps.recoveryWriter.forget(id), deps.services, recoveryKey(tab))
       store.deleteTabDoc(id)
       deps.invalidateOutline(id)
+      deps.documentIndex.closeTab(id)
       // In-flight saves keep running, but no later open should await this queue.
       deps.tabSaveQueues.delete(id)
       materializer.discard(id)
@@ -271,7 +282,7 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
         : (nextView ? flattenDoc(nextView.state.doc) : ""),
       active.id,
     )
-    if (nextView) deps.refreshOutline(nextView)
+    deps.documentIndex.setActiveTab(active.id)
     return !closed.tabs.some(item => item.id === id)
   }
 

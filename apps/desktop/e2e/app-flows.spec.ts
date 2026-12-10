@@ -369,3 +369,41 @@ test("preserves tab scrollTop across hidden host switches in a real browser", as
   await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThanOrEqual(scrolledTo - 2)
   expect(await appErrors(page)).toEqual([])
 })
+
+test("indexes complete outline off-thread beyond 3000-char init and 100KB MaxParseAhead in a real browser", async ({ page }) => {
+  await openHarness(page)
+  const chunk = "Writing clearly demands concrete evidence and disciplined editing across long sections. ".repeat(280)
+  const hugeDoc = [
+    chunk.slice(0, 2_400),
+    "## Useful",
+    chunk.slice(0, 3_200),
+    "## Clear",
+    chunk,
+    "## Yours",
+    chunk,
+    "## Making it",
+    chunk,
+    "## Getting it on the page",
+    chunk,
+    "## Final Beyond 100KB",
+  ].join("\n\n")
+  expect(hugeDoc.length).toBeGreaterThan(100_000)
+
+  await setDiskExternal(page, ROADMAP_PATH, hugeDoc)
+  await roadmapTreeItem(page).click()
+  await expect(page.locator(".topbar-file")).toHaveText("roadmap.md")
+
+  // Immediately open the outline panel right after opening the file.
+  await page.locator(".outline-toggle-btn").click()
+  const outlinePanel = page.locator("#outline-panel")
+  await expect(outlinePanel).not.toHaveClass(/is-hidden/)
+
+  for (const heading of ["Useful", "Clear", "Yours", "Making it", "Getting it on the page", "Final Beyond 100KB"]) {
+    await expect(outlinePanel.getByRole("button", { name: heading })).toBeVisible()
+  }
+
+  // Clicking the final heading beyond 100KB scrolls the editor cleanly.
+  await outlinePanel.getByRole("button", { name: "Final Beyond 100KB" }).click()
+  await expect(activeEditor(page)).toContainText("Final Beyond 100KB")
+  expect(await appErrors(page)).toEqual([])
+})

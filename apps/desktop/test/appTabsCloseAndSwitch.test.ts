@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, vi, type MockInstance } from "vitest"
 import type { EditorView } from "@codemirror/view"
 import { createTabLifecycle, type TabLifecycleDeps } from "../src/appTabs"
 import { createDocumentMaterializer, type DocumentMaterializer } from "../src/documentMaterializer"
+import { createDocumentIndexClient, type DocumentIndexClient } from "../src/documentIndexClient"
 import { createDocumentScaleRegistry } from "../src/documentScaleRegistry"
 import { createDocumentStore, type DocumentStore } from "../src/documentStore"
 import { MAX_LIVE_EDITOR_VIEWS, createEditorRegistry } from "../src/editorRegistry"
@@ -48,7 +49,8 @@ interface Harness {
   readonly syncDoc: ReturnType<typeof vi.fn>
   readonly saveRecovery: ReturnType<typeof vi.fn>
   readonly scheduleAutosave: ReturnType<typeof vi.fn>
-  readonly refreshOutline: ReturnType<typeof vi.fn>
+  readonly documentIndex: DocumentIndexClient
+  readonly setActiveTabSpy: MockInstance<(tabId: number) => void>
   readonly open: DocumentOpen
   workspace(): Workspace
   mountView(tabId: number, text: string): EditorView
@@ -115,12 +117,15 @@ function makeHarness(options: {
       doc: contents, tabId, documentId,
     }),
   } as unknown as DocumentViews
+  const documentIndex = createDocumentIndexClient({ coalesceMs: 0 })
+  const setActiveTabSpy = vi.spyOn(documentIndex, "setActiveTab")
   const deps: TabLifecycleDeps = {
     services: { allowDocumentAssets: async () => undefined } as unknown as DesktopServices,
     store,
     registry,
     views,
     documentScaleRegistry: createDocumentScaleRegistry(SCALE_THRESHOLDS),
+    documentIndex,
     recoveryWriter: { forget: async () => undefined } as unknown as TabLifecycleDeps["recoveryWriter"],
     tabSaveQueues: new Map() as TabSaveQueues,
     getOpenCoordinator: () => open,
@@ -128,7 +133,6 @@ function makeHarness(options: {
     commitNormalization: next => store.setNormalizationByTab(next),
     commitSaveState: next => store.setSaveStateByTab(next),
     invalidateOutline: vi.fn(),
-    refreshOutline: vi.fn(),
     applyScalePolicy: vi.fn(),
     reportError: vi.fn(),
     setOpeningLabel: vi.fn(),
@@ -146,7 +150,8 @@ function makeHarness(options: {
     syncDoc,
     saveRecovery,
     scheduleAutosave,
-    refreshOutline: deps.refreshOutline as ReturnType<typeof vi.fn>,
+    documentIndex,
+    setActiveTabSpy,
     open,
     workspace: () => store.getWorkspace(),
     mountView: (tabId, text) => {
@@ -240,7 +245,7 @@ describe("closing the active tab", () => {
     expect(harness.registry.isEvicted(2)).toBe(false)
     expect(harness.registry.getView(2)).toBeDefined()
     expect(editorMock.create).toHaveBeenCalledTimes(1)
-    expect(harness.refreshOutline).toHaveBeenCalledWith(harness.registry.getView(2))
+    expect(harness.setActiveTabSpy).toHaveBeenCalledWith(2)
     // The neighbor's text survived the close: no empty doc was published over it.
     expect(harness.store.getTabDoc(2)).toBe("text of two")
   })

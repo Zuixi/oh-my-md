@@ -12,7 +12,6 @@ import {
 } from "@omd/engine"
 import {
   createEditor,
-  documentOutline,
   editorStatus,
   activateLink,
   makeImageResolver,
@@ -168,7 +167,7 @@ describe("desktop editor lifecycle", () => {
     view.destroy()
   })
 
-  it("reads cursor position, mode, and outline from a view", () => {
+  it("reads cursor position and mode from a view", () => {
     const view = createEditor(
       document.createElement("div"),
       editorOptions(vi.fn(), "# Title\nbeta"),
@@ -176,7 +175,6 @@ describe("desktop editor lifecycle", () => {
     view.dispatch({ selection: { anchor: 10 } })
 
     expect(editorStatus(view)).toEqual({ cursor: "2:3", head: 10, mode: "live" })
-    expect(documentOutline(view).map(item => item.text)).toEqual(["Title"])
     view.destroy()
   })
 
@@ -344,9 +342,8 @@ describe("desktop editor lifecycle", () => {
     view.destroy()
   })
 
-  it("falls back to a neutral status and empty outline without a view", () => {
+  it("falls back to a neutral status without a view", () => {
     expect(editorStatus(null)).toEqual({ cursor: "1:1", head: 0, mode: "live" })
-    expect(documentOutline(null)).toEqual([])
   })
 
   it("resolves a relative image from the first state of an opened document", () => {

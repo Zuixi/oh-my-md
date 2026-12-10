@@ -1,10 +1,11 @@
 import { EditorView, keymap, dropCursor, highlightActiveLine, type ViewUpdate } from "@codemirror/view"
-import { Compartment, EditorState, Facet, Prec, type ChangeDesc, type Text } from "@codemirror/state"
+import { Compartment, EditorState, Facet, Prec, type ChangeDesc, type ChangeSet, type Text } from "@codemirror/state"
 import { history, defaultKeymap, historyKeymap } from "@codemirror/commands"
 import {
   classifyLink,
-  collectOutline,
   editorExtensions,
+  findAnchorPosition,
+  findFootnoteDefinitionPosition,
   footnoteAt,
   footnoteDefinitionPosition,
   headingPositionForAnchor,
@@ -14,10 +15,10 @@ import {
   linkAt,
   setAutoPair,
   type AutoPairOptions,
+  type DocumentIndexSnapshot,
   type EditorPerformancePolicy,
   type MediaInspectHandler,
   type OrderedListNormalizationNotice,
-  type OutlineItem,
 } from "@omd/engine"
 import { imagePasteHandler } from "./imagePaste"
 import { clipboardPasteExtension } from "./clipboardPaste"
@@ -45,8 +46,9 @@ export interface EditorDocumentUpdate {
   // Spec 05a: omit full `doc` string — flattening the rope per keystroke is
   // O(doc); App pulls `view.state.doc` on the materializer cadence instead.
   readonly docChanged: boolean
-  /** Present when `docChanged` is true; lets debounced projections map offsets in lockstep. */
+  /** `changes` (ChangeDesc) maps outline offsets in O(1); `changeSet` (ChangeSet) serializes JSON deltas to the index Worker. */
   readonly changes?: ChangeDesc
+  readonly changeSet?: ChangeSet
   readonly pendingNormalization: OrderedListNormalizationNotice | null
 }
 
@@ -85,6 +87,8 @@ export interface CreateEditorOptions {
   experimentalTableDirectEdit?: boolean
   /** Invoked when the user clicks a rendered image or Mermaid diagram to inspect/zoom. */
   onInspectMedia?: MediaInspectHandler
+  getDocumentIndexSnapshot?: () => DocumentIndexSnapshot | null
+  mapDocumentIndexPosition?: (pos: number) => number | null
 }
 
 export function makeImageResolver(
@@ -105,13 +109,42 @@ export function makeImageResolver(
 
 const markdownHrefHandler = Facet.define<(href: string) => void>()
 const externalHrefHandler = Facet.define<(href: string) => void>()
+const documentIndexSnapshotProvider = Facet.define<() => DocumentIndexSnapshot | null>()
+const documentIndexPositionMapper = Facet.define<(pos: number) => number | null>()
 const lastFootnoteJump = new WeakMap<EditorView, { id: string; from: number }>()
+
+interface ResolvedIndexLookup {
+  readonly snapshot: DocumentIndexSnapshot
+  readonly mapPos: (pos: number) => number | null
+}
+
+function currentIndexLookup(view: EditorView): ResolvedIndexLookup | null {
+  const provider = view.state.facet(documentIndexSnapshotProvider)[0]
+  const snapshot = provider ? provider() : null
+  if (!snapshot) return null
+  if (snapshot.docLength === view.state.doc.length) {
+    return { snapshot, mapPos: pos => pos }
+  }
+  const mapper = view.state.facet(documentIndexPositionMapper)[0]
+  if (!mapper) return null
+  return {
+    snapshot,
+    mapPos: pos => {
+      const mapped = mapper(pos)
+      if (mapped === null) return null
+      return Math.max(0, Math.min(mapped, view.state.doc.length))
+    },
+  }
+}
 
 function activateFootnote(view: EditorView, pos: number): boolean {
   const fn = footnoteAt(view.state, pos)
   if (!fn) return false
   if (fn.kind === "reference") {
-    const dest = footnoteDefinitionPosition(view.state, fn.id)
+    const lookup = currentIndexLookup(view)
+    const rawDest = lookup ? findFootnoteDefinitionPosition(lookup.snapshot, fn.id) : null
+    const mappedDest = lookup && rawDest !== null ? lookup.mapPos(rawDest) : null
+    const dest = mappedDest ?? footnoteDefinitionPosition(view.state, fn.id)
     if (dest === null) return true
     lastFootnoteJump.set(view, { id: fn.id, from: fn.from })
     view.dispatch({ selection: { anchor: dest }, scrollIntoView: true })
@@ -150,7 +183,12 @@ export function activateLink(view: EditorView, event: MouseEvent): boolean {
 
   event.preventDefault()
   if (href.startsWith("#")) {
-    const heading = headingPositionForAnchor(view.state, href)
+    const lookup = currentIndexLookup(view)
+    const rawHeading = lookup ? findAnchorPosition(lookup.snapshot, href) : null
+    const mappedHeading = lookup && rawHeading !== null ? lookup.mapPos(rawHeading) : null
+    const heading = lookup
+      ? (mappedHeading ?? headingPositionForAnchor(view.state, href))
+      : headingPositionForAnchor(view.state, href)
     if (heading !== null) view.dispatch({ selection: { anchor: heading }, scrollIntoView: true })
     return true
   }
@@ -179,7 +217,7 @@ function reportEditorUpdate(options: CreateEditorOptions, update: ViewUpdate): v
     tabId: options.tabId,
     documentId: options.documentId,
     docChanged: update.docChanged,
-    ...(update.docChanged ? { changes: update.changes } : {}),
+    ...(update.docChanged ? { changes: update.changes, changeSet: update.changes } : {}),
     pendingNormalization: pending,
   })
 }
@@ -301,6 +339,12 @@ function createEditorState(
       }),
       options.onOpenMarkdownHref ? markdownHrefHandler.of(options.onOpenMarkdownHref) : [],
       options.onOpenExternalHref ? externalHrefHandler.of(options.onOpenExternalHref) : [],
+      options.getDocumentIndexSnapshot
+        ? documentIndexSnapshotProvider.of(options.getDocumentIndexSnapshot)
+        : [],
+      options.mapDocumentIndexPosition
+        ? documentIndexPositionMapper.of(options.mapDocumentIndexPosition)
+        : [],
       typewriterExtension(),
       EditorView.domEventHandlers({
         click: (event, view) => activateLink(view, event),
@@ -360,14 +404,6 @@ export function editorStatus(view: EditorView | null): EditorStatus {
     }
   } catch {
     return NO_STATUS
-  }
-}
-
-export function documentOutline(view: EditorView | null): OutlineItem[] {
-  try {
-    return view ? collectOutline(view.state) : []
-  } catch {
-    return []
   }
 }
 

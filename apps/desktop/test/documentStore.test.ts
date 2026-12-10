@@ -11,6 +11,7 @@ import {
   useWorkspace,
   type DocumentStore,
 } from "../src/documentStore"
+import { createDocumentIndexClient, INDEX_EAGER_MAX_CHARS } from "../src/documentIndexClient"
 import { useDocumentStats } from "../src/useDocumentStats"
 import { createFileSession, createSession } from "../src/session"
 import { addTab, createWorkspace, focusTab, replaceTabs } from "../src/workspace"
@@ -228,6 +229,72 @@ describe("useDocumentStats safe-mode subscription and tab reset", () => {
       expect(latest!.stats).toBeNull()
 
       unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("returns null for deferred non-safe-mode documents until stats are requested and triggers ensureIndexed", () => {
+    vi.useFakeTimers()
+    try {
+      const store = seededStore()
+      const huge = `${"word ".repeat(500)}\n`.repeat(Math.ceil((INDEX_EAGER_MAX_CHARS + 1_000) / 2_501))
+      store.setTabDoc(1, huge)
+      const documentIndex = createDocumentIndexClient({ coalesceMs: 0 })
+      const ensureSpy = vi.spyOn(documentIndex, "ensureIndexed")
+      const active = store.getActiveSession()
+      documentIndex.openDocument({
+        tabId: active.id,
+        documentId: active.documentId,
+        version: 0,
+        doc: huge,
+        active: true,
+        readDoc: () => store.getTabDoc(active.id),
+      })
+
+      let latest: ReturnType<typeof useDocumentStats> | null = null
+      function StatsProbe() {
+        latest = useDocumentStats({
+          store,
+          documentIndex,
+          isSafeMode: () => false,
+        })
+        return null
+      }
+
+      const { unmount } = render(createElement(StatsProbe))
+      // Deferred doc (>2MiB, not safe mode): returns null with canRequestStats=true (never 0/0).
+      expect(latest!.stats).toBeNull()
+      expect(latest!.canRequestStats).toBe(true)
+
+      act(() => { latest!.requestStats() })
+      expect(ensureSpy).toHaveBeenCalledWith(active.id)
+      expect(latest!.stats).not.toBeNull()
+      expect(latest!.stats!.words).toBeGreaterThan(100_000)
+
+      // Eager non-safe-mode doc awaiting initial snapshot: stats=null AND canRequestStats=false (no Count button flicker).
+      store.setTabDoc(1, "# Normal\n\nhello world")
+      documentIndex.openDocument({
+        tabId: active.id,
+        documentId: active.documentId + 1,
+        version: 0,
+        doc: "# Normal\n\nhello world",
+        active: true,
+        readDoc: () => store.getTabDoc(active.id),
+      })
+      act(() => {
+        store.setWorkspace({
+          ...store.getWorkspace(),
+          tabs: store.getWorkspace().tabs.map(tab => (
+            tab.id === active.id ? { ...tab, documentId: active.documentId + 1 } : tab
+          )),
+        })
+      })
+      expect(latest!.stats).toBeNull()
+      expect(latest!.canRequestStats).toBe(false)
+
+      unmount()
+      documentIndex.dispose()
     } finally {
       vi.useRealTimers()
     }

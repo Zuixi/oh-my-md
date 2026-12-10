@@ -114,8 +114,9 @@ function renderUpdatePill(
 
 export function StatusBar(props: {
   statusStore: EditorStatusStore
-  /** null = stats are suppressed (safe mode) until onRequestStats runs. */
+  /** null = stats are suppressed (safe mode) or pending initial index. */
   stats: { words: number; chars: number } | null
+  statsPending?: boolean
   normalizationReviewRequired: boolean
   saveStatus: SaveStatus
   onRequestStats?: () => void
@@ -196,7 +197,9 @@ export function StatusBar(props: {
             ? <button type="button" className="statusbar-count" onClick={props.onRequestStats}>
                 {t("statusbar.countWords")}
               </button>
-            : null}
+            : props.statsPending
+              ? <span aria-hidden="true">—</span>
+              : null}
         <span>{cursor}</span>
         <span>{mode}</span>
       </div>

@@ -233,6 +233,8 @@ export const zh: Record<string, string> = {
   "outline.preview.title": "大纲",
   "outline.preview.hint": "点击展开",
   "outline.empty": "无标题",
+  "outline.error": "大纲索引失败",
+  "outline.retry": "重试",
 
   "topbar.aria.tabs": "打开的文档",
   "topbar.aria.showSidebar": "显示侧边栏",

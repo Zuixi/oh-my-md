@@ -233,6 +233,8 @@ export const en: Record<string, string> = {
   "outline.preview.title": "Outline",
   "outline.preview.hint": "Click to expand",
   "outline.empty": "No headings",
+  "outline.error": "Outline unavailable",
+  "outline.retry": "Retry",
 
   "topbar.aria.tabs": "Open documents",
   "topbar.aria.showSidebar": "Show sidebar",
