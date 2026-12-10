@@ -7,6 +7,16 @@ name: Publish to WinGet
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Published release tag to submit (for example v0.1.10)
+        required: true
+        type: string
+    secrets:
+      WINGET_TOKEN:
+        description: PAT with public_repo scope for submitting microsoft/winget-pkgs PRs
+        required: false
   workflow_dispatch:
     inputs:
       release_tag:
@@ -25,7 +35,7 @@ jobs:
   publish-winget:
     name: Submit WinGet package update
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name != 'release' ||
       (!github.event.release.draft && !github.event.release.prerelease)
     runs-on: ubuntu-latest
     timeout-minutes: 15

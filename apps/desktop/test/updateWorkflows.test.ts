@@ -13,6 +13,11 @@ const WITHDRAW = readFileSync(
   "utf8",
 ).replace(/\r\n/g, "\n")
 
+const WINGET = readFileSync(
+  resolve(process.cwd(), "..", "..", ".github", "workflows", "winget.yml"),
+  "utf8",
+).replace(/\r\n/g, "\n")
+
 const WORKFLOWS: ReadonlyArray<readonly [string, string]> = [
   ["promote-update.yml", PROMOTE],
   ["withdraw-update.yml", WITHDRAW],
@@ -51,14 +56,20 @@ function groupOf(workflow: string): string | undefined {
 }
 
 describe("stable update workflows", () => {
-  it("are manual dispatch only with no other triggers", () => {
+  it("supports workflow_dispatch, workflow_call, and published release triggers for promotion while keeping withdrawal manual-only", () => {
     for (const [, workflow] of WORKFLOWS) {
       expect(workflow).toContain("workflow_dispatch")
       expect(workflow).not.toMatch(/^on:\n  (push|pull_request|schedule):/m)
     }
     expect(PROMOTE).toMatch(/^on:\n  workflow_dispatch:\n    inputs:\n      version:/m)
+    expect(PROMOTE).toMatch(/\n  workflow_call:\n    inputs:\n      version:/m)
+    expect(PROMOTE).toMatch(/\n  release:\n    types: \[published\]/m)
+    expect(WINGET).toMatch(/\n  workflow_call:\n    inputs:\n      release_tag:/m)
+    expect(WINGET).toMatch(/\n  release:\n    types: \[published\]/m)
     expect(WITHDRAW).toMatch(/^on:\n  workflow_dispatch:/m)
     expect(WITHDRAW).not.toContain("inputs:")
+    expect(WITHDRAW).not.toContain("workflow_call:")
+    expect(WITHDRAW).not.toContain("release:")
   })
 
   it("require strict semver promotion input and no manual input for withdrawal", () => {
@@ -99,8 +110,11 @@ describe("stable update workflows", () => {
     }
   })
 
-  it("deploy the complete Pages site through pinned Pages actions", () => {
+  it("splits prepare and deploy jobs and waits for Pages artifact metadata before deploying", () => {
     for (const [, workflow] of WORKFLOWS) {
+      expect(workflow).toContain("\n  prepare:\n")
+      expect(workflow).toContain("\n  deploy:\n")
+      expect(workflow).toContain("needs: prepare")
       expect(workflow).toContain("actions/configure-pages@")
       expect(workflow).toContain("actions/upload-pages-artifact@")
       expect(workflow).toContain("actions/deploy-pages@")
@@ -109,6 +123,9 @@ describe("stable update workflows", () => {
       expect(workflow).toMatch(/actions\/deploy-pages@[0-9a-f]{40}/)
       expect(workflow).toContain("path: site")
       expect(workflow).toContain("include-hidden-files: true")
+      expect(workflow).toContain("Wait for Pages artifact metadata")
+      expect(workflow).toContain("artifacts?name=github-pages")
+      expect(workflow).toContain("manifest_sha256")
     }
   })
 
@@ -124,8 +141,9 @@ describe("stable update workflows", () => {
 })
 
 describe("stable update workflows input safety", () => {
-  it("passes the version input to steps only through a job-level environment variable", () => {
+  it("passes the version and release tag inputs to steps only through job-level environment variables", () => {
     expect(PROMOTE).toMatch(/\n\s*VERSION: \${{ inputs\.version }}/)
+    expect(PROMOTE).toMatch(/\n\s*RELEASE_TAG: \${{ github\.event\.release\.tag_name }}/)
     expect(PROMOTE).toContain('version="$VERSION"')
     expect(PROMOTE).toContain('gh release view "$tag"')
     expect(PROMOTE).toContain('gh release download "v$VERSION"')
@@ -134,18 +152,23 @@ describe("stable update workflows input safety", () => {
     expect(PROMOTE).toContain('releases/tag/v$VERSION"')
   })
 
-  it("never interpolates the version input into any shell body (injection-shaped input rule)", () => {
+  it("never interpolates user-controllable inputs or release tags into any shell body (injection-shaped input rule)", () => {
     const INJECTION_SHAPED = '0.1.1"; touch /tmp/pwned; echo "'
-    const mutatedPromote = PROMOTE.split("${{ inputs.version }}").join(INJECTION_SHAPED)
+    const mutatedPromote = PROMOTE
+      .split("${{ inputs.version }}")
+      .join(INJECTION_SHAPED)
+      .split("${{ github.event.release.tag_name }}")
+      .join(INJECTION_SHAPED)
     for (const [, workflow] of WORKFLOWS) {
       for (const block of stepRunBlocks(workflow)) {
         expect(block).not.toContain("inputs.version")
         expect(block).not.toContain("${{ inputs.version }}")
+        expect(block).not.toContain("github.event.release.tag_name")
       }
     }
     // Substituting an injection-shaped value for every inputs expression (e.g.
     // the env assignment) must never reach a shell body, because run blocks
-    // contain no `${{ inputs.version }}` reference at all.
+    // contain no `${{ inputs.version }}` or release tag reference at all.
     for (const block of stepRunBlocks(mutatedPromote)) {
       expect(block).not.toContain(INJECTION_SHAPED)
       expect(block).not.toContain("touch /tmp/pwned")

@@ -79,6 +79,9 @@ jobs:
             # contract guards without paying for the browser E2E suite.
             contracts:
               - ".github/workflows/release.yml"
+              - ".github/workflows/promote-update.yml"
+              - ".github/workflows/withdraw-update.yml"
+              - ".github/workflows/winget.yml"
               - ".github/workflows/export-smoke-manual.yml"
               - ".github/dependabot.yml"
               - "apps/desktop/src-tauri/Cargo.toml"

@@ -1,13 +1,13 @@
 name: Promote Stable Update
 
-# Protected manual promotion of a verified candidate Release to the stable
+# Automated and manual promotion of a verified candidate Release to the stable
 # GitHub Pages endpoint. Never rebuilds or signs binaries: it confirms the
 # public Release exists at the exact tag as non-Draft/non-prerelease, downloads
 # its candidate manifest and signed updater artifacts, verifies every artifact
 # with the committed minisign public key, requires a strict version increase
 # over the deployed stable manifest, and atomically deploys updates/stable/*
-# through GitHub Pages. Required reviewers come from the stable-updates
-# Environment; that repository setting is a documented external prerequisite.
+# through GitHub Pages. Triggered automatically from release.yml on tag
+# releases, on manual Release publication, or via manual workflow_dispatch.
 on:
   workflow_dispatch:
     inputs:
@@ -15,6 +15,14 @@ on:
         description: Strict semver version to promote (for example 0.1.1)
         required: true
         type: string
+  workflow_call:
+    inputs:
+      version:
+        description: Strict semver version to promote (for example 0.1.1)
+        required: true
+        type: string
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -26,23 +34,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  promote:
+  prepare:
+    if: github.event_name != 'release' || (!github.event.release.draft && !github.event.release.prerelease)
     runs-on: ubuntu-22.04
-    environment: stable-updates
+    outputs:
+      version: ${{ steps.resolve_version.outputs.version }}
+      manifest_sha256: ${{ steps.promote_manifest.outputs.manifest_sha256 }}
     env:
       VERSION: ${{ inputs.version }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Validate strict version input
+        id: resolve_version
         shell: bash
         run: |
           set -euo pipefail
           version="$VERSION"
+          if [ -z "$version" ] && [ -n "${RELEASE_TAG:-}" ]; then
+            version="${RELEASE_TAG#v}"
+          fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "version must be strict semver MAJOR.MINOR.PATCH, got '$version'" >&2
             exit 1
           fi
+          printf 'VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - name: Verify public non-Draft non-prerelease Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -213,6 +231,7 @@ jobs:
             --tag "v$VERSION" \
             --assets release-assets
       - name: Promote stable manifest
+        id: promote_manifest
         shell: bash
         run: |
           set -euo pipefail
@@ -222,22 +241,56 @@ jobs:
             --release-url "https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" \
             --workflow-run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --output-site site
-      - name: Configure GitHub Pages
-        id: pages
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+          manifest_sha256="$(sha256sum site/updates/stable/latest.json | awk '{print $1}')"
+          printf 'manifest_sha256=%s\n' "$manifest_sha256" >> "$GITHUB_OUTPUT"
       - name: Upload complete Pages site
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
           include-hidden-files: true
+
+  deploy:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    environment: stable-updates
+    timeout-minutes: 15
+    steps:
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Wait for Pages artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # GitHub Actions artifact indexing can lag behind upload-pages-artifact
+          # completion; deploy-pages does not retry Found 0 artifact(s).
+          for attempt in $(seq 1 15); do
+            count="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq '.total_count' 2>/dev/null || echo 0)"
+            if [ "${count:-0}" -eq 1 ]; then
+              echo "github-pages artifact is indexed and ready"
+              exit 0
+            fi
+            if [ "${count:-0}" -gt 1 ]; then
+              echo "unexpected multiple github-pages artifacts ($count) in run $GITHUB_RUN_ID" >&2
+              exit 1
+            fi
+            echo "attempt $attempt: waiting for github-pages artifact metadata..."
+            sleep 2
+          done
+          echo "timed out waiting for github-pages artifact metadata in run $GITHUB_RUN_ID" >&2
+          exit 1
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       - name: Verify deployed endpoint matches promoted manifest
+        env:
+          MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
         shell: bash
         run: |
           set -euo pipefail
-          local="$(sha256sum site/updates/stable/latest.json | awk '{print $1}')"
+          local="$MANIFEST_SHA256"
           for attempt in 1 2 3 4 5; do
             published="$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
               "${{ steps.pages.outputs.base_url }}/updates/stable/latest.json" | sha256sum | awk '{print $1}')" || true

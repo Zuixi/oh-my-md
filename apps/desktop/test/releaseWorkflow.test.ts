@@ -73,8 +73,10 @@ describe("release workflow", () => {
     expect(linux).toContain("**/*.AppImage")
   })
 
-  it("aggregates all platforms, validates five package patterns, and publishes one draft", () => {
-    const publish = jobBlock("publish")
+  it("aggregates all platforms, validates package patterns, publishes the Release, and chains promote + winget", () => {
+    const publish = jobBlock("publish", "promote")
+    const promote = jobBlock("promote", "winget")
+    const winget = jobBlock("winget")
 
     expect(publish).toContain("needs: [verify, macos, windows, linux]")
     expect(publish).toContain("actions/download-artifact@")
@@ -86,9 +88,20 @@ describe("release workflow", () => {
     expect(publish).toMatch(/find .* -print0.*sort -z.*sha256sum/s)
     expect(publish).toContain("! -name SHA256SUMS.txt")
     expect(publish).toContain("softprops/action-gh-release@")
-    expect(publish).toContain("draft: true")
+    expect(publish).toContain("draft: false")
     expect(publish).toMatch(/unsigned/i)
     expect(publish).toContain("if: github.event_name == 'push'")
+
+    expect(promote).toContain("if: github.event_name == 'push'")
+    expect(promote).toContain("needs: [publish]")
+    expect(promote).toContain("uses: ./.github/workflows/promote-update.yml")
+    expect(promote).not.toContain("secrets: inherit")
+
+    expect(winget).toContain("if: github.event_name == 'push'")
+    expect(winget).toContain("needs: [publish]")
+    expect(winget).toContain("uses: ./.github/workflows/winget.yml")
+    expect(winget).toContain("WINGET_TOKEN")
+    expect(winget).not.toContain("secrets: inherit")
 
     expect(WORKFLOW.match(/softprops\/action-gh-release@/g)).toHaveLength(1)
   })
@@ -109,15 +122,16 @@ describe("release workflow", () => {
     ] as const) {
       expect(jobBlock(name, next)).toContain("needs: verify")
     }
-    expect(jobBlock("publish")).toContain("verify")
+    expect(jobBlock("publish", "promote")).toContain("verify")
   })
 
-  it("keeps the draft release notes version-agnostic", () => {
+  it("keeps the published release notes version-agnostic", () => {
     // A hardcoded version in the body ships a stale release page the moment the
     // tag moves on; notes must describe the current tag and the install path.
-    const body = WORKFLOW.slice(
-      WORKFLOW.indexOf("          body: |"),
-      WORKFLOW.indexOf("          files: release-assets/*"),
+    const publish = jobBlock("publish", "promote")
+    const body = publish.slice(
+      publish.indexOf("          body: |"),
+      publish.indexOf("          files: release-assets/*"),
     )
     expect(body.length).toBeGreaterThan(200)
     expect(body).not.toMatch(/\bv?\d+\.\d+\.\d+\b/)
@@ -127,13 +141,13 @@ describe("release workflow", () => {
     expect(WORKFLOW).toContain("SHA256SUMS.txt")
   })
 
-  it("extracts the tagged CHANGELOG section into the draft release notes", () => {
-    const publish = jobBlock("publish")
+  it("extracts the tagged CHANGELOG section into the release notes", () => {
+    const publish = jobBlock("publish", "promote")
     const extract = publish.indexOf("node scripts/extract-release-notes.mjs")
-    const draft = publish.indexOf("softprops/action-gh-release@")
+    const releaseStep = publish.indexOf("softprops/action-gh-release@")
 
     expect(extract).toBeGreaterThan(-1)
-    expect(draft).toBeGreaterThan(extract)
+    expect(releaseStep).toBeGreaterThan(extract)
     expect(publish).toContain("id: release_notes")
     expect(publish).toContain('--tag "${{ github.ref_name }}"')
     expect(publish).toContain("--changelog CHANGELOG.md")
@@ -141,9 +155,9 @@ describe("release workflow", () => {
 
     // The extracted body is substituted under the existing heading; a hardcoded
     // body would silently detach the release page from the changelog.
-    const body = WORKFLOW.slice(
-      WORKFLOW.indexOf("          body: |"),
-      WORKFLOW.indexOf("          files: release-assets/*"),
+    const body = publish.slice(
+      publish.indexOf("          body: |"),
+      publish.indexOf("          files: release-assets/*"),
     )
     const notesOutput = "            ${{ steps.release_notes.outputs.changelog }}"
     expect(body).toContain(`## What changed\n\n${notesOutput}`)
@@ -190,7 +204,7 @@ describe("release workflow", () => {
     const macos = jobBlock("macos", "windows")
     const windows = jobBlock("windows", "linux")
     const linux = jobBlock("linux", "publish")
-    const publish = jobBlock("publish")
+    const publish = jobBlock("publish", "promote")
 
     for (const block of [macos, windows, linux]) {
       expect(block).toContain("RUSTFLAGS: -D warnings")
@@ -224,7 +238,7 @@ describe("release workflow", () => {
 
   it("pins the NSIS asset name the updater deep-links to", () => {
     const windows = jobBlock("windows", "linux")
-    const publish = jobBlock("publish")
+    const publish = jobBlock("publish", "promote")
 
     // windowsSetupAssetUrl in apps/desktop/src/constants.ts must produce
     // URLs to exactly this asset; both jobs fail the release on drift.
@@ -247,8 +261,8 @@ describe("release workflow", () => {
     expect(linux).not.toContain("**/*.AppImage.tar.gz")
   })
 
-  it("stages updater artifacts, then generates and validates the candidate manifest before checksums and the Draft", () => {
-    const publish = jobBlock("publish")
+  it("stages updater artifacts, then generates and validates the candidate manifest before checksums and publishing", () => {
+    const publish = jobBlock("publish", "promote")
 
     for (const pattern of [
       "*.app.tar.gz",
@@ -275,7 +289,7 @@ describe("release workflow", () => {
   })
 
   it("checksums every staged asset, including the candidate manifest and signatures", () => {
-    const publish = jobBlock("publish")
+    const publish = jobBlock("publish", "promote")
 
     // latest.json must exist before the checksum run, and the find excludes
     // only the checksum file itself, so the manifest and every .sig are hashed.
