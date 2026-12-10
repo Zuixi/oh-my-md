@@ -5,10 +5,13 @@ import {
 } from "./documentIndexFallback"
 import type { DocumentIndexWorkerResponse } from "./documentIndexProtocol"
 import {
+  clearTrackTimer,
   createDefaultIndexWorker,
+  createIndexSubscriptionHub,
   createTabTrack,
   mapPositionThroughEdits,
   postOpenDocument,
+  queueTrackChanges,
   recordResyncAttempt,
   sameReferences,
   stabilizeSnapshot,
@@ -42,21 +45,16 @@ const MAX_RESYNC_PER_VERSION = 1
 
 export function createDocumentIndexClient(options?: {
   readonly createWorker?: DocumentIndexWorkerFactory
+  readonly createFallbackWorker?: DocumentIndexWorkerFactory
   readonly coalesceMs?: number
   readonly onError?: (event: DocumentIndexErrorEvent) => void
 }): DocumentIndexClient {
   const createWorker = options?.createWorker ?? createDefaultIndexWorker
+  const createFallbackWorker = options?.createFallbackWorker ?? createInProcessIndexWorker
   const coalesceMs = options?.coalesceMs ?? INDEX_CHANGE_COALESCE_MS
-  const onError = options?.onError ?? (event => {
-    getGlobalLogger().warn(
-      "document-index",
-      `index failed tab=${event.tabId} document=${event.documentId} version=${event.version}: ${event.message}`,
-    )
-  })
+  const onError = options?.onError
 
-  const listeners = new Set<() => void>()
-  const tabListeners = new Map<number, Set<() => void>>()
-  const referenceListeners = new Set<(event: ReferencesReadyEvent) => void>()
+  const hub = createIndexSubscriptionHub()
   const snapshots = new Map<number, IndexedTabSnapshot>()
   const tracks = new Map<number, TabTrack>()
   let worker: DocumentIndexWorkerLike | null = null
@@ -64,24 +62,6 @@ export function createDocumentIndexClient(options?: {
   let workerRestarts = 0
   let fallbackMode = false
   let disposed = false
-
-  function notifyTab(tabId: number): void {
-    for (const listener of [...listeners]) listener()
-    const scoped = tabListeners.get(tabId)
-    if (!scoped) return
-    for (const listener of [...scoped]) listener()
-  }
-
-  function notifyReferences(event: ReferencesReadyEvent): void {
-    for (const listener of [...referenceListeners]) listener(event)
-  }
-
-  function clearCoalesceTimer(track: TabTrack): void {
-    if (track.coalesceTimer !== null) {
-      clearTimeout(track.coalesceTimer)
-      track.coalesceTimer = null
-    }
-  }
 
   function terminateWorker(): void {
     if (!worker) return
@@ -101,10 +81,10 @@ export function createDocumentIndexClient(options?: {
       return
     }
     snapshots.set(tabId, { tabId, documentId, version, snapshot: EMPTY_DOCUMENT_INDEX_SNAPSHOT })
-    notifyTab(tabId)
+    hub.notifyTab(tabId)
     if (!sameReferences(track.lastPublishedRefs, EMPTY_DOCUMENT_INDEX_SNAPSHOT.references)) {
       track.lastPublishedRefs = EMPTY_DOCUMENT_INDEX_SNAPSHOT.references
-      notifyReferences({
+      hub.notifyReferences({
         tabId,
         documentId,
         version,
@@ -137,11 +117,43 @@ export function createDocumentIndexClient(options?: {
     if (fromWorkerRequest && !recordResyncAttempt(track, MAX_RESYNC_PER_VERSION)) return false
     const doc = track.readDoc()
     if (doc === null) return false
-    clearCoalesceTimer(track)
+    clearTrackTimer(track)
     track.pendingChanges = null
     track.pendingReplace = null
     track.deferred = false
     return dispatchDocument(tabId, track, doc, tabId === activeTabId)
+  }
+
+  function handleErrorResponse(
+    track: TabTrack,
+    response: Extract<DocumentIndexWorkerResponse, { readonly type: "error" }>,
+  ): void {
+    getGlobalLogger().warn(
+      "document-index",
+      `index failed tab=${response.tabId} document=${response.documentId} version=${response.version}: ${response.message}`,
+    )
+    if (!track.deferred) {
+      if (resyncTab(response.tabId, true)) return
+      if (!fallbackMode && track.fallbackRetriedVersion !== track.version) {
+        track.fallbackRetriedVersion = track.version
+        terminateWorker()
+        workerRestarts += 1
+        fallbackMode = true
+        if (resyncTab(response.tabId, false)) return
+      }
+    }
+    const isNewSettledError = track.error !== response.message
+      || track.reportedErrorVersion !== response.version
+    if (!isNewSettledError) return
+    track.error = response.message
+    track.reportedErrorVersion = response.version
+    onError?.({
+      tabId: response.tabId,
+      documentId: response.documentId,
+      version: response.version,
+      message: response.message,
+    })
+    hub.notifyTab(response.tabId)
   }
 
   function handleResponse(response: DocumentIndexWorkerResponse): void {
@@ -153,26 +165,7 @@ export function createDocumentIndexClient(options?: {
       return
     }
     if (response.type === "error") {
-      onError({
-        tabId: response.tabId,
-        documentId: response.documentId,
-        version: response.version,
-        message: response.message,
-      })
-      if (!track.deferred) {
-        if (resyncTab(response.tabId, true)) return
-        if (!fallbackMode && track.fallbackRetriedVersion !== track.version) {
-          track.fallbackRetriedVersion = track.version
-          terminateWorker()
-          workerRestarts += 1
-          fallbackMode = true
-          if (resyncTab(response.tabId, false)) return
-        }
-      }
-      if (track.error !== response.message) {
-        track.error = response.message
-        notifyTab(response.tabId)
-      }
+      handleErrorResponse(track, response)
       return
     }
 
@@ -185,6 +178,7 @@ export function createDocumentIndexClient(options?: {
       response.snapshot,
     )
     track.error = null
+    track.reportedErrorVersion = -1
     track.unindexedEdits = track.unindexedEdits.filter(edit => edit.version > response.version)
     snapshots.set(response.tabId, {
       tabId: response.tabId,
@@ -192,10 +186,10 @@ export function createDocumentIndexClient(options?: {
       version: response.version,
       snapshot: stabilized,
     })
-    notifyTab(response.tabId)
+    hub.notifyTab(response.tabId)
     if (response.version === track.version && !sameReferences(track.lastPublishedRefs, stabilized.references)) {
       track.lastPublishedRefs = stabilized.references
-      notifyReferences({
+      hub.notifyReferences({
         tabId: response.tabId,
         documentId: response.documentId,
         version: response.version,
@@ -208,7 +202,7 @@ export function createDocumentIndexClient(options?: {
   function ensureWorker(): DocumentIndexWorkerLike | null {
     if (disposed) return null
     if (worker) return worker
-    const created = fallbackMode ? createInProcessIndexWorker() : createWorker()
+    const created = fallbackMode ? createFallbackWorker() : createWorker()
     created.onmessage = event => { handleResponse(event.data) }
     created.onerror = () => {
       if (worker !== created) return
@@ -224,7 +218,7 @@ export function createDocumentIndexClient(options?: {
   function flushTrack(tabId: number): void {
     const track = tracks.get(tabId)
     if (!track || track.deferred) return
-    clearCoalesceTimer(track)
+    clearTrackTimer(track)
     const priority = tabId === activeTabId
     if (track.pendingReplace !== null) {
       const doc = track.pendingReplace
@@ -253,7 +247,7 @@ export function createDocumentIndexClient(options?: {
   }
 
   function scheduleFlush(tabId: number, track: TabTrack): void {
-    clearCoalesceTimer(track)
+    clearTrackTimer(track)
     if (coalesceMs <= 0) {
       flushTrack(tabId)
       return
@@ -265,26 +259,27 @@ export function createDocumentIndexClient(options?: {
   }
 
   function deferTrack(tabId: number, track: TabTrack): void {
-    clearCoalesceTimer(track)
+    clearTrackTimer(track)
     track.deferred = true
     track.pendingChanges = null
     track.pendingReplace = null
     track.unindexedEdits = []
     snapshots.delete(tabId)
     worker?.postMessage({ type: "close", tabId })
-    notifyTab(tabId)
+    hub.notifyTab(tabId)
   }
 
   function openDocument(input: IndexedDocumentInput): void {
     if (disposed) return
     if (input.active) activeTabId = input.tabId
     const existingTrack = tracks.get(input.tabId)
-    if (existingTrack) clearCoalesceTimer(existingTrack)
+    if (existingTrack) clearTrackTimer(existingTrack)
 
     const existingSnapshot = snapshots.get(input.tabId)
+    let clearedSnapshot = false
     if (existingSnapshot && existingSnapshot.documentId !== input.documentId) {
       snapshots.delete(input.tabId)
-      notifyTab(input.tabId)
+      clearedSnapshot = true
     }
 
     const includeStats = input.includeStats !== false
@@ -294,8 +289,10 @@ export function createDocumentIndexClient(options?: {
 
     if (deferred) {
       worker?.postMessage({ type: "close", tabId: input.tabId })
+      hub.notifyTab(input.tabId)
       return
     }
+    if (clearedSnapshot) hub.notifyTab(input.tabId)
     dispatchDocument(input.tabId, track, input.doc, input.active ?? input.tabId === activeTabId)
   }
 
@@ -311,6 +308,7 @@ export function createDocumentIndexClient(options?: {
 
     track.version = input.version
     track.error = null
+    track.reportedErrorVersion = -1
     if (input.includeStats !== undefined) track.includeStats = input.includeStats
     if (input.readDoc) track.readDoc = input.readDoc
     if (track.deferred) {
@@ -322,21 +320,7 @@ export function createDocumentIndexClient(options?: {
       return
     }
     track.unindexedEdits.push({ version: input.version, changes: input.changes })
-    if (track.pendingReplace !== null) {
-      const doc = track.readDoc?.()
-      if (doc !== null && doc !== undefined) track.pendingReplace = doc
-      scheduleFlush(input.tabId, track)
-      return
-    }
-    if (track.pendingChanges === null) {
-      track.pendingChanges = input.changes
-    } else if (track.pendingChanges.newLength === input.changes.length) {
-      track.pendingChanges = track.pendingChanges.compose(input.changes)
-    } else {
-      track.pendingChanges = null
-      const doc = track.readDoc?.()
-      if (doc !== null && doc !== undefined) track.pendingReplace = doc
-    }
+    queueTrackChanges(track, input.changes)
     scheduleFlush(input.tabId, track)
   }
 
@@ -350,6 +334,7 @@ export function createDocumentIndexClient(options?: {
     }
     track.version = input.version
     track.error = null
+    track.reportedErrorVersion = -1
     if (input.includeStats !== undefined) track.includeStats = input.includeStats
     if (input.readDoc) track.readDoc = input.readDoc
     track.unindexedEdits = []
@@ -401,7 +386,8 @@ export function createDocumentIndexClient(options?: {
     track.resyncedVersion = -1
     track.resyncAttempts = 0
     track.fallbackRetriedVersion = -1
-    notifyTab(tabId)
+    track.reportedErrorVersion = -1
+    hub.notifyTab(tabId)
     resyncTab(tabId)
   }
 
@@ -443,12 +429,12 @@ export function createDocumentIndexClient(options?: {
 
   function closeTab(tabId: number): void {
     const track = tracks.get(tabId)
-    if (track) clearCoalesceTimer(track)
+    if (track) clearTrackTimer(track)
     tracks.delete(tabId)
     const removed = snapshots.delete(tabId)
     if (activeTabId === tabId) activeTabId = null
     worker?.postMessage({ type: "close", tabId })
-    if (removed) notifyTab(tabId)
+    if (removed) hub.notifyTab(tabId)
   }
 
   return {
@@ -465,29 +451,12 @@ export function createDocumentIndexClient(options?: {
     getError: tabId => tracks.get(tabId)?.error ?? null,
     mapSnapshotPosition,
     getSnapshot: tabId => snapshots.get(tabId) ?? null,
-    subscribe: listener => {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
-    subscribeTab: (tabId, listener) => {
-      let set = tabListeners.get(tabId)
-      if (!set) {
-        set = new Set()
-        tabListeners.set(tabId, set)
-      }
-      set.add(listener)
-      return () => {
-        set?.delete(listener)
-        if (set?.size === 0) tabListeners.delete(tabId)
-      }
-    },
-    onReferencesReady: listener => {
-      referenceListeners.add(listener)
-      return () => { referenceListeners.delete(listener) }
-    },
+    subscribe: hub.subscribe,
+    subscribeTab: hub.subscribeTab,
+    onReferencesReady: hub.onReferencesReady,
     dispose: () => {
       disposed = true
-      for (const track of tracks.values()) clearCoalesceTimer(track)
+      for (const track of tracks.values()) clearTrackTimer(track)
       terminateWorker()
     },
     reset: () => {

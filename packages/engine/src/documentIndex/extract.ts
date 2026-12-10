@@ -7,7 +7,7 @@ import {
   normalizeReferenceLabel,
   type ReferenceDefinition,
 } from "../semantic/referenceModel"
-import { documentStatsForText } from "../stats"
+import { documentStatsForText, type DocumentStats } from "../stats"
 import {
   EMPTY_DOCUMENT_INDEX_SNAPSHOT,
   type DocumentIndexSnapshot,
@@ -49,7 +49,10 @@ interface RawHeading {
 export function extractDocumentIndexSnapshot(
   tree: Tree,
   doc: Text,
-  options?: { readonly includeStats?: boolean },
+  options?: {
+    readonly includeStats?: boolean
+    readonly computeStats?: (bodyStart: number) => DocumentStats
+  },
 ): DocumentIndexSnapshot {
   const includeStats = options?.includeStats !== false
   const slice = (from: number, to: number) => doc.sliceString(from, to)
@@ -114,7 +117,7 @@ export function extractDocumentIndexSnapshot(
   })
 
   const stats = includeStats
-    ? documentStatsForText(doc, frontMatterEnd)
+    ? (options?.computeStats ? options.computeStats(frontMatterEnd) : documentStatsForText(doc, frontMatterEnd))
     : EMPTY_DOCUMENT_INDEX_SNAPSHOT.stats
   return {
     docLength: doc.length,

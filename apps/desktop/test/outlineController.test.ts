@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { ChangeSet } from "@codemirror/state"
-import { createDocumentIndexClient } from "../src/documentIndexClient"
+import { ChangeSet, Text } from "@codemirror/state"
+import { INDEX_EAGER_MAX_CHARS, createDocumentIndexClient } from "../src/documentIndexClient"
 import { createDocumentStore } from "../src/documentStore"
 import { createOutlineController } from "../src/outlineController"
-import { createWorkspace } from "../src/workspace"
+import { addTab, createWorkspace } from "../src/workspace"
 
 describe("outline controller lifecycle", () => {
   beforeEach(() => { vi.useFakeTimers() })
@@ -90,6 +90,40 @@ describe("outline controller lifecycle", () => {
     expect(controller.mapOffset(secondStart)).toBe(secondStart)
 
     unsubscribe()
+    controller.dispose()
+    documentIndex.dispose()
+  })
+
+  it("wakes up indexing automatically when opening a >2MiB deferred doc while the outline panel is already open", () => {
+    const store = createDocumentStore(createWorkspace())
+    const documentIndex = createDocumentIndexClient({ coalesceMs: 0 })
+    const controller = createOutlineController({ store, documentIndex })
+
+    // Panel is opened BEFORE the >2MiB tab is opened (matching App's workspace-before-index order).
+    controller.setPanelOpen(true)
+
+    const filler = `${"a".repeat(999)}\n`.repeat(Math.ceil((INDEX_EAGER_MAX_CHARS + 2_000) / 1_000))
+    const huge = Text.of(`# Deferred Top\n\n${filler}\n## Deferred Tail\n`.split("\n"))
+    expect(huge.length).toBeGreaterThan(INDEX_EAGER_MAX_CHARS)
+
+    const nextWorkspace = addTab(store.getWorkspace())
+    const nextTabId = nextWorkspace.activeId
+    const nextSession = nextWorkspace.tabs.find(tab => tab.id === nextTabId)!
+    store.setWorkspace(nextWorkspace)
+
+    // App opens the index after workspace state commits: openDocument notifies subscribers,
+    // outlineController sees panelOpen && isDeferred, and triggers ensureIndexed automatically.
+    documentIndex.openDocument({
+      tabId: nextTabId,
+      documentId: nextSession.documentId,
+      version: 0,
+      doc: huge,
+      active: true,
+      readDoc: () => huge,
+    })
+    vi.advanceTimersByTime(500)
+
+    expect(controller.getItems().map(item => item.text)).toEqual(["Deferred Top", "Deferred Tail"])
     controller.dispose()
     documentIndex.dispose()
   })

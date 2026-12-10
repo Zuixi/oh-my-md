@@ -73,41 +73,69 @@ export function documentStats(text: string): DocumentStats {
   return { words: countWordsIn(text, start, end), chars: end - start }
 }
 
-export function documentStatsForText(doc: Text, bodyStart: number): DocumentStats {
-  const startOffset = Math.max(0, Math.min(bodyStart, doc.length))
-  if (startOffset >= doc.length) return { words: 0, chars: 0 }
+export function countWordsInTextRange(doc: Text, from: number, to: number): number {
+  const start = Math.max(0, Math.min(from, doc.length))
+  const end = Math.max(start, Math.min(to, doc.length))
+  if (start >= end) return 0
 
   let words = 0
-  let offset = startOffset
-  let firstNonWs = -1
-  let lastNonWsEnd = -1
   let prevEndedAlnum = false
-
-  const cursor = doc.iterRange(startOffset, doc.length)
+  const cursor = doc.iterRange(start, end)
   while (!cursor.next().done) {
     const chunk = cursor.value
     const len = chunk.length
     if (len === 0) continue
-
-    if (firstNonWs < 0) {
-      let idx = 0
-      while (idx < len && TRIM_WHITESPACE_CODES.has(chunk.charCodeAt(idx))) idx += 1
-      if (idx < len) firstNonWs = offset + idx
-    }
-
-    let tail = len
-    while (tail > 0 && TRIM_WHITESPACE_CODES.has(chunk.charCodeAt(tail - 1))) tail -= 1
-    if (tail > 0) lastNonWsEnd = offset + tail
-
     const startsAlnum = isAsciiAlnum(chunk.charCodeAt(0))
     const chunkWords = countWordsIn(chunk, 0, len)
     words += chunkWords
     if (prevEndedAlnum && startsAlnum && chunkWords > 0) words -= 1
     prevEndedAlnum = isAsciiAlnum(chunk.charCodeAt(len - 1))
+  }
+  return words
+}
 
+export function trimmedBodyChars(doc: Text, bodyStart: number): number {
+  const startOffset = Math.max(0, Math.min(bodyStart, doc.length))
+  if (startOffset >= doc.length) return 0
+
+  let firstNonWs = -1
+  let offset = startOffset
+  const forward = doc.iterRange(startOffset, doc.length)
+  while (!forward.next().done) {
+    const chunk = forward.value
+    const len = chunk.length
+    if (len === 0) continue
+    let idx = 0
+    while (idx < len && TRIM_WHITESPACE_CODES.has(chunk.charCodeAt(idx))) idx += 1
+    if (idx < len) {
+      firstNonWs = offset + idx
+      break
+    }
     offset += len
   }
+  if (firstNonWs < 0) return 0
 
-  if (firstNonWs < 0 || lastNonWsEnd <= firstNonWs) return { words: 0, chars: 0 }
-  return { words, chars: lastNonWsEnd - firstNonWs }
+  let lastNonWsEnd = firstNonWs
+  let endOffset = doc.length
+  const backward = doc.iterRange(doc.length, firstNonWs)
+  while (!backward.next().done) {
+    const chunk = backward.value
+    const len = chunk.length
+    if (len === 0) continue
+    const chunkStart = endOffset - len
+    let tail = len
+    while (tail > 0 && TRIM_WHITESPACE_CODES.has(chunk.charCodeAt(tail - 1))) tail -= 1
+    if (tail > 0) {
+      lastNonWsEnd = chunkStart + tail
+      break
+    }
+    endOffset = chunkStart
+  }
+  return lastNonWsEnd <= firstNonWs ? 0 : lastNonWsEnd - firstNonWs
+}
+
+export function documentStatsForText(doc: Text, bodyStart: number): DocumentStats {
+  const chars = trimmedBodyChars(doc, bodyStart)
+  if (chars === 0) return { words: 0, chars: 0 }
+  return { words: countWordsInTextRange(doc, bodyStart, doc.length), chars }
 }

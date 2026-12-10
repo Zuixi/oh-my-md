@@ -140,6 +140,10 @@ export function createOutlineController(input: {
       return
     }
 
+    if ((panelOpen || hoverOpen) && documentIndex.isDeferred(tabId)) {
+      documentIndex.ensureIndexed(tabId)
+    }
+
     if (tabOrDocChanged || items !== EMPTY_OUTLINE) {
       itemsTabId = tabId
       itemsDocumentId = documentId

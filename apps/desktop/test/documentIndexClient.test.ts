@@ -15,6 +15,7 @@ import {
   type DocumentIndexWorkerRequest,
   type DocumentIndexWorkerResponse,
 } from "../src/documentIndex.worker"
+import { createInProcessIndexWorker } from "../src/documentIndexFallback"
 
 function makeControllableWorker(options?: { readonly maxDocs?: number; readonly sliceBudgetMs?: number }) {
   const sent: DocumentIndexWorkerRequest[] = []
@@ -429,7 +430,7 @@ describe("DocumentIndexClient and worker protocol", () => {
     client.dispose()
   })
 
-  it("reports worker error responses through onError and triggers a bounded resync recovery", () => {
+  it("recovers from transient worker errors quietly without invoking onError", () => {
     const onError = vi.fn()
     const { worker, sent } = makeControllableWorker()
     const client = createDocumentIndexClient({
@@ -450,27 +451,118 @@ describe("DocumentIndexClient and worker protocol", () => {
     vi.advanceTimersByTime(10)
     const opensBefore = sent.filter(m => m.type === "open").length
 
-    // First worker error notifies onError and resyncs once on the worker.
+    // First worker error resyncs quietly on the worker without notifying onError.
     worker.onmessage?.(new MessageEvent("message", {
       data: { type: "error", tabId: 1, documentId: 1, version: 0, message: "boom" },
     }))
     vi.advanceTimersByTime(10)
-    expect(onError).toHaveBeenCalledWith({ tabId: 1, documentId: 1, version: 0, message: "boom" })
+    expect(onError).not.toHaveBeenCalled()
     expect(sent.filter(m => m.type === "open").length).toBe(opensBefore + 1)
 
-    // Second error for the same version switches to in-process fallback and recovers cleanly.
+    // Second error for the same version switches to in-process fallback and recovers cleanly with zero error noise.
     worker.onmessage?.(new MessageEvent("message", {
       data: { type: "error", tabId: 1, documentId: 1, version: 0, message: "boom-2" },
     }))
     vi.advanceTimersByTime(20)
-    expect(onError).toHaveBeenCalledTimes(2)
+    expect(onError).not.toHaveBeenCalled()
     expect(sent.filter(m => m.type === "open").length).toBe(opensBefore + 1)
     expect(client.getError(1)).toBeNull()
     expect(client.getSnapshot(1)?.snapshot.headings.map(h => h.text)).toEqual(["Recoverable"])
     client.dispose()
   })
 
-  it("surfaces persistent indexing failure via getError and clears/recovers on retryTab", () => {
+  it("isolates exceptions inside in-process fallback step and postMessage and settles error once", () => {
+    const stepThrowEngine = {
+      open: vi.fn(),
+      applyChanges: vi.fn(() => { throw new Error("apply boom") }),
+      setIncludeStats: vi.fn(() => false),
+      step: vi.fn(() => { throw new Error("step boom") }),
+      computeSync: vi.fn(() => null),
+      has: vi.fn(() => true),
+      remove: vi.fn(),
+      clear: vi.fn(),
+      size: vi.fn(() => 1),
+    }
+
+    // Direct fallback worker test: neither postMessage nor timer slices throw uncaught exceptions.
+    const fallback = createInProcessIndexWorker({ engine: stepThrowEngine })
+    const received: DocumentIndexWorkerResponse[] = []
+    fallback.onmessage = event => { received.push(event.data) }
+
+    expect(() => {
+      fallback.postMessage({
+        type: "open",
+        tabId: 1,
+        documentId: 1,
+        version: 0,
+        text: "# Hello",
+        priority: true,
+        includeStats: true,
+      })
+    }).not.toThrow()
+    vi.advanceTimersByTime(10)
+    expect(received).toEqual([
+      { type: "error", tabId: 1, documentId: 1, version: 0, message: "step boom" },
+    ])
+
+    // Synchronous throw inside applyChanges must not escape postMessage and delivers error asynchronously.
+    received.length = 0
+    expect(() => {
+      fallback.postMessage({
+        type: "change",
+        tabId: 1,
+        documentId: 1,
+        version: 1,
+        changesJson: [7, [0, "x"]],
+        priority: true,
+        includeStats: true,
+      })
+    }).not.toThrow()
+    expect(received).toEqual([])
+    vi.advanceTimersByTime(10)
+    expect(received).toEqual([
+      { type: "error", tabId: 1, documentId: 1, version: 1, message: "apply boom" },
+    ])
+    fallback.terminate()
+
+    // Full client chain: worker fails deterministically -> switches to fallback -> fallback also throws ->
+    // settles track.error and notifies onError exactly once (never silently stuck).
+    const onError = vi.fn()
+    const { worker } = makeControllableWorker()
+    const client = createDocumentIndexClient({
+      createWorker: () => worker,
+      createFallbackWorker: () => createInProcessIndexWorker({ engine: stepThrowEngine }),
+      coalesceMs: 0,
+      onError,
+    })
+    client.openDocument({
+      tabId: 1,
+      documentId: 1,
+      version: 0,
+      doc: "# Deterministic",
+      active: true,
+      readDoc: () => "# Deterministic",
+    })
+    vi.advanceTimersByTime(10)
+    worker.onmessage?.(new MessageEvent("message", {
+      data: { type: "error", tabId: 1, documentId: 1, version: 0, message: "worker boom" },
+    }))
+    worker.onmessage?.(new MessageEvent("message", {
+      data: { type: "error", tabId: 1, documentId: 1, version: 0, message: "worker boom" },
+    }))
+    vi.advanceTimersByTime(20)
+    expect(client.getError(1)).toBe("step boom")
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith({
+      tabId: 1,
+      documentId: 1,
+      version: 0,
+      message: "step boom",
+    })
+    client.dispose()
+  })
+
+  it("surfaces persistent indexing failure via getError once and clears/recovers on retryTab", () => {
     const onError = vi.fn()
     const { worker } = makeControllableWorker()
     const client = createDocumentIndexClient({
@@ -485,7 +577,12 @@ describe("DocumentIndexClient and worker protocol", () => {
     worker.onmessage?.(new MessageEvent("message", {
       data: { type: "error", tabId: 1, documentId: 1, version: 0, message: "fatal parse error" },
     }))
+    // Duplicate error for the same version must not re-fire onError.
+    worker.onmessage?.(new MessageEvent("message", {
+      data: { type: "error", tabId: 1, documentId: 1, version: 0, message: "fatal parse error" },
+    }))
     expect(client.getError(1)).toBe("fatal parse error")
+    expect(onError).toHaveBeenCalledTimes(1)
 
     // Provide a readable source on replace + retryTab to verify recovery clears the surfaced error.
     client.openDocument({

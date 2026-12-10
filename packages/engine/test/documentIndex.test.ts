@@ -254,4 +254,70 @@ describe("documentStatsForText rope parity", () => {
     const rope = Text.of(lines)
     expect(documentStatsForText(rope, bodyStart)).toEqual(documentStats(full))
   })
+
+  it("maintains exact incremental stats across edits, line merges/splits, multi-range changes, whitespace, and frontmatter", () => {
+    const engine = createDocumentIndexEngine()
+    let doc = Text.of([
+      "---",
+      "title: incremental",
+      "---",
+      "",
+      "# Intro 开头",
+      "alpha beta gamma",
+      "delta epsilon zeta",
+      "中文测试 one123 two456",
+      "   trailing space   ",
+    ])
+    engine.open("inc", doc, { includeStats: true })
+    expect(engine.computeSync("inc")?.stats).toEqual(documentStats(doc.toString()))
+
+    const applyAndVerify = (changes: ChangeSet) => {
+      doc = changes.apply(doc)
+      expect(engine.applyChanges("inc", changes.toJSON(), { includeStats: true })).toBe(true)
+      expect(engine.computeSync("inc")?.stats).toEqual(documentStats(doc.toString()))
+    }
+
+    // Word split inside ASCII token, word merge across spaces, line merge, line split, multi-range edit on same line.
+    const alphaPos = doc.toString().indexOf("alpha")
+    applyAndVerify(ChangeSet.of({ from: alphaPos + 2, insert: " " }, doc.length))
+    const betaPos = doc.toString().indexOf(" beta")
+    applyAndVerify(ChangeSet.of({ from: betaPos, to: betaPos + 1 }, doc.length))
+    const nlAfterGamma = doc.toString().indexOf("\ndelta")
+    applyAndVerify(ChangeSet.of({ from: nlAfterGamma, to: nlAfterGamma + 1 }, doc.length))
+    applyAndVerify(ChangeSet.of({ from: nlAfterGamma, insert: "\n\n## Split 标题\n" }, doc.length))
+
+    // Multi-range edit touching two positions on the exact same line.
+    const lineStart = doc.toString().indexOf("one123")
+    applyAndVerify(ChangeSet.of([
+      { from: lineStart, to: lineStart + 3, insert: "ONE" },
+      { from: lineStart + 7, to: lineStart + 10, insert: "TWO" },
+    ], doc.length))
+
+    // Leading/trailing whitespace mutation and CJK insertion.
+    applyAndVerify(ChangeSet.of({ from: doc.length, insert: "\n   \n  " }, doc.length))
+    applyAndVerify(ChangeSet.of({ from: doc.length, insert: "结尾词" }, doc.length))
+
+    // Deterministic seeded fuzz over 50 random body edits.
+    let seed = 0x51a75
+    const nextRand = (bound: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed % bound
+    }
+    const snippets = ["word", " ", "\n", "汉字", "ab12", "   ", "\n## H\n", "x"]
+    const bodyFloor = doc.toString().indexOf("\n---\n") + "\n---\n".length
+    for (let step = 0; step < 50; step += 1) {
+      const from = bodyFloor + nextRand(Math.max(1, doc.length - bodyFloor))
+      const maxDel = Math.min(12, doc.length - from)
+      const to = from + (nextRand(3) === 0 ? nextRand(maxDel + 1) : 0)
+      const insert = nextRand(4) === 0 ? "" : snippets[nextRand(snippets.length)]
+      applyAndVerify(ChangeSet.of({ from, to, insert }, doc.length))
+    }
+
+    // Editing frontmatter itself invalidates incremental cache and matches full recompute.
+    applyAndVerify(ChangeSet.of({ from: 4, insert: "author: a\n" }, doc.length))
+    // Removing frontmatter opening fence turns frontmatter lines into body text cleanly.
+    applyAndVerify(ChangeSet.of({ from: 0, to: 3, insert: "###" }, doc.length))
+    // Clearing entire body to whitespace yields 0/0.
+    applyAndVerify(ChangeSet.of({ from: 0, to: doc.length, insert: "   \n\t  " }, doc.length))
+  })
 })
