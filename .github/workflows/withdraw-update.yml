@@ -20,9 +20,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  withdraw:
+  prepare:
     runs-on: ubuntu-22.04
-    environment: stable-updates
+    outputs:
+      manifest_sha256: ${{ steps.withdraw_manifest.outputs.manifest_sha256 }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,28 +68,61 @@ jobs:
             fi
           done <<< "$inventory"
       - name: Withdraw stable update to previous version
+        id: withdraw_manifest
         shell: bash
         run: |
           set -euo pipefail
           node scripts/update-manifest.mjs withdraw \
             --current-site current-site \
             --output-site site
-      - name: Configure GitHub Pages
-        id: pages
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+          manifest_sha256="$(sha256sum site/updates/stable/latest.json | awk '{print $1}')"
+          printf 'manifest_sha256=%s\n' "$manifest_sha256" >> "$GITHUB_OUTPUT"
       - name: Upload complete Pages site
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
           include-hidden-files: true
+
+  deploy:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    environment: stable-updates
+    timeout-minutes: 15
+    steps:
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Wait for Pages artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 15); do
+            count="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq '.total_count' 2>/dev/null || echo 0)"
+            if [ "${count:-0}" -eq 1 ]; then
+              echo "github-pages artifact is indexed and ready"
+              exit 0
+            fi
+            if [ "${count:-0}" -gt 1 ]; then
+              echo "unexpected multiple github-pages artifacts ($count) in run $GITHUB_RUN_ID" >&2
+              exit 1
+            fi
+            echo "attempt $attempt: waiting for github-pages artifact metadata..."
+            sleep 2
+          done
+          echo "timed out waiting for github-pages artifact metadata in run $GITHUB_RUN_ID" >&2
+          exit 1
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       - name: Verify deployed endpoint restores previous manifest
+        env:
+          MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
         shell: bash
         run: |
           set -euo pipefail
-          local="$(sha256sum site/updates/stable/latest.json | awk '{print $1}')"
+          local="$MANIFEST_SHA256"
           for attempt in 1 2 3 4 5; do
             published="$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
               "${{ steps.pages.outputs.base_url }}/updates/stable/latest.json" | sha256sum | awk '{print $1}')" || true

@@ -514,13 +514,12 @@ Automated coverage (must pass after changes): `pnpm --filter @omd/desktop exec v
 - [ ] Windows NSIS installer relaunches the app; macOS/AppImage calls `restart_app` (writing clean-exit session markers); if `restart_app` fails after install succeeds, banner shows `installed` state with **Restart now** instead of misreporting an install failure
 - [ ] Install failure / minisign signature failure: install failure preserves verified `.part` for retry; signature failure rejects installation, removes corrupt `.part`, shows official Release link, and never exposes an override button
 
-### 发布与 stable 控制面（Draft ≠ stable）
+### 发布与 stable 控制面
 - [ ] artifact-only 手动运行（workflow_dispatch）：三平台构建 + 签名 + 校验和，停在 workflow artifacts，不创建 Release（真实产物文件名与 manifest glob 匹配在此暴露）
-- [ ] Tag 运行：只创建一个 Draft——含五个人类安装包、SHA256SUMS.txt（覆盖全部 staged 资产：latest.json、签名、安装包）、三平台 updater 产物、candidate `latest.json`
+- [ ] Tag 运行（`release.yml`）：构建并直接公开发布 Release（含安装包、SHA256SUMS.txt 覆盖全部 staged 资产、三平台 updater 产物、candidate `latest.json`），并自动串行触发 `promote-update.yml` 与 `winget.yml`
 - [ ] 用真实 minisign 二进制 + 仓库提交的 public key 验证每个 `.sig`（`minisign -Vm <artifact> -s <signature> -p <pubkey>`）— **NOT RUN**（需真实二进制/密钥）
 - [ ] minisign 拒绝：非生产测试通道/本地 fixture 放入故意无效的 candidate 或 `.sig`，客户端与 promotion 均拒绝安装/拒绝 promote — **NOT RUN**（需真实打包产物）
-- [ ] Publish release 后：公开 Release 不触发任何自动 promotion；stable 端点 `updates/stable/latest.json` 仍为旧版本或不存在
-- [ ] 受保护 promotion（人工运行 `promote-update.yml`；`stable-updates` 环境含 required reviewers；Pages source=GitHub Actions——两者均为仓库设置外部前置条件）：校验公开、非 Draft、非 prerelease、精确 tag → 下载候选与签名 → minisign 验证 → 版本严格递增 → 写 history/status → Pages 部署 → 拉取公共端点比对 SHA-256
+- [ ] 受保护 promotion（`promote-update.yml`，由 `release.yml` / `release: published` 自动衔接或 `workflow_dispatch` 手动触发；`stable-updates` 环境与 Pages source=GitHub Actions 为仓库外部前置条件）：校验公开、非 Draft、非 prerelease、精确 tag → 下载候选与签名 → minisign 验证 → 版本严格递增 → 写 history/status → 等待 `github-pages` artifact 索引就绪后 Pages 部署 → 拉取公共端点比对 SHA-256
 - [ ] 端点验证：promotion 后 `https://zuixi.github.io/oh-my-md/updates/stable/latest.json` 与 promoted `latest.json` 哈希一致；`status.json` 记录 channel/version/promotedAt/releaseUrl/manifestSha256/workflowRun/previousVersion 与 versions 清单；`history/<v>.json` 存在
 - [ ] withdrawal（人工运行 `withdraw-update.yml`）：恢复上一 known-good manifest；不删除/移动 Release、tag、asset；部署后端点哈希恢复；新发现停止、已下载/已安装不受影响、无降级
 - [ ] higher-version recovery：withdraw 后用严格更高的版本再次 promotion，客户端可正常自动更新；被 withdraw 的版本不可重复 promote（history 不可变，CLI 拒绝）
