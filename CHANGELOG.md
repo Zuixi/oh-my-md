@@ -2,6 +2,36 @@
 
 All notable changes to this project are documented here, generated from conventional commits.
 
+## v0.1.10 - 2026-12-10
+
+### Features
+
+- **Off-thread whole-document outline & semantic indexing**: Moved whole-document indexing of headings, reference link definitions, HTML anchors, footnotes, and word/character stats into an incremental Lezer `DocumentIndexEngine` running in a lazily spawned Web Worker (`documentIndex.worker`), eliminating outline truncation past CodeMirror's 3,000-char init window and 100 KB `MaxParseAhead` cap without blocking the UI thread (#104, #105).
+- **Degraded indexing recovery UI**: Added a localized error notice with a **Retry** button in the outline panel when persistent indexing failures exhaust recovery retries, and replaced the initial status-bar word-count button flicker with a `—` pending placeholder (#104, #105).
+
+### Performance
+
+- **Incremental large-doc indexing & stats**: Added cooperative 12 ms parse slicing, 80 ms edit coalescing with pending `ChangeSet` offset mapping across outline/anchor/footnote jumps, bounded LRU indexing cache (8 docs / 8 MiB), incremental per-edited-line-span word/character counting, and 2 MiB deferred indexing on open/growth that auto-wakes when the outline panel or hover preview is open (#104, #105).
+
+### Bug Fixes & Engineering
+
+- **Fallback isolation & quiet transient recovery**: Shared one `try/catch`-guarded handler across the Web Worker and macrotask-isolated in-process fallback so indexing errors never leak into editor update/click stacks, quieted self-healed retry/fallback transitions to opt-in warnings, and deduplicated settled failure reporting (#104, #105).
+
+---
+
+### 新功能 (Features)
+
+- **离主线程全文档大纲与语义索引**：将标题、引用链接定义、HTML 锚点、脚注与字数/字符统计的全文档索引从 CodeMirror 视口局部 `syntaxTree` 解耦，迁移至在按需懒启动 Web Worker（`documentIndex.worker`）中运行的增量 Lezer `DocumentIndexEngine`，彻底消除超过 3,000 字符初始窗口和 100 KB `MaxParseAhead` 上限后的大纲截断，同时避免阻塞主线程 (#104, #105)。
+- **索引降级恢复界面**：当持久化索引失败耗尽恢复重试后，在大纲面板显示本地化错误提示与「重试」按钮；状态栏字数统计新增 `—` 等待占位符，消除首次打开时的按钮闪烁 (#104, #105)。
+
+### 性能优化 (Performance)
+
+- **大文档增量索引与统计**：支持 12 ms 协作式解析切片、80 ms 编辑合并及合并窗口内的 `ChangeSet` 偏移映射（覆盖大纲、锚点与脚注跳转）、有界 LRU 缓存（8 文档 / 8 MiB）、按编辑行跨度增量维护字数与字符统计，以及对超过 2 MiB 文档的延迟索引（当大纲面板或悬停预览打开时自动唤醒）(#104, #105)。
+
+### 问题修复与工程化 (Bug Fixes & Engineering)
+
+- **回退路径隔离与瞬时恢复降噪**：将 Web Worker 与宏任务隔离的进程内回退统一到同一份带 `try/catch` 保护的处理器，防止索引异常逸出到编辑器事务或点击栈；将可自愈的瞬时重试与回退转为按需日志警告，并对稳态失败按版本去重上报 (#104, #105)。
+
 ## v0.1.9 - 2026-12-07
 
 ### Features
