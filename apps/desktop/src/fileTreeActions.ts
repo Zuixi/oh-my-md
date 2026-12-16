@@ -70,6 +70,28 @@ export interface FileTreeActions {
   readonly deleteTreeEntry: (entry: TreeEntry) => Promise<void>
 }
 
+/** Bounded concurrency for tree directory refreshes and ancestor reveals. */
+const TREE_LIST_CONCURRENCY = 5
+
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const workers = Math.min(concurrency, items.length)
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (cursor < items.length) {
+      const index = cursor
+      cursor += 1
+      results[index] = await worker(items[index]!)
+    }
+  }))
+  return results
+}
+
 /** Shallow directory listing equality; a mismatch means disk changed. */
 function sameEntries(
   a: readonly TreeEntry[] | undefined,
@@ -140,18 +162,23 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
     if (!folder || treePollInFlight.current) return
     treePollInFlight.current = true
     try {
+      const paths = pathsToRefresh(folder, host.getTreeModel())
+      const listings = await mapConcurrent(paths, TREE_LIST_CONCURRENCY, async path => {
+        try {
+          return { path, entries: await listDir(path) }
+        } catch {
+          return null
+        }
+      })
+      if (!host.isMounted() || host.getWorkspace().folder !== folder) return
       let next = host.getTreeModel()
       let changed = false
-      for (const path of pathsToRefresh(folder, next)) {
-        let entries: TreeEntry[]
-        try {
-          entries = await listDir(path)
-        } catch {
-          continue
-        }
+      for (const listing of listings) {
+        if (!listing) continue
+        clearTreeError(listing.path)
         // Skip re-rendering the whole tree when a directory is unchanged.
-        if (sameEntries(next.childrenByPath[path], entries)) continue
-        next = setChildren(next, path, entries)
+        if (sameEntries(next.childrenByPath[listing.path], listing.entries)) continue
+        next = setChildren(next, listing.path, listing.entries)
         changed = true
       }
       if (changed) host.commitTree(next)
@@ -196,25 +223,37 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
       if (!above) break
       current = above
     }
-    for (const dir of dirs) {
-      // Ensure the ancestor is expanded without toggling: the user may have
-      // already opened it, and expandToPath must never collapse it.
-      if (!host.getTreeModel().expanded.has(dir)) {
-        host.commitTree(toggleExpand(host.getTreeModel(), dir))
-      }
-      if (host.getTreeModel().childrenByPath[dir] || pendingListDirs.has(dir)) continue
-      pendingListDirs.add(dir)
+    if (dirs.length === 0) return
+    const currentModel = host.getTreeModel()
+    if (dirs.some(dir => !currentModel.expanded.has(dir))) {
+      const expanded = new Set(currentModel.expanded)
+      for (const dir of dirs) expanded.add(dir)
+      host.commitTree({ ...currentModel, expanded })
+    }
+    const afterExpand = host.getTreeModel()
+    const toFetch = dirs.filter(dir => !afterExpand.childrenByPath[dir] && !pendingListDirs.has(dir))
+    if (toFetch.length === 0) return
+    for (const dir of toFetch) pendingListDirs.add(dir)
+    const listDir = services.listDir
+    const listings = await mapConcurrent(toFetch, TREE_LIST_CONCURRENCY, async dir => {
       try {
-        const entries = await services.listDir(dir)
-        if (host.getTreeModel().expanded.has(dir)) {
-          host.commitTree(setChildren(host.getTreeModel(), dir, entries))
-        }
+        return { dir, entries: await listDir(dir) }
       } catch {
         // reveal is best-effort
+        return null
       } finally {
         pendingListDirs.delete(dir)
       }
+    })
+    if (!host.isMounted() || host.getWorkspace().folder !== folder) return
+    let next = host.getTreeModel()
+    let changed = false
+    for (const listing of listings) {
+      if (!listing || !next.expanded.has(listing.dir)) continue
+      next = setChildren(next, listing.dir, listing.entries)
+      changed = true
     }
+    if (changed) host.commitTree(next)
   }
 
   /** Duplicate targets keep the draft with an inline error; IO failures toast. */

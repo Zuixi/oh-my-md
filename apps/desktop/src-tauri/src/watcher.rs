@@ -3,9 +3,9 @@
 //! in `documents` — a dropped event must never cause a silent overwrite.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use notify::{RecursiveMode, Watcher};
@@ -25,6 +25,7 @@ pub const MAX_WATCHED_PATHS: usize = 64;
 struct WatcherState {
     watcher: Option<notify::RecommendedWatcher>,
     watched: Vec<PathBuf>,
+    watched_snapshot: Arc<RwLock<Vec<PathBuf>>>,
     sets: PureWatchSets,
 }
 
@@ -176,7 +177,12 @@ fn drop_window_watches_blocking(app: &AppHandle, label: &str) {
     if state.watcher.is_none() {
         // The watcher is created lazily on first use, so no OS watches exist
         // to reconcile; syncing the bookkeeping is enough on a destroy path.
-        state.watched = state.sets.union();
+        let union = state.sets.union();
+        *state
+            .watched_snapshot
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = union.clone();
+        state.watched = union;
         return;
     }
     if let Err((e, target)) = apply_union(app, &mut state) {
@@ -188,6 +194,62 @@ fn drop_window_watches_blocking(app: &AppHandle, label: &str) {
         let fields = crate::logging::paths_field(&target);
         log::warn!("failed to reconcile watches after dropping window {label}: {e} {fields}");
     }
+}
+
+fn is_ignored_watch_component(name: &str) -> bool {
+    name == ".git"
+        || name == "node_modules"
+        || name == "target"
+        || name.starts_with(".tmp")
+        || name.starts_with(".omd-save-")
+        || name.starts_with(".omd-rename-")
+        || name.starts_with('.')
+}
+
+fn is_dir_event(path: &Path, kind: notify::EventKind) -> bool {
+    if matches!(
+        kind,
+        notify::EventKind::Create(notify::event::CreateKind::Folder)
+            | notify::EventKind::Remove(notify::event::RemoveKind::Folder)
+    ) {
+        return true;
+    }
+    if path.is_dir() {
+        return true;
+    }
+    // Deleted/renamed directories no longer exist on disk and often arrive as
+    // `Remove(Any)` or `Modify(Name(_))`; keep extensionless non-file events.
+    path.extension().is_none()
+        && !matches!(
+            kind,
+            notify::EventKind::Create(notify::event::CreateKind::File)
+                | notify::EventKind::Remove(notify::event::RemoveKind::File)
+                | notify::EventKind::Modify(notify::event::ModifyKind::Data(_))
+                | notify::EventKind::Modify(notify::event::ModifyKind::Metadata(_))
+        )
+}
+
+/// Returns whether a raw `notify` event path should enter the debouncer.
+/// Drops VCS, dependency, build, staging, and hidden paths inside watched
+/// directories while keeping explicitly watched standalone files, directory
+/// mutations, and Markdown files flowing.
+pub fn should_forward_path(path: &Path, kind: notify::EventKind, watched: &[PathBuf]) -> bool {
+    if watched.iter().any(|root| root == path) {
+        return true;
+    }
+    let components_to_check = watched
+        .iter()
+        .filter_map(|root| path.strip_prefix(root).ok())
+        .min_by_key(|rel| rel.components().count())
+        .unwrap_or(path);
+    for component in components_to_check.components() {
+        if let Component::Normal(segment) = component {
+            if is_ignored_watch_component(&segment.to_string_lossy()) {
+                return false;
+            }
+        }
+    }
+    crate::auth_scope::has_markdown_extension(path) || is_dir_event(path, kind)
 }
 
 /// Reconcile the OS watcher to the union of all window sets via the pure
@@ -204,11 +266,18 @@ fn apply_union(
 
     if state.watcher.is_none() {
         let (sender, receiver) = channel();
+        let watched_snapshot = Arc::clone(&state.watched_snapshot);
         let watcher =
             notify::recommended_watcher(move |result: Result<notify::Event, notify::Error>| {
                 if let Ok(event) = result {
+                    let kind = event.kind;
+                    let Ok(watched) = watched_snapshot.read() else {
+                        return;
+                    };
                     for path in event.paths {
-                        let _ = sender.send(path);
+                        if should_forward_path(&path, kind, &watched) {
+                            let _ = sender.send(path);
+                        }
                     }
                 }
             })
@@ -218,6 +287,10 @@ fn apply_union(
         state.watched = Vec::new();
     }
 
+    *state
+        .watched_snapshot
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = union.clone();
     let (to_unwatch, to_watch) = diff_watches(&state.watched, &union);
     let watcher = state
         .watcher
@@ -323,5 +396,63 @@ mod tests {
                 "/solo/doc.md".to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn path_filter_drops_vcs_build_staging_and_hidden_paths() {
+        let watched = vec![p("/notes")];
+        let kind = notify::EventKind::Any;
+        for noisy in [
+            "/notes/.git/index",
+            "/notes/node_modules/pkg/README.md",
+            "/notes/target/debug/x",
+            "/notes/.omd-save-123.tmp",
+            "/notes/.omd-rename-abc",
+            "/notes/.tmpA1B2C3",
+            "/notes/.hidden/secret.md",
+            "/notes/.env",
+            "/notes/assets/image.png",
+        ] {
+            assert!(
+                !should_forward_path(Path::new(noisy), kind, &watched),
+                "expected noisy path to be dropped: {noisy}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_filter_keeps_markdown_subdirs_hidden_workspace_ancestors_and_standalone_files() {
+        let watched = vec![
+            p("/notes"),
+            p("/home/user/.worktrees/ws"),
+            p("/solo/standalone.txt"),
+            p("/solo/.dotfile.md"),
+        ];
+        let kind = notify::EventKind::Any;
+        for relevant in [
+            "/notes/readme.md",
+            "/notes/sub/guide.markdown",
+            "/notes/sub/component.mdx",
+            "/notes/sub",
+            "/home/user/.worktrees/ws/doc.md",
+            "/solo/standalone.txt",
+            "/solo/.dotfile.md",
+        ] {
+            assert!(
+                should_forward_path(Path::new(relevant), kind, &watched),
+                "expected path to be kept: {relevant}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_filter_keeps_existing_directory_even_with_dots_in_name() {
+        let dir = std::env::temp_dir().join(format!("omd-watch-dir-{}", std::process::id()));
+        let sub = dir.join("v1.0");
+        std::fs::create_dir_all(&sub).unwrap();
+        let watched = vec![dir.clone()];
+
+        assert!(should_forward_path(&sub, notify::EventKind::Any, &watched));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

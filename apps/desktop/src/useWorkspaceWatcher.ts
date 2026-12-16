@@ -52,6 +52,7 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
   // both wait for `allowWorkspaceDir` without issuing duplicate IPC calls.
   const folderAuthRef = useRef<FolderAuthEntry | null>(null)
   const prevServicesRef = useRef(services)
+  const lastWatchKeyRef = useRef<{ services: DesktopServices; key: string } | null>(null)
 
   const ensureFolderAuthorized = (targetFolder: string): Promise<void> => {
     const cached = folderAuthRef.current
@@ -170,19 +171,33 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
       const path = sessionPath(tab)
       if (path && (!folder || !pathWithinDir(path, folder))) paths.add(path)
     }
-    const targetPaths = [...paths]
+    const targetPaths = [...paths].sort()
+    const watchKey = JSON.stringify(targetPaths)
+    if (
+      lastWatchKeyRef.current?.services === services
+      && lastWatchKeyRef.current.key === watchKey
+    ) {
+      return
+    }
+    const applyWatch = (nextPaths: string[], nextKey: string) => {
+      const entry = { services, key: nextKey }
+      lastWatchKeyRef.current = entry
+      void watchPaths(nextPaths).catch(() => {
+        if (lastWatchKeyRef.current === entry) lastWatchKeyRef.current = null
+      })
+    }
     if (!folder) {
-      void watchPaths(targetPaths)
+      applyWatch(targetPaths, watchKey)
       return
     }
     void ensureFolderAuthorized(folder).then(() => {
-      if (!cancelled) void watchPaths(targetPaths)
+      if (!cancelled) applyWatch(targetPaths, watchKey)
     }).catch(() => {
       // An unauthorized root cannot be watched; watching the files outside it
       // is still useful, and the rejection must never surface as unhandled.
       if (cancelled) return
       const fallback = targetPaths.filter(path => path !== folder)
-      if (fallback.length > 0) void watchPaths(fallback)
+      if (fallback.length > 0) applyWatch(fallback, JSON.stringify(fallback))
     })
     return () => { cancelled = true }
   }, [folder, tabs, services])

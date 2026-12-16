@@ -110,20 +110,23 @@ export function toggleExpand(model: FileTreeModel, path: string): FileTreeModel 
 }
 
 export function visibleRows(root: string, model: FileTreeModel): VisibleRow[] {
-  return rowsFor(root, 0, model)
+  const out: VisibleRow[] = []
+  rowsFor(root, 0, model, out)
+  return out
 }
 
-function rowsFor(dir: string, depth: number, model: FileTreeModel): VisibleRow[] {
-  const entries = model.childrenByPath[dir] ?? []
-  return entries.flatMap(entry => {
+function rowsFor(dir: string, depth: number, model: FileTreeModel, out: VisibleRow[]): void {
+  const entries = model.childrenByPath[dir]
+  if (!entries) return
+  for (const entry of entries) {
     const expanded = entry.is_dir && model.expanded.has(entry.path)
-    const row = { entry, depth, expanded }
-    return expanded ? [row, ...rowsFor(entry.path, depth + 1, model)] : [row]
-  })
+    out.push({ entry, depth, expanded })
+    if (expanded) rowsFor(entry.path, depth + 1, model, out)
+  }
 }
 
 export function pathsToRefresh(root: string, model: FileTreeModel): string[] {
-  return [...new Set([root, ...Object.keys(model.childrenByPath)])]
+  return [...new Set([root, ...model.expanded])]
 }
 
 /**

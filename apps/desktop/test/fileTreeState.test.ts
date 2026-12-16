@@ -54,9 +54,35 @@ describe("file tree model", () => {
     expect(after.childrenByPath[drafts.path]).toEqual([idea])
   })
 
-  it("refreshes the root and every cached directory", () => {
-    const model = setChildren(rooted(), drafts.path, [idea])
-    expect(pathsToRefresh(root, model).sort()).toEqual(["/notes", "/notes/drafts"])
+  it("refreshes only the root and currently expanded directories", () => {
+    const expanded = setChildren(toggleExpand(rooted(), drafts.path), drafts.path, [idea])
+    expect(pathsToRefresh(root, expanded).sort()).toEqual(["/notes", "/notes/drafts"])
+
+    // Collapsing keeps cached childrenByPath[drafts.path], which must not be refreshed.
+    const collapsed = toggleExpand(expanded, drafts.path)
+    expect(collapsed.childrenByPath[drafts.path]).toEqual([idea])
+    expect(pathsToRefresh(root, collapsed)).toEqual(["/notes"])
+  })
+
+  it("builds visible rows in depth-first order across nested expanded subtrees", () => {
+    const nestedDir: TreeEntry = { name: "nested", path: "/notes/drafts/nested", is_dir: true }
+    const deepFile: TreeEntry = { name: "deep.md", path: "/notes/drafts/nested/deep.md", is_dir: false }
+    const hiddenDir: TreeEntry = { name: "archive", path: "/notes/archive", is_dir: true }
+    const hiddenChild: TreeEntry = { name: "old.md", path: "/notes/archive/old.md", is_dir: false }
+    let model = setChildren(emptyFileTree(), root, [drafts, hiddenDir, readme])
+    model = setChildren(toggleExpand(model, drafts.path), drafts.path, [nestedDir, idea])
+    model = setChildren(toggleExpand(model, nestedDir.path), nestedDir.path, [deepFile])
+    model = setChildren(model, hiddenDir.path, [hiddenChild])
+
+    const rows = visibleRows(root, model)
+    expect(rows.map(row => [row.depth, row.entry.name, row.expanded])).toEqual([
+      [0, "drafts", true],
+      [1, "nested", true],
+      [2, "deep.md", false],
+      [1, "idea.md", false],
+      [0, "archive", false],
+      [0, "readme.md", false],
+    ])
   })
 })
 
