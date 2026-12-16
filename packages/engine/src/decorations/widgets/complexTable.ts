@@ -8,6 +8,7 @@ import {
 import { BlockWidget, type BlockEmbed } from "../blockWidget"
 import { withinRenderBudget } from "../renderBudget"
 import { estimateComplexTableHeightPx } from "../widgetHeights"
+import { applyCachedImageAttributes } from "./image"
 import type { ResolveSrc } from "./tableCell"
 
 const WRAPPER_TAG: Readonly<Record<string, string>> = {
@@ -179,18 +180,16 @@ function renderInline(
       img.alt = node.alt
       if (node.title !== null) img.title = node.title
       img.className = "omd-image"
-      img.decoding = "async"
-      img.loading = "lazy"
       img.dataset.omdSrc = node.src
-      img.onerror = () => {
+      const resolved = resolveSrc ? resolveSrc(node.src) : node.src
+      applyCachedImageAttributes(img, resolved, undefined, () => {
         img.replaceWith(
           Object.assign(document.createElement("span"), {
             className: "omd-image-broken",
             textContent: node.src,
           }),
         )
-      }
-      img.src = resolveSrc ? resolveSrc(node.src) : node.src
+      })
       parent.appendChild(img)
       return
     }

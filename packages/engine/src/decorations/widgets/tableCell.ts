@@ -1,5 +1,6 @@
 import { parseCell, type CellNode, type CellParseOptions } from "../../parse/cell"
 import type { TableCellData, TableData } from "../../tables/model"
+import { applyCachedImageAttributes } from "./image"
 
 export type ResolveSrc = (src: string) => string
 
@@ -56,16 +57,14 @@ function renderCellNode(parent: HTMLElement, node: CellNode, resolveSrc?: Resolv
       img.alt = node.alt
       if (node.title !== null) img.title = node.title
       img.className = "omd-image"
-      img.decoding = "async"
-      img.loading = "lazy"
       img.dataset.omdSrc = node.src
-      img.onerror = () => {
+      const resolved = resolveSrc ? resolveSrc(node.src) : node.src
+      applyCachedImageAttributes(img, resolved, undefined, () => {
         img.replaceWith(Object.assign(document.createElement("span"), {
           className: "omd-image-broken",
           textContent: node.src,
         }))
-      }
-      img.src = resolveSrc ? resolveSrc(node.src) : node.src
+      })
       parent.appendChild(img)
       return
     }
