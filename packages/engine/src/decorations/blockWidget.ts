@@ -108,7 +108,7 @@ export abstract class BlockWidget extends WidgetType {
     _view?: EditorView,
     _wrap?: HTMLElement,
   ): boolean | void {}
-  protected abstract renderInto(el: HTMLElement): void | Promise<void>
+  protected abstract renderInto(el: HTMLElement): boolean | void | Promise<boolean | void>
   protected clickPos(view: EditorView, _event: MouseEvent, wrap: HTMLElement): number {
     const range = blockWidgetRange(this, view, wrap)
     return range?.from ?? view.posAtDOM(wrap)
@@ -262,11 +262,11 @@ export abstract class BlockWidget extends WidgetType {
 
     const start = () => Promise.resolve()
       .then(() => {
-        if (!this.isActive(body)) return
+        if (!this.isActive(body)) return false
         return this.renderInto(body)
       })
-      .then(() => {
-        if (this.isActive(body)) {
+      .then(rendered => {
+        if (rendered !== false && this.isActive(body)) {
           view.requestMeasure()
           if (typeof view.dispatch === "function") {
             const pos = blockWidgetRange(this, view, wrap)?.from ?? this.pos

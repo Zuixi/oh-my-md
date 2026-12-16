@@ -78,6 +78,8 @@ describe("exportRichHtml", () => {
   })
 
   it("renders valid mermaid as SVG wrapped in .omd-mermaid with intrinsic dimensions", async () => {
+    const { clearMermaidSvgCache } = await import("../src/mermaid/renderer")
+    clearMermaidSvgCache()
     const { default: mermaid } = await import("mermaid")
     vi.mocked(mermaid.render).mockResolvedValueOnce({
       svg: '<svg id="m1" width="100%" style="max-width: 1674px; background: transparent;" viewBox="0 0 1674 420"><g/></svg>',
@@ -89,6 +91,31 @@ describe("exportRichHtml", () => {
     expect(html).not.toContain('width="100%"')
     expect(html).not.toContain("max-width: 1674px")
     expect(html).toContain("background: transparent")
+  })
+
+  it("reuses the shared Mermaid cache across repeated diagrams while isolating exported SVG ids", async () => {
+    const { clearMermaidSvgCache } = await import("../src/mermaid/renderer")
+    clearMermaidSvgCache()
+    const { default: mermaid } = await import("mermaid")
+    vi.mocked(mermaid.render).mockClear()
+    vi.mocked(mermaid.render).mockImplementation(async (id: string) => ({
+      svg: `<svg id="${id}" width="100%" viewBox="0 0 900 300"><style>#${id} .n{}</style></svg>`,
+    } as never))
+
+    const doc = [
+      "```mermaid",
+      "flowchart LR; CacheExport1 --> CacheExport2",
+      "```",
+      "",
+      "```mermaid",
+      "flowchart LR; CacheExport1 --> CacheExport2",
+      "```",
+    ].join("\n")
+    const html = await exportRichHtml(makeState(doc))
+    expect(mermaid.render).toHaveBeenCalledTimes(1)
+    const ids = [...html.matchAll(/<svg id="([^"]+)"/g)].map(match => match[1])
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).not.toBe(ids[1])
   })
 
   it("caps mermaid SVG width in fullWidth mode so static PNG exports never clip wide diagrams", async () => {

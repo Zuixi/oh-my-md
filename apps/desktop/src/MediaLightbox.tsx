@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { Code, Maximize2, MoveHorizontal, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react"
 import {
+  isMermaidAbortError,
+  peekMermaidSvg,
   renderMermaidSvg,
   resolveDocumentMermaidTheme,
   subscribeDocumentMermaidTheme,
   type MediaInspectTarget,
   type MermaidTheme,
+  type RenderedMermaid,
 } from "@omd/engine"
 import { useT } from "./i18n"
 import {
@@ -220,19 +223,11 @@ function MediaLightboxDialog(props: {
     userAdjustedRef.current = false
     if (target.kind === "mermaid") {
       let cancelled = false
+      const controller = new AbortController()
       const frame = svgFrameRef.current
-      if (frame) frame.replaceChildren()
-      contentSizeRef.current = null
-      setMermaidState("loading")
-      commitTransform(IDENTITY_TRANSFORM, true)
-
       const renderId = `${svgPrefix}-${++mermaidSeqRef.current}`
-      void renderMermaidSvg(target.source, {
-        id: renderId,
-        theme: mermaidTheme,
-        useCache: false,
-      }).then(rendered => {
-        if (cancelled) return
+
+      const mountMermaid = (rendered: RenderedMermaid): void => {
         const currentFrame = svgFrameRef.current
         if (!currentFrame) return
         currentFrame.innerHTML = rendered.svg
@@ -242,21 +237,50 @@ function MediaLightboxDialog(props: {
           currentFrame.replaceChildren()
           contentSizeRef.current = null
           setMermaidState("error")
+          commitTransform(IDENTITY_TRANSFORM, true)
           return
         }
-        const intrinsic = normalizeLightboxSvgElement(svg)
+        const intrinsic = rendered.dimensions ?? normalizeLightboxSvgElement(svg)
+        if (!intrinsic) currentFrame.hidden = false
         setMermaidState("ready")
         const measured = intrinsic ?? measureSvgUnscaled(contentRef.current, svg)
         contentSizeRef.current = measured
         commitTransform(measured ? computeFitTransform() : IDENTITY_TRANSFORM, true)
-      }, () => {
-        if (cancelled) return
+      }
+
+      const cached = peekMermaidSvg(target.source, { id: renderId, theme: mermaidTheme })
+      if (cached) {
+        mountMermaid(cached)
+        return () => {
+          cancelled = true
+          controller.abort()
+        }
+      }
+
+      if (frame) frame.replaceChildren()
+      contentSizeRef.current = null
+      setMermaidState("loading")
+      commitTransform(IDENTITY_TRANSFORM, true)
+
+      void renderMermaidSvg(target.source, {
+        id: renderId,
+        theme: mermaidTheme,
+        priority: "interactive",
+        signal: controller.signal,
+      }).then(rendered => {
+        if (cancelled || controller.signal.aborted) return
+        mountMermaid(rendered)
+      }, error => {
+        if (cancelled || controller.signal.aborted || isMermaidAbortError(error)) return
         svgFrameRef.current?.replaceChildren()
         contentSizeRef.current = null
         setMermaidState("error")
         commitTransform(IDENTITY_TRANSFORM, true)
       })
-      return () => { cancelled = true }
+      return () => {
+        cancelled = true
+        controller.abort()
+      }
     }
 
     const img = imgRef.current

@@ -31,6 +31,14 @@ import {
   MAX_RECENTS,
   MAX_SEARCH_HITS,
   MAX_SNAPSHOTS_PER_FILE,
+  MERMAID_DISK_CACHE_KEY_HEX_LEN,
+  MERMAID_DISK_CACHE_MAX_DIMENSIONS,
+  MERMAID_DISK_CACHE_MAX_DIMENSION_PX,
+  MERMAID_DISK_CACHE_MAX_ENTRIES,
+  MERMAID_DISK_CACHE_MAX_ENVELOPE_BYTES,
+  MERMAID_DISK_CACHE_MAX_ID_BYTES,
+  MERMAID_DISK_CACHE_MAX_SVG_BYTES,
+  MERMAID_DISK_CACHE_MAX_TOTAL_BYTES,
   OPEN_READONLY_THRESHOLD_BYTES,
   SAFE_MODE_LINES,
   SESSION_FLUSH_EVENT,
@@ -41,6 +49,10 @@ import {
   EXPORT_READY_SCRIPT,
   EXPORT_READY_SCRIPT_SHA256,
   LARGE_DOC_LINES as ENGINE_LARGE_DOC_LINES,
+  MERMAID_DIMENSION_CACHE_MAX_ENTRIES as ENGINE_MERMAID_MAX_DIMENSIONS,
+  MERMAID_MAX_CACHED_SVG_BYTES as ENGINE_MERMAID_MAX_SVG_BYTES,
+  MERMAID_MAX_DIMENSION_PX as ENGINE_MERMAID_MAX_DIMENSION_PX,
+  MERMAID_MAX_ID_BYTES as ENGINE_MERMAID_MAX_ID_BYTES,
   SAFE_MODE_LINES as ENGINE_SAFE_MODE_LINES,
 } from "@omd/engine"
 import {
@@ -68,6 +80,7 @@ const LOGGING_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/logging.rs
 const LOG_FIELDS_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/logging/fields.rs"), "utf8")
 const EXPORT_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/export.rs"), "utf8")
 const EXPORT_HOST_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/export_host.rs"), "utf8")
+const MERMAID_CACHE_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/mermaid_cache.rs"), "utf8")
 const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
   .replace(/\r\n/g, "\n")
 
@@ -269,6 +282,25 @@ describe("cross-layer constants (TS ↔ Rust)", () => {
   it("large-doc thresholds match engine constants", () => {
     expect(LARGE_DOC_LINES).toBe(ENGINE_LARGE_DOC_LINES)
     expect(SAFE_MODE_LINES).toBe(ENGINE_SAFE_MODE_LINES)
+  })
+
+  it("persistent Mermaid disk cache bounds match mermaid_cache.rs and @omd/engine", () => {
+    for (const [name, value] of Object.entries({
+      MERMAID_DISK_CACHE_KEY_HEX_LEN,
+      MERMAID_DISK_CACHE_MAX_SVG_BYTES,
+      MERMAID_DISK_CACHE_MAX_ENVELOPE_BYTES,
+      MERMAID_DISK_CACHE_MAX_TOTAL_BYTES,
+      MERMAID_DISK_CACHE_MAX_ENTRIES,
+      MERMAID_DISK_CACHE_MAX_DIMENSIONS,
+      MERMAID_DISK_CACHE_MAX_ID_BYTES,
+      MERMAID_DISK_CACHE_MAX_DIMENSION_PX,
+    })) {
+      expect(rustConstNumber(MERMAID_CACHE_RS, name), name).toBe(value)
+    }
+    expect(MERMAID_DISK_CACHE_MAX_SVG_BYTES).toBe(ENGINE_MERMAID_MAX_SVG_BYTES)
+    expect(MERMAID_DISK_CACHE_MAX_DIMENSIONS).toBe(ENGINE_MERMAID_MAX_DIMENSIONS)
+    expect(MERMAID_DISK_CACHE_MAX_ID_BYTES).toBe(ENGINE_MERMAID_MAX_ID_BYTES)
+    expect(MERMAID_DISK_CACHE_MAX_DIMENSION_PX).toBe(ENGINE_MERMAID_MAX_DIMENSION_PX)
   })
 })
 

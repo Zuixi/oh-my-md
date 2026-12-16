@@ -16,6 +16,7 @@ import { blockMotionKeymap } from "../src/navigation/blockEntry"
 import { ImageWidget } from "../src/decorations/widgets/image"
 import { livePreviewExt } from "../src/modes/livePreview"
 import { orderedRenumber } from "../src/lists/ordered"
+import { mermaidWarmupPlugin } from "../src/decorations/mermaidWarmup"
 
 function specKeys(state: EditorState) {
   return state.field(livePreviewField).specs
@@ -351,6 +352,7 @@ describe("incremental live decorations", () => {
       blockWidgetSelectionExtension,
       blockMotionKeymap,
       orderedRenumber,
+      mermaidWarmupPlugin,
     ])
   })
 })

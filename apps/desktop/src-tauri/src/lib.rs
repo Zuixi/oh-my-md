@@ -10,6 +10,7 @@ mod fonts;
 mod log_capture;
 mod logging;
 mod menu;
+mod mermaid_cache;
 mod opener;
 mod paste_assets;
 mod recents;
@@ -592,6 +593,7 @@ pub fn run() {
             // files from the directories it owns, one level into the snapshot
             // buckets included. Age-guarded, so it cannot stall startup.
             temp_sweep::sweep_app_dirs(&workspace::config_dir(), &workspace::recovery_dir());
+            mermaid_cache::sweep_stale_staging(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -722,7 +724,11 @@ pub fn run() {
             dialogs::pick_custom_css,
             dialogs::pick_export_path,
             recents::get_recent_files,
-            recents::save_recent_files
+            recents::save_recent_files,
+            mermaid_cache::mermaid_cache_get,
+            mermaid_cache::mermaid_cache_put,
+            mermaid_cache::mermaid_cache_dimensions,
+            mermaid_cache::mermaid_cache_clear
         ])
         .manage(paste_assets::PasteAssetState::default())
         .build(export::app_context::context())

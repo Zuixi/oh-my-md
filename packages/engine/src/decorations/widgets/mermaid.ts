@@ -1,98 +1,129 @@
-import { Facet } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
 import { BlockWidget } from "../blockWidget"
 import { blockWidgetRange } from "../blockSelectionOverlay"
-import { icon } from "../icons"
-import { mediaInspectHandler } from "../mediaInspect"
-import { MERMAID_ESTIMATE_PX } from "../widgetHeights"
+import { withinRenderBudget } from "../renderBudget"
+import { estimateMermaidHeightPx } from "../widgetHeights"
 import { measureBlockWidget } from "../widgetMeasure"
 import {
   clearMermaidSvgCache,
-  getCachedMermaidSvg,
-  nextMermaidId,
-  normalizeMermaidError,
+  hasMermaidPersistentCache,
+  isMermaidAbortError,
+  peekMermaidDimensions,
+  peekMermaidSvg,
   renderMermaidSvg,
+  resolveDocumentMermaidTheme,
   subscribeDocumentMermaidTheme,
+  subscribeMermaidFontKey,
+  warmupMermaid,
+  type MermaidRenderPriority,
   type MermaidTheme,
+  type RenderedMermaid,
 } from "../../mermaid/renderer"
-import { normalizeMermaidSvgMarkup } from "../../mermaid/svgSize"
-import { instantiateCachedMermaidSvg } from "./mermaidSvgCache"
+import {
+  DEFAULT_MERMAID_LABELS,
+  createMermaidEditButton,
+  createMermaidToolbar,
+  extractMermaidErrorLocation,
+  labelsForView,
+  mermaidLabels,
+  renderMermaidEmptyBox,
+  renderMermaidErrorCard,
+  renderMermaidLoadingBox,
+  resolveMermaidLabels,
+  syncMermaidToolbarVisibility,
+  type MermaidErrorLocation,
+  type MermaidLabelsInput,
+  type MermaidWidgetLabels,
+} from "./mermaidDom"
 
-// Short settle window so rapid cursor sweeps across blocks skip redundant
-// Mermaid parses, while document open and scroll render responsively.
-const RENDER_DEBOUNCE_MS = 80
-const COPY_FEEDBACK_MS = 1500
-const ERROR_LOCATION_RE = /\bline\s+(\d+)(?:[^\d\n]{0,16}?\bcol(?:umn)?\s+(\d+))?/i
+export {
+  DEFAULT_MERMAID_LABELS,
+  extractMermaidErrorLocation,
+  mermaidLabels,
+  resolveMermaidLabels,
+  type MermaidErrorLocation,
+  type MermaidLabelsInput,
+  type MermaidWidgetLabels,
+}
+
+// Two-frame settle window (~32 ms at 60 Hz): filters rapid wheel scrolls and
+// held arrow-key sweeps before starting a non-preemptible Mermaid render,
+// while keeping cold viewport reveals crisp.
+const RENDER_DEBOUNCE_MS = 32
 const NATIVE_CONTROL_SELECTOR = "details, summary, .omd-mermaid-state-action, .omd-mermaid-toolbar"
 
-export interface MermaidWidgetLabels {
-  readonly empty: string
-  readonly loading: string
-  readonly errorTitle: string
-  readonly errorDetails: string
-  readonly editSource: string
-  readonly expand: string
-  readonly copySource: string
-  readonly copiedSource: string
-  readonly viewSource: string
-  readonly errorLine: (line: number, column?: number) => string
+interface ScrollerVisibilityTracker {
+  readonly observer: IntersectionObserver
+  readonly visible: WeakMap<Element, boolean>
+  count: number
 }
 
-export type MermaidLabelsInput =
-  | Partial<MermaidWidgetLabels>
-  | (() => Partial<MermaidWidgetLabels>)
+const scrollerTrackers = new WeakMap<HTMLElement, ScrollerVisibilityTracker>()
 
-export const DEFAULT_MERMAID_LABELS: MermaidWidgetLabels = {
-  empty: "Empty Mermaid diagram",
-  loading: "Rendering diagram…",
-  errorTitle: "Mermaid syntax error",
-  errorDetails: "Error details",
-  editSource: "Edit source",
-  expand: "Zoom diagram",
-  copySource: "Copy source",
-  copiedSource: "Source copied",
-  viewSource: "View source",
-  errorLine: (line, column) => (column !== undefined ? `Line ${line}, column ${column}` : `Line ${line}`),
-}
-
-export const mermaidLabels = Facet.define<MermaidWidgetLabels, MermaidWidgetLabels>({
-  combine: values => values[values.length - 1] ?? DEFAULT_MERMAID_LABELS,
-})
-
-export function resolveMermaidLabels(
-  overrides?: MermaidLabelsInput,
-): MermaidWidgetLabels {
-  if (!overrides) return DEFAULT_MERMAID_LABELS
-  if (typeof overrides === "function") {
-    return {
-      get empty() { return overrides().empty ?? DEFAULT_MERMAID_LABELS.empty },
-      get loading() { return overrides().loading ?? DEFAULT_MERMAID_LABELS.loading },
-      get errorTitle() { return overrides().errorTitle ?? DEFAULT_MERMAID_LABELS.errorTitle },
-      get errorDetails() { return overrides().errorDetails ?? DEFAULT_MERMAID_LABELS.errorDetails },
-      get editSource() { return overrides().editSource ?? DEFAULT_MERMAID_LABELS.editSource },
-      get expand() { return overrides().expand ?? DEFAULT_MERMAID_LABELS.expand },
-      get copySource() { return overrides().copySource ?? DEFAULT_MERMAID_LABELS.copySource },
-      get copiedSource() { return overrides().copiedSource ?? DEFAULT_MERMAID_LABELS.copiedSource },
-      get viewSource() { return overrides().viewSource ?? DEFAULT_MERMAID_LABELS.viewSource },
-      errorLine: (line, column) => (overrides().errorLine ?? DEFAULT_MERMAID_LABELS.errorLine)(line, column),
+function trackWidgetVisibility(
+  scroller: HTMLElement | undefined,
+  wrap: HTMLElement,
+): () => void {
+  if (!scroller || typeof IntersectionObserver !== "function") return () => {}
+  let tracker = scrollerTrackers.get(scroller)
+  if (!tracker) {
+    const visible = new WeakMap<Element, boolean>()
+    const observer = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          visible.set(entry.target, entry.isIntersecting)
+        }
+      },
+      { root: scroller },
+    )
+    tracker = { observer, visible, count: 0 }
+    scrollerTrackers.set(scroller, tracker)
+  }
+  const activeTracker = tracker
+  activeTracker.count += 1
+  activeTracker.observer.observe(wrap)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    activeTracker.observer.unobserve(wrap)
+    activeTracker.visible.delete(wrap)
+    activeTracker.count -= 1
+    if (activeTracker.count <= 0) {
+      activeTracker.observer.disconnect()
+      if (scrollerTrackers.get(scroller) === activeTracker) {
+        scrollerTrackers.delete(scroller)
+      }
     }
   }
-  return { ...DEFAULT_MERMAID_LABELS, ...overrides }
 }
 
-export interface MermaidErrorLocation {
-  readonly line: number
-  readonly column?: number
-}
-
-export function extractMermaidErrorLocation(message: string): MermaidErrorLocation | null {
-  const match = ERROR_LOCATION_RE.exec(message)
-  if (!match) return null
-  const line = Number.parseInt(match[1], 10)
-  if (!Number.isFinite(line) || line < 1) return null
-  if (match[2] === undefined) return { line }
-  const column = Number.parseInt(match[2], 10)
-  return Number.isFinite(column) && column >= 1 ? { line, column } : { line }
+/**
+ * Zero-reflow priority check evaluated when the Mermaid scheduler picks the
+ * next job. Never calls `getBoundingClientRect()` (which would force layout
+ * right after DOM mutations); instead combines DOM-hidden tab detection,
+ * async IntersectionObserver state, and CodeMirror's cached `visibleRanges`.
+ */
+function resolveWidgetPriority(
+  widget: MermaidWidget,
+  view: EditorView | undefined,
+  wrap: HTMLElement | undefined,
+): MermaidRenderPriority {
+  if (!wrap || !wrap.isConnected) return "background"
+  const scroller = view?.scrollDOM
+  if (!scroller || !scroller.isConnected) return "visible"
+  // Hidden background tabs carry `hidden={true}` (`display: none`).
+  if (scroller.closest("[hidden]") !== null) return "background"
+  const observed = scrollerTrackers.get(scroller)?.visible.get(wrap)
+  if (observed !== undefined) return observed ? "visible" : "background"
+  const visibleRanges = view?.visibleRanges
+  if (Array.isArray(visibleRanges) && visibleRanges.length > 0) {
+    const pos = blockWidgetRange(widget, view, wrap)?.from ?? widget.pos
+    return visibleRanges.some(range => pos >= range.from && pos <= range.to)
+      ? "visible"
+      : "background"
+  }
+  return "visible"
 }
 
 export function clearMermaidSvgCacheForTest(): void {
@@ -113,16 +144,71 @@ function isScrollbarGutterPointer(event: MouseEvent): boolean {
   return onHorizontalBar || onVerticalBar
 }
 
+interface SettleBatch {
+  readonly callbacks: Set<() => void>
+  timer: ReturnType<typeof setTimeout> | null
+}
+
+let currentSettleBatch: SettleBatch | null = null
+
+/**
+ * Coalesce widgets mounted in the same JS turn onto a single settle timer so
+ * they enter the Mermaid scheduler together in one macrotask, letting priority
+ * ranking pick visible/active-tab diagrams ahead of off-screen or hidden tabs.
+ */
+function waitForDebounce(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise(resolve => {
+    let batch = currentSettleBatch
+    if (!batch) {
+      const created: SettleBatch = { callbacks: new Set(), timer: null }
+      currentSettleBatch = created
+      queueMicrotask(() => {
+        if (currentSettleBatch === created) currentSettleBatch = null
+      })
+      created.timer = setTimeout(() => {
+        created.timer = null
+        if (currentSettleBatch === created) currentSettleBatch = null
+        const pending = [...created.callbacks]
+        created.callbacks.clear()
+        for (const fn of pending) fn()
+      }, ms)
+      batch = created
+    }
+    const activeBatch = batch
+    const onFire = () => {
+      signal.removeEventListener("abort", onAbort)
+      resolve(!signal.aborted)
+    }
+    const onAbort = () => {
+      activeBatch.callbacks.delete(onFire)
+      if (activeBatch.callbacks.size === 0 && activeBatch.timer !== null) {
+        clearTimeout(activeBatch.timer)
+        activeBatch.timer = null
+        if (currentSettleBatch === activeBatch) currentSettleBatch = null
+      }
+      resolve(false)
+    }
+    activeBatch.callbacks.add(onFire)
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
 export class MermaidWidget extends BlockWidget {
   private unsubTheme: (() => void) | null = null
+  private unsubFont: (() => void) | null = null
+  private untrackVisibility: (() => void) | null = null
   private copyTimer: ReturnType<typeof setTimeout> | null = null
-  private renderVersion = 0
+  private renderAbort: AbortController | null = null
+  private currentView: EditorView | undefined
 
   protected get cssClass() { return "omd-mermaid" }
 
-  // SVG heights vary widely across diagram types; use a median estimate until
-  // async rendering completes and triggers a real height measure.
-  override get estimatedHeight() { return MERMAID_ESTIMATE_PX }
+  // Reuse cached intrinsic viewBox height when warm (non-promoting lookup so
+  // off-screen height queries never perturb SVG LRU order); fall back when cold.
+  override get estimatedHeight() {
+    return estimateMermaidHeightPx(peekMermaidDimensions(this.src)?.height)
+  }
 
   protected override enterSourceOnClick(): boolean { return false }
 
@@ -141,26 +227,47 @@ export class MermaidWidget extends BlockWidget {
   }
 
   override toDOM(view: EditorView) {
-    // Invalidate any in-flight render from an earlier tile mount even when
-    // the new tile hits the SVG cache synchronously and skips `renderInto`.
-    this.renderVersion += 1
+    // Abort any in-flight debounce or queued render from an earlier tile mount,
+    // including when the revived tile hits the SVG cache synchronously.
+    this.cancelActiveRender()
+    this.replaceCopyTimer(null)
+    this.currentView = view
     const wrap = super.toDOM(view)
     const body = wrap.querySelector<HTMLElement>(".omd-block-body")
     if (this.src.trim()) {
-      const toolbar = this.createDiagramToolbar(view, wrap)
+      const toolbar = createMermaidToolbar({
+        view,
+        wrap,
+        src: this.src,
+        isActive: () => this.isActive(),
+        onEditSource: event => this.moveCaretIntoSource(view, event, wrap),
+        setCopyTimer: (timer, expected) => this.replaceCopyTimer(timer, expected),
+      })
       wrap.appendChild(toolbar)
-      if (body) this.syncToolbarVisibility(body)
+      if (body) syncMermaidToolbarVisibility(body)
     }
+    this.untrackVisibility?.()
+    this.untrackVisibility = null
     this.unsubTheme?.()
+    this.unsubFont?.()
     if (!this.src.trim()) {
       this.unsubTheme = null
+      this.unsubFont = null
       return wrap
     }
-    this.unsubTheme = subscribeDocumentMermaidTheme(theme => {
+    this.untrackVisibility = trackWidgetVisibility(view.scrollDOM, wrap)
+    if (body?.dataset.omdRender === "loading" && !hasMermaidPersistentCache()) {
+      warmupMermaid({ immediate: withinRenderBudget(view, this.pos) })
+    }
+    const triggerRerender = (theme: MermaidTheme) => {
       if (!this.isActive() || this.currentDom !== wrap || !wrap.isConnected) return
       const currentBody = wrap.querySelector<HTMLElement>(".omd-block-body")
       if (!currentBody) return
       void this.rerenderForTheme(view, wrap, currentBody, theme)
+    }
+    this.unsubTheme = subscribeDocumentMermaidTheme(triggerRerender)
+    this.unsubFont = subscribeMermaidFontKey(() => {
+      triggerRerender(resolveDocumentMermaidTheme())
     })
     return wrap
   }
@@ -168,12 +275,15 @@ export class MermaidWidget extends BlockWidget {
   override destroy(dom?: HTMLElement) {
     super.destroy(dom)
     if (!this.isActive()) {
+      this.cancelActiveRender()
+      this.currentView = undefined
+      this.untrackVisibility?.()
+      this.untrackVisibility = null
       this.unsubTheme?.()
       this.unsubTheme = null
-      if (this.copyTimer !== null) {
-        clearTimeout(this.copyTimer)
-        this.copyTimer = null
-      }
+      this.unsubFont?.()
+      this.unsubFont = null
+      this.replaceCopyTimer(null)
     }
   }
 
@@ -188,112 +298,36 @@ export class MermaidWidget extends BlockWidget {
     this.moveCaretIntoSource(view, event, wrap)
   }
 
-  private labelsOf(view?: EditorView): MermaidWidgetLabels {
-    return view?.state?.facet?.(mermaidLabels) ?? DEFAULT_MERMAID_LABELS
+  private replaceCopyTimer(
+    next: ReturnType<typeof setTimeout> | null,
+    expected?: ReturnType<typeof setTimeout>,
+  ): void {
+    if (expected !== undefined && this.copyTimer !== expected) return
+    if (this.copyTimer !== null) clearTimeout(this.copyTimer)
+    this.copyTimer = next
   }
 
-  private syncToolbarVisibility(body: HTMLElement): void {
-    const toolbar = body.parentElement?.querySelector<HTMLElement>(".omd-mermaid-toolbar")
-    if (toolbar) toolbar.hidden = body.dataset.omdRender !== "svg"
-  }
-
-  private createDiagramToolbar(view: EditorView, wrap: HTMLElement): HTMLElement {
-    const labels = this.labelsOf(view)
-    const toolbar = document.createElement("div")
-    toolbar.className = "omd-mermaid-toolbar"
-    toolbar.setAttribute("role", "toolbar")
-
-    const handler = view.state?.facet?.(mediaInspectHandler) ?? null
-    if (handler) {
-      const expandBtn = document.createElement("button")
-      expandBtn.type = "button"
-      expandBtn.className = "omd-mermaid-tool-btn omd-mermaid-expand"
-      expandBtn.setAttribute("aria-label", labels.expand)
-      expandBtn.title = labels.expand
-      expandBtn.appendChild(icon("maximize-2"))
-      expandBtn.addEventListener("click", event => {
-        event.preventDefault()
-        event.stopPropagation()
-        if (!wrap.isConnected || !view.dom?.isConnected) return
-        const body = wrap.querySelector<HTMLElement>(".omd-block-body")
-        if (body?.dataset.omdRender !== "svg" || !body.querySelector("svg")) return
-        const editSource = view.state.readOnly ? undefined : () => {
-          if (!wrap.isConnected || !view.dom?.isConnected) return
-          this.moveCaretIntoSource(view, event, wrap)
-        }
-        handler({
-          kind: "mermaid",
-          source: this.src,
-          editSource,
-        })
-      })
-      toolbar.appendChild(expandBtn)
+  private cancelActiveRender(): void {
+    if (this.renderAbort) {
+      this.renderAbort.abort()
+      this.renderAbort = null
     }
-
-    const copyBtn = document.createElement("button")
-    copyBtn.type = "button"
-    copyBtn.className = "omd-mermaid-tool-btn omd-mermaid-copy"
-    copyBtn.setAttribute("aria-label", labels.copySource)
-    copyBtn.title = labels.copySource
-    copyBtn.appendChild(icon("copy"))
-    copyBtn.addEventListener("click", event => {
-      event.preventDefault()
-      event.stopPropagation()
-      const write = navigator.clipboard?.writeText
-      if (!write) return
-      void write.call(navigator.clipboard, this.src).then(() => {
-        if (!this.isActive() || !copyBtn.isConnected) return
-        const currentLabels = this.labelsOf(view)
-        copyBtn.classList.add("is-copied")
-        copyBtn.setAttribute("aria-label", currentLabels.copiedSource)
-        copyBtn.title = currentLabels.copiedSource
-        copyBtn.replaceChildren(icon("check"))
-        if (this.copyTimer !== null) clearTimeout(this.copyTimer)
-        this.copyTimer = setTimeout(() => {
-          this.copyTimer = null
-          if (!copyBtn.isConnected) return
-          const freshLabels = this.labelsOf(view)
-          copyBtn.classList.remove("is-copied")
-          copyBtn.setAttribute("aria-label", freshLabels.copySource)
-          copyBtn.title = freshLabels.copySource
-          copyBtn.replaceChildren(icon("copy"))
-        }, COPY_FEEDBACK_MS)
-      }, () => {})
-    })
-    toolbar.appendChild(copyBtn)
-
-    const sourceBtn = document.createElement("button")
-    sourceBtn.type = "button"
-    sourceBtn.className = "omd-mermaid-tool-btn omd-mermaid-source"
-    sourceBtn.setAttribute("aria-label", labels.viewSource)
-    sourceBtn.title = labels.viewSource
-    sourceBtn.appendChild(icon("code"))
-    sourceBtn.addEventListener("click", event => {
-      event.preventDefault()
-      event.stopPropagation()
-      this.moveCaretIntoSource(view, event, wrap)
-    })
-    toolbar.appendChild(sourceBtn)
-
-    return toolbar
   }
 
-  private createEditActionButton(
-    labels: MermaidWidgetLabels,
-    view?: EditorView,
-    wrap?: HTMLElement,
-  ): HTMLButtonElement | null {
-    if (!view || !wrap || view.state?.readOnly) return null
-    const button = document.createElement("button")
-    button.type = "button"
-    button.className = "omd-mermaid-state-action"
-    button.textContent = labels.editSource
-    button.addEventListener("click", event => {
-      event.preventDefault()
-      event.stopPropagation()
-      this.moveCaretIntoSource(view, event, wrap)
-    })
-    return button
+  private nextRenderSignal(): AbortSignal {
+    this.cancelActiveRender()
+    const controller = new AbortController()
+    this.renderAbort = controller
+    return controller.signal
+  }
+
+  private mountRenderedSvg(body: HTMLElement, rendered: RenderedMermaid): void {
+    body.classList.remove("omd-block-error")
+    body.innerHTML = rendered.svg
+    rendered.bindFunctions?.(body)
+    body.dataset.omdRender = "svg"
+    delete body.dataset.omdErrorKind
+    syncMermaidToolbarVisibility(body)
   }
 
   protected override renderPlaceholder(
@@ -301,52 +335,25 @@ export class MermaidWidget extends BlockWidget {
     view?: EditorView,
     wrap?: HTMLElement,
   ): boolean | void {
-    const labels = this.labelsOf(view)
+    const labels = labelsForView(view)
     if (!this.src.trim()) {
-      const box = document.createElement("div")
-      box.className = "omd-mermaid-state omd-mermaid-empty"
-      box.setAttribute("role", "status")
-
-      const message = document.createElement("span")
-      message.className = "omd-mermaid-state-label"
-      message.textContent = labels.empty
-      box.appendChild(message)
-
-      const editButton = this.createEditActionButton(labels, view, wrap)
-      if (editButton) box.appendChild(editButton)
-
-      el.replaceChildren(box)
-      el.dataset.omdRender = "empty"
-      el.dataset.omdErrorKind = "empty"
+      const editButton = createMermaidEditButton(
+        labels,
+        view,
+        wrap,
+        event => { if (view && wrap) this.moveCaretIntoSource(view, event, wrap) },
+      )
+      renderMermaidEmptyBox(el, labels, editButton)
       return true
     }
 
-    const cached = getCachedMermaidSvg(this.src)
+    const cached = peekMermaidSvg(this.src)
     if (cached) {
-      el.innerHTML = normalizeMermaidSvgMarkup(instantiateCachedMermaidSvg(cached, nextMermaidId()))
-      el.dataset.omdRender = "svg"
-      delete el.dataset.omdErrorKind
+      this.mountRenderedSvg(el, cached)
       return true
     }
 
-    const skeleton = document.createElement("div")
-    skeleton.className = "omd-mermaid-loading"
-    skeleton.setAttribute("role", "status")
-    skeleton.setAttribute("aria-busy", "true")
-
-    const bar = document.createElement("span")
-    bar.className = "omd-mermaid-loading-bar"
-    bar.setAttribute("aria-hidden", "true")
-    skeleton.appendChild(bar)
-
-    const label = document.createElement("span")
-    label.className = "omd-mermaid-loading-label"
-    label.textContent = labels.loading
-    skeleton.appendChild(label)
-
-    el.replaceChildren(skeleton)
-    el.dataset.omdRender = "loading"
-    delete el.dataset.omdErrorKind
+    renderMermaidLoadingBox(el, labels)
   }
 
   protected override renderErrorFallback(
@@ -355,65 +362,24 @@ export class MermaidWidget extends BlockWidget {
     view?: EditorView,
     wrap?: HTMLElement,
   ): boolean {
-    const labels = this.labelsOf(view)
-    const normalized = normalizeMermaidError(error)
-    const location = extractMermaidErrorLocation(normalized.message)
-
-    el.classList.add("omd-block-error")
-    el.dataset.omdRender = "error"
-    el.dataset.omdErrorKind = "syntax"
-
-    const card = document.createElement("div")
-    card.className = "omd-mermaid-state omd-mermaid-error"
-    card.setAttribute("role", "status")
-
-    const header = document.createElement("div")
-    header.className = "omd-mermaid-error-header"
-
-    const summaryGroup = document.createElement("div")
-    summaryGroup.className = "omd-mermaid-error-summary"
-    summaryGroup.appendChild(icon("triangle-alert"))
-
-    const title = document.createElement("span")
-    title.className = "omd-mermaid-error-title"
-    title.textContent = labels.errorTitle
-    summaryGroup.appendChild(title)
-
-    if (location) {
-      const badge = document.createElement("span")
-      badge.className = "omd-mermaid-error-location"
-      badge.textContent = labels.errorLine(location.line, location.column)
-      summaryGroup.appendChild(badge)
-    }
-    header.appendChild(summaryGroup)
-
-    const editButton = this.createEditActionButton(labels, view, wrap)
-    if (editButton) header.appendChild(editButton)
-    card.appendChild(header)
-
-    if (normalized.message.trim()) {
-      const details = document.createElement("details")
-      details.className = "omd-mermaid-error-details"
-      details.addEventListener("toggle", () => {
+    const labels = labelsForView(view)
+    const editButton = createMermaidEditButton(
+      labels,
+      view,
+      wrap,
+      event => { if (view && wrap) this.moveCaretIntoSource(view, event, wrap) },
+    )
+    renderMermaidErrorCard({
+      el,
+      src: this.src,
+      error,
+      labels,
+      editButton,
+      onDetailsToggle: () => {
         if (view && wrap) this.notifyMeasured(view, wrap)
         else view?.requestMeasure()
-      })
-      const summary = document.createElement("summary")
-      summary.textContent = labels.errorDetails
-      const detailText = document.createElement("pre")
-      detailText.className = "omd-mermaid-error-detail-text"
-      detailText.textContent = normalized.message
-      details.append(summary, detailText)
-      card.appendChild(details)
-    }
-
-    const source = document.createElement("pre")
-    source.className = "omd-mermaid-error-source"
-    source.textContent = this.src
-    card.appendChild(source)
-
-    el.replaceChildren(card)
-    this.syncToolbarVisibility(el)
+      },
+    })
     return true
   }
 
@@ -425,29 +391,24 @@ export class MermaidWidget extends BlockWidget {
     }
   }
 
-  protected async renderInto(el: HTMLElement) {
-    if (!this.src.trim()) return
-    const version = ++this.renderVersion
-    await new Promise(r => setTimeout(r, RENDER_DEBOUNCE_MS))
-    if (!this.isActive(el) || this.renderVersion !== version) return
-    const id = nextMermaidId()
-    let rendered: Awaited<ReturnType<typeof renderMermaidSvg>>
+  protected async renderInto(el: HTMLElement): Promise<boolean> {
+    if (!this.src.trim()) return false
+    const signal = this.nextRenderSignal()
+    if (!(await waitForDebounce(RENDER_DEBOUNCE_MS, signal))) return false
+    if (!this.isActive(el) || signal.aborted) return false
+    let rendered: RenderedMermaid
     try {
-      rendered = await renderMermaidSvg(this.src, { id, useCache: true })
+      rendered = await renderMermaidSvg(this.src, {
+        signal,
+        getPriority: () => resolveWidgetPriority(this, this.currentView, this.currentDom),
+      })
     } catch (error) {
-      if (!this.isActive(el) || this.renderVersion !== version) return
+      if (!this.isActive(el) || signal.aborted || isMermaidAbortError(error)) return false
       throw error
     }
-    if (!this.isActive(el) || this.renderVersion !== version) return
-    el.classList.remove("omd-block-error")
-    const svgMarkup = rendered.id === id
-      ? rendered.svg
-      : instantiateCachedMermaidSvg({ id: rendered.id, svg: rendered.svg }, id)
-    el.innerHTML = normalizeMermaidSvgMarkup(svgMarkup)
-    rendered.bindFunctions?.(el)
-    el.dataset.omdRender = "svg"
-    delete el.dataset.omdErrorKind
-    this.syncToolbarVisibility(el)
+    if (!this.isActive(el) || signal.aborted) return false
+    this.mountRenderedSvg(el, rendered)
+    return true
   }
 
   private async rerenderForTheme(
@@ -457,33 +418,30 @@ export class MermaidWidget extends BlockWidget {
     theme: MermaidTheme,
   ): Promise<void> {
     if (!this.src.trim() || body.dataset.omdRender === "error") return
-    const version = ++this.renderVersion
-    const cached = getCachedMermaidSvg(this.src, theme)
+    // Respect Safe Mode's per-view render budget: a deferred off-budget block
+    // still sitting on its placeholder must wait for `renderBudgetFlush`.
+    if (body.dataset.omdRender === "loading" && !withinRenderBudget(view, this.pos)) return
+    this.cancelActiveRender()
+    const cached = peekMermaidSvg(this.src, { theme })
     if (cached) {
-      body.classList.remove("omd-block-error")
-      body.innerHTML = normalizeMermaidSvgMarkup(instantiateCachedMermaidSvg(cached, nextMermaidId()))
-      body.dataset.omdRender = "svg"
-      delete body.dataset.omdErrorKind
-      this.syncToolbarVisibility(body)
+      this.mountRenderedSvg(body, cached)
       this.notifyMeasured(view, wrap)
       return
     }
+    const signal = this.nextRenderSignal()
     try {
-      const id = nextMermaidId()
-      const rendered = await renderMermaidSvg(this.src, { id, theme, useCache: true })
-      if (!this.isActive(body) || this.currentDom !== wrap || this.renderVersion !== version) return
-      body.classList.remove("omd-block-error")
-      const svgMarkup = rendered.id === id
-        ? rendered.svg
-        : instantiateCachedMermaidSvg({ id: rendered.id, svg: rendered.svg }, id)
-      body.innerHTML = normalizeMermaidSvgMarkup(svgMarkup)
-      rendered.bindFunctions?.(body)
-      body.dataset.omdRender = "svg"
-      delete body.dataset.omdErrorKind
-      this.syncToolbarVisibility(body)
+      const rendered = await renderMermaidSvg(this.src, {
+        theme,
+        signal,
+        getPriority: () => resolveWidgetPriority(this, view, wrap),
+      })
+      if (!this.isActive(body) || this.currentDom !== wrap || signal.aborted) return
+      this.mountRenderedSvg(body, rendered)
       this.notifyMeasured(view, wrap)
     } catch (error) {
-      if (!this.isActive(body) || this.currentDom !== wrap || this.renderVersion !== version) return
+      if (!this.isActive(body) || this.currentDom !== wrap || signal.aborted || isMermaidAbortError(error)) {
+        return
+      }
       // Keep an already-rendered diagram visible if a background theme re-render fails;
       // if the block was still loading, surface the syntax error so it never hangs on the skeleton.
       if (body.dataset.omdRender !== "svg") {

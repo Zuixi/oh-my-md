@@ -5,8 +5,7 @@
  * source text; none may throw into the export pipeline.
  */
 
-import { nextMermaidId, renderMermaidSvg } from "../mermaid/renderer"
-import { normalizeMermaidSvgMarkup } from "../mermaid/svgSize"
+import { renderMermaidSvg } from "../mermaid/renderer"
 import { createMathHtmlCache } from "./mathHtmlCache"
 import { escapeHtml } from "./primitives"
 
@@ -44,9 +43,8 @@ export async function renderMermaidHtml(
     return `<div class="omd-mermaid-fallback omd-mermaid-empty" data-omd-mermaid-state="empty">${label}</div>`
   }
   try {
-    const id = nextMermaidId("omd-export-mmd")
-    const { svg } = await renderMermaidSvg(src, { id, theme, useCache: false })
-    return `<div class="omd-mermaid">${normalizeMermaidSvgMarkup(svg)}</div>`
+    const { svg } = await renderMermaidSvg(src, { idPrefix: "omd-export-mmd", theme })
+    return `<div class="omd-mermaid">${svg}</div>`
   } catch {
     const label = escapeHtml(labels?.error ?? DEFAULT_MERMAID_ERROR_LABEL)
     return `<details class="omd-mermaid-fallback omd-mermaid-error" data-omd-mermaid-state="error" open><summary>${label}</summary><pre><code>${escapeHtml(src)}</code></pre></details>`
