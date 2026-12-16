@@ -7,13 +7,17 @@ import type { DecoSpec } from "../src/decorations/types"
 import { TableWidget } from "../src/decorations/widgets/table"
 import { ComplexTableWidget } from "../src/decorations/widgets/complexTable"
 import { CodeWidget } from "../src/decorations/widgets/code"
+import { MathBlockWidget } from "../src/decorations/widgets/math"
 import { MermaidWidget } from "../src/decorations/widgets/mermaid"
 import {
+  MATH_BLOCK_ESTIMATE_PX,
   MERMAID_BLOCK_CHROME_PX,
   MERMAID_ESTIMATE_PX,
   estimateTableHeightPx,
   estimateComplexTableHeightPx,
   estimateCodeBlockHeightPx,
+  estimateMathBlockHeightPx,
+  recordMathBlockHeight,
 } from "../src/decorations/widgetHeights"
 import { clearMermaidSvgCache, renderMermaidSvg } from "../src/mermaid/renderer"
 import { vi } from "vitest"
@@ -178,5 +182,23 @@ describe("block widget estimatedHeight (scroll performance)", () => {
     await renderMermaidSvg(src, { theme: "light" })
     const warm = blockWidgetSpecs(doc, "widget:block:mermaid").map(spec => widgetOf(spec) as MermaidWidget)
     expect(warm[0].estimatedHeight).toBe(360 + MERMAID_BLOCK_CHROME_PX)
+  })
+
+  it("math estimate scales with multi-line LaTeX and returns cached height via non-promoting peek", () => {
+    const singleDoc = "$$E = mc^2$$\n\ntail"
+    const multiTex = "\\begin{aligned}\na &= 1 \\\\\nb &= 2 \\\\\nc &= 3\n\\end{aligned}"
+    const multiDoc = `$$\n${multiTex}\n$$\n\ntail`
+
+    const single = blockWidgetSpecs(singleDoc, "widget:block:math").map(spec => widgetOf(spec) as MathBlockWidget)
+    const multi = blockWidgetSpecs(multiDoc, "widget:block:math").map(spec => widgetOf(spec) as MathBlockWidget)
+    expect(single).toHaveLength(1)
+    expect(multi).toHaveLength(1)
+    expect(single[0].estimatedHeight).toBe(MATH_BLOCK_ESTIMATE_PX)
+    expect(multi[0].estimatedHeight).toBe(estimateMathBlockHeightPx(multiTex))
+    expect(multi[0].estimatedHeight).toBeGreaterThan(single[0].estimatedHeight)
+
+    recordMathBlockHeight(multiTex, 212)
+    const warm = blockWidgetSpecs(multiDoc, "widget:block:math").map(spec => widgetOf(spec) as MathBlockWidget)
+    expect(warm[0].estimatedHeight).toBe(212)
   })
 })

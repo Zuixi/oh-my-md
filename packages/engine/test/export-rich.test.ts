@@ -63,6 +63,31 @@ describe("exportRichHtml", () => {
     expect(second).toMatch(/katex|<math/)
   })
 
+  it("shares the KaTeX HTML cache between live-preview widgets and exportRichHtml", async () => {
+    const katex = (await import("katex")).default
+    const { MathBlockWidget, InlineMathWidget } = await import("../src/decorations/widgets/math")
+    const { loadKatexForDom } = await import("../src/math/service")
+    await loadKatexForDom()
+
+    const renderSpy = vi.spyOn(katex, "renderToString")
+    try {
+      const blockTex = "shared_{export} = \\frac{1}{2}"
+      const inlineTex = "s_{i}"
+      const blockDom = new MathBlockWidget(`$$\n${blockTex}\n$$`, 0).toDOM({ requestMeasure() {} } as never)
+      const inlineDom = new InlineMathWidget(inlineTex).toDOM({ requestMeasure() {} } as never)
+      blockDom.remove()
+      inlineDom.remove()
+
+      // Export of the exact same formulas hits the shared mathHtmlCache (0 renderToString calls).
+      renderSpy.mockClear()
+      const html = await exportRichHtml(makeState(`$${inlineTex}$\n\n$$\n${blockTex}\n$$`))
+      expect(html).toMatch(/katex/)
+      expect(renderSpy).not.toHaveBeenCalled()
+    } finally {
+      renderSpy.mockRestore()
+    }
+  })
+
   it("renders js fenced code with Shiki highlighting (style attributes or span)", async () => {
     const html = await exportRichHtml(makeState("```js\nconst x = 1\n```"))
     // Shiki output has class or inline style attributes

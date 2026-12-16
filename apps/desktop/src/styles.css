@@ -1,5 +1,3 @@
-@import "katex/dist/katex.min.css";
-
 :root,
 html[data-theme="light"] {
   /* Native scrollbars and form controls follow color-scheme, not the

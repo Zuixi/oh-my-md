@@ -71,7 +71,7 @@ describe("math widget sync projection", () => {
     const badWidget = new freshMath2.InlineMathWidget("\\badcmd{")
     const badDom = badWidget.toDOM(errView)
     document.body.appendChild(badDom)
-    await until(() => badDom.textContent === "$\\badcmd{$")
+    await until(() => badDom.dataset.omdMathState === "error" && badDom.textContent === "$\\badcmd{$")
     expect(errMeasures).toBe(1)
     badWidget.destroy(badDom)
     badDom.remove()

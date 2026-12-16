@@ -22,6 +22,11 @@
 
 import type { TableCellData, TableData } from "../tables/model"
 import type { ComplexTableCell, ComplexTableInline, ComplexTableModel } from "../parse/complexTable"
+export {
+  MATH_BLOCK_ESTIMATE_PX,
+  estimateMathBlockHeightPx,
+  recordMathBlockHeight,
+} from "../math/service"
 
 // 表格单行基础高度：th/td padding 8px×2 + 边框 ~2px ≈ 18px（不含文本行）。
 export const TABLE_ROW_BASE_PX = 18
@@ -54,8 +59,8 @@ export const CODE_BLOCK_CHROME_PX = 56
 // 编辑态 chrome widget（替换围栏行：标题输入行高于普通文本行）。
 export const CODE_CHROME_ESTIMATE_PX = 44
 
-// KaTeX display 数学块：典型 2 行文本 + 上下 margin。
-export const MATH_BLOCK_ESTIMATE_PX = 58
+// KaTeX display math height estimation lives in `../math/service` (non-promoting
+// height cache + visual row fallback scaled from `MATH_BLOCK_ESTIMATE_PX = 58`).
 // Mermaid: async render with wide SVG height variance; use a median fallback when cold,
 // and switch to cached intrinsic viewBox height + figure card chrome once warm.
 export const MERMAID_ESTIMATE_PX = 200
