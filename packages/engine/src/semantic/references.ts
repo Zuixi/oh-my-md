@@ -163,7 +163,11 @@ function finishIndex(
   defs: readonly DefinitionFact[],
   scanned: readonly Range[],
   previous: ReferenceIndex | null,
+  unchanged = false,
 ): ReferenceIndex {
+  if (unchanged && previous) {
+    return { defs, scanned, targets: previous.targets, resolve: previous.resolve }
+  }
   const targets = buildReferenceTargets(defs)
   const resolve =
     previous && sameReferenceTargets(previous.targets, targets)
@@ -178,28 +182,45 @@ function scanGaps(
   scanned: readonly Range[],
   gaps: readonly Range[],
   previous: ReferenceIndex | null,
+  droppedInMap = 0,
+  forceRebuild = false,
 ): ReferenceIndex {
   const tree = syntaxTree(state)
   const slice: SliceFn = (from, to) => state.doc.sliceString(from, to)
   const nextDefs = [...defs]
   const covered = [...scanned]
+  let droppedCount = droppedInMap
+  let addedCount = 0
   for (const gap of gaps) {
     const block = blockRange(tree, gap)
     if (block) {
       // A rescan owns its blocks: drop stale facts inside them before re-reading.
       for (let i = nextDefs.length - 1; i >= 0; i--) {
         const fact = nextDefs[i]
-        if (fact.from < block.to && fact.to > block.from) nextDefs.splice(i, 1)
+        if (fact.from < block.to && fact.to > block.from) {
+          nextDefs.splice(i, 1)
+          droppedCount++
+        }
       }
-      nextDefs.push(...collectDefinitions(tree, block, slice))
+      const found = collectDefinitions(tree, block, slice)
+      if (found.length > 0) {
+        nextDefs.push(...found)
+        addedCount += found.length
+      }
       covered.push(block)
     }
     // The whole gap counts as scanned, including blank lines and trailing
     // newlines no node covers — otherwise every later update rescans them.
     covered.push(gap)
   }
-  nextDefs.sort((a, b) => a.from - b.from)
-  return finishIndex(nextDefs, normalizeRanges(covered, treeExtent(state)), previous)
+  const unchanged = previous !== null && !forceRebuild && droppedCount === 0 && addedCount === 0
+  if (!unchanged) nextDefs.sort((a, b) => a.from - b.from)
+  return finishIndex(
+    unchanged && defs === previous.defs ? defs : nextDefs,
+    normalizeRanges(covered, treeExtent(state)),
+    previous,
+    unchanged,
+  )
 }
 
 function createIndex(state: EditorState): ReferenceIndex {
@@ -216,7 +237,11 @@ function growIndex(tr: Transaction, value: ReferenceIndex): ReferenceIndex {
   return scanGaps(tr.state, value.defs, scanned, gaps, value)
 }
 
-function mapChangedIndex(tr: Transaction, value: ReferenceIndex): ReferenceIndex {
+function mapChangedIndex(
+  tr: Transaction,
+  value: ReferenceIndex,
+  forceRebuild = false,
+): ReferenceIndex {
   const previous: Range[] = []
   const holes: Range[] = []
   tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
@@ -232,15 +257,21 @@ function mapChangedIndex(tr: Transaction, value: ReferenceIndex): ReferenceIndex
           },
     )
   })
-  const defs = value.defs
-    .filter(fact => !previous.some(range => range.from <= fact.to && range.to >= fact.from))
-    .map(fact => ({
+  let droppedCount = 0
+  const defs: DefinitionFact[] = []
+  for (const fact of value.defs) {
+    if (previous.some(range => range.from <= fact.to && range.to >= fact.from)) {
+      droppedCount++
+      continue
+    }
+    defs.push({
       from: tr.changes.mapPos(fact.from, -1),
       to: tr.changes.mapPos(fact.to, 1),
       label: fact.label,
       href: fact.href,
       title: fact.title,
-    }))
+    })
+  }
   const extent = treeExtent(tr.state)
   const scanned = normalizeRanges(
     subtractRanges(
@@ -252,7 +283,7 @@ function mapChangedIndex(tr: Transaction, value: ReferenceIndex): ReferenceIndex
     ),
     extent,
   )
-  return scanGaps(tr.state, defs, scanned, gapsBetween(scanned, extent), value)
+  return scanGaps(tr.state, defs, scanned, gapsBetween(scanned, extent), value, droppedCount, forceRebuild)
 }
 
 function applyExternalReferences(
@@ -269,7 +300,7 @@ function applyExternalReferences(
     targets: current.targets,
     resolve: current.resolve,
   }
-  if (tr.docChanged) return mapChangedIndex(tr, seeded)
+  if (tr.docChanged) return mapChangedIndex(tr, seeded, true)
   return finishIndex(sorted, seeded.scanned, current)
 }
 

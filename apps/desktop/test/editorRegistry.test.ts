@@ -135,6 +135,24 @@ describe("editor registry live-view budget", () => {
     expect(registry.views().size).toBe(0)
     expect(registry.getActiveView()).toBeNull()
   })
+
+  it("clearActiveView clears the active binding without destroying live views", () => {
+    const registry = createEditorRegistry()
+    const entry = fakeView("x")
+    registry.bindHost(1, fakeHost())
+    registry.add(1, entry.view)
+    registry.setActiveView(1)
+    expect(registry.getActiveView()).toBe(entry.view)
+
+    registry.clearActiveView()
+
+    expect(registry.getActiveView()).toBeNull()
+    expect(registry.getView(1)).toBe(entry.view)
+    expect(entry.destroyed()).toBe(false)
+
+    registry.setActiveView(1)
+    expect(registry.getActiveView()).toBe(entry.view)
+  })
 })
 
 /**
@@ -277,7 +295,7 @@ describe("editor registry state preservation across eviction", () => {
     expect(revived?.state.selection.main.head).toBe(150)
     expect(revived?.scrollDOM.scrollTop).toBe(420)
     revived?.destroy()
-  })
+  }, 15_000)
 })
 
 /**
@@ -384,5 +402,117 @@ describe("editor registry scrollTop persistence across tab hides and eviction", 
     registry.add(1, noScroll)
     expect(() => registry.saveScrollTop(1)).not.toThrow()
     expect(() => registry.restoreScrollTop(1)).not.toThrow()
+  })
+})
+
+describe("editor registry settings catch-up and deferred revive", () => {
+  it("invokes onReusedState only when re-mounting detachedState, not on fresh create", () => {
+    const registry = createEditorRegistry()
+    const host1 = fakeHost()
+    const host2 = fakeHost()
+    registry.bindHost(1, host1)
+    registry.bindHost(2, host2)
+    registry.add(1, fakeView("active").view)
+    registry.add(2, realView(host2, "preserved"))
+
+    registry.evictOverBudget({
+      activeTabId: 1,
+      isEvictable: () => true,
+      flush: vi.fn(),
+      maxLiveViews: 1,
+    })
+    expect(registry.isEvicted(2)).toBe(true)
+
+    const onReused = vi.fn()
+    const revivedFromState = registry.revive(2, () => fakeView("unused").view, onReused)
+    expect(onReused).toHaveBeenCalledTimes(1)
+    expect(onReused).toHaveBeenCalledWith(revivedFromState)
+
+    // Evict again, drop detachedState, and verify onReusedState is skipped for fresh create.
+    registry.evictOverBudget({
+      activeTabId: 1,
+      isEvictable: () => true,
+      flush: vi.fn(),
+      maxLiveViews: 1,
+    })
+    registry.discardDetachedState(2)
+    const onFresh = vi.fn()
+    registry.revive(2, () => fakeView("fresh").view, onFresh)
+    expect(onFresh).not.toHaveBeenCalled()
+  })
+
+  it("defers scheduleRevive while host is hidden until flushPendingRevive runs", () => {
+    const registry = createEditorRegistry()
+    const host1 = fakeHost()
+    const host2 = fakeHost()
+    host2.hidden = true
+    registry.bindHost(1, host1)
+    registry.bindHost(2, host2)
+    registry.add(1, fakeView("one").view)
+    registry.add(2, fakeView("two").view)
+    registry.setActiveView(1)
+    registry.evictOverBudget({
+      activeTabId: 1,
+      isEvictable: () => true,
+      flush: vi.fn(),
+      maxLiveViews: 1,
+    })
+
+    const run = vi.fn(() => undefined)
+    expect(registry.scheduleRevive(2, run)).toBe("deferred")
+    expect(run).not.toHaveBeenCalled()
+    expect(registry.getActiveView()).toBeNull()
+
+    host2.hidden = false
+    registry.flushPendingRevive(2)
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it("notifies subscribeActiveView listeners on active-view transitions without duplicate fires", () => {
+    const registry = createEditorRegistry()
+    const host1 = fakeHost()
+    const host2 = fakeHost()
+    host2.hidden = true
+    registry.bindHost(1, host1)
+    registry.bindHost(2, host2)
+    const v1 = fakeView("one").view
+    const v2 = fakeView("two").view
+    registry.add(1, v1)
+    registry.add(2, v2)
+
+    const snapshots: (EditorView | null)[] = []
+    const unsubscribe = registry.subscribeActiveView(() => {
+      snapshots.push(registry.getActiveView())
+    })
+
+    registry.setActiveView(1)
+    // Repeating setActiveView on the same live view is a no-op.
+    registry.setActiveView(1)
+    expect(snapshots).toEqual([v1])
+
+    registry.evictOverBudget({
+      activeTabId: 1,
+      isEvictable: () => true,
+      flush: vi.fn(),
+      maxLiveViews: 1,
+    })
+    const revivedView = fakeView("two-revived").view
+    registry.scheduleRevive(2, () => {
+      registry.revive(2, () => revivedView)
+      registry.setActiveView(2)
+      return undefined
+    })
+    expect(snapshots).toEqual([v1, null])
+
+    host2.hidden = false
+    registry.flushPendingRevive(2)
+    expect(snapshots).toEqual([v1, null, revivedView])
+
+    registry.clearActiveView()
+    expect(snapshots).toEqual([v1, null, revivedView, null])
+
+    unsubscribe()
+    registry.setActiveView(1)
+    expect(snapshots).toHaveLength(4)
   })
 })

@@ -2,13 +2,13 @@
 //!
 //! A snapshot is a full copy of one document, keyed by a stable hash of its
 //! canonical parent plus name, and stored in the app config directory. Writes
-//! go through [`crate::atomic_write`] so a crash mid-snapshot can never leave a
-//! half-written `{millis}.md` that version history would later offer as a
-//! restore point.
+//! stream through a sibling `NamedTempFile` and [`crate::replace_existing`] so
+//! a crash mid-snapshot can never leave a half-written `{millis}.md` that
+//! version history would later offer as a restore point.
 
 use serde::Serialize;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -70,12 +70,25 @@ fn snapshot_stamp(file_name: &str) -> u128 {
         .unwrap_or(0)
 }
 
-/// `(file name, size)` for every snapshot in `dir`, ascending by timestamp.
-/// Comparison is numeric: lexical order puts `9.md` after `10.md`, which would
-/// rotate the wrong entry once a stamp loses a digit. Entries that are not
-/// snapshots are skipped (never offered to the user);
-/// [`cleanup_staging_files`] removes them during a write.
-fn snapshot_files(dir: &Path) -> Result<Vec<(String, u64)>, String> {
+fn snapshot_mtime_ms(metadata: &fs::Metadata) -> Option<u64> {
+    metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis() as u64)
+}
+
+/// `(file name, size, mtime_ms)` for every snapshot in `dir`, ascending by
+/// timestamp. Comparison is numeric: lexical order puts `9.md` after `10.md`,
+/// which would rotate the wrong entry once a stamp loses a digit. When
+/// `clean_staging` is true (write/rotation paths only, serialized by
+/// [`SNAPSHOT_WRITE_LOCK`]), non-snapshot staging files are removed in the same
+/// pass before a new `NamedTempFile` is opened.
+fn scan_snapshot_dir(
+    dir: &Path,
+    clean_staging: bool,
+) -> Result<Vec<(String, u64, Option<u64>)>, String> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let Ok(entry) = entry else { continue };
@@ -83,104 +96,113 @@ fn snapshot_files(dir: &Path) -> Result<Vec<(String, u64)>, String> {
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        if !metadata.is_file() || !valid_snapshot_name(&name) {
+        if !metadata.is_file() {
             continue;
         }
-        files.push((name, metadata.len()));
+        if !valid_snapshot_name(&name) {
+            if clean_staging {
+                let _ = fs::remove_file(entry.path());
+            }
+            continue;
+        }
+        files.push((name, metadata.len(), snapshot_mtime_ms(&metadata)));
     }
-    files.sort_by_key(|(name, _)| snapshot_stamp(name));
+    files.sort_by_key(|(name, _, _)| snapshot_stamp(name));
     Ok(files)
 }
 
-/// Removes this module's own abandoned staging files (`atomic_write` renames
-/// its temp over the target, so a crash is the only way one survives). Called
-/// from the write path only, so a concurrent listing can never delete a live
-/// writer's staging file.
-fn cleanup_staging_files(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if valid_snapshot_name(&name) {
-            continue;
-        }
-        if entry.metadata().is_ok_and(|metadata| metadata.is_file()) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+fn snapshot_files(dir: &Path) -> Result<Vec<(String, u64, Option<u64>)>, String> {
+    scan_snapshot_dir(dir, false)
 }
 
-/// Timestamp for the next snapshot. Two saves inside one millisecond would
-/// otherwise share a filename and silently clobber the earlier restore point,
-/// so the stamp steps past the newest existing one.
-fn next_snapshot_stamp(dir: &Path, millis: u128) -> u128 {
-    let newest = snapshot_files(dir)
-        .unwrap_or_default()
-        .iter()
-        .map(|(name, _)| snapshot_stamp(name))
-        .max();
-    match newest {
-        Some(newest) if newest >= millis => newest + 1,
-        _ => millis,
-    }
-}
-
-fn rotate_snapshots(dir: &Path) -> Result<(), String> {
-    cleanup_staging_files(dir);
-    let mut files = snapshot_files(dir)?;
-    let mut total: u64 = files.iter().map(|(_, size)| *size).sum();
-    // `snapshot_files` sorted numerically, so index 0 is the oldest. The newest
+fn evict_excess_snapshots(
+    dir: &Path,
+    files: &mut Vec<(String, u64, Option<u64>)>,
+) -> Result<(), String> {
+    let mut total: u64 = files.iter().map(|(_, size, _)| *size).sum();
+    // `files` sorted numerically, so index 0 is the oldest. The newest
     // snapshot is never evicted: it is the copy that just proved it fits the
     // per-file cap.
     while files.len() > 1
         && (files.len() > MAX_SNAPSHOTS_PER_FILE || total > MAX_SNAPSHOT_DIR_BYTES)
     {
-        let (oldest, size) = files.remove(0);
+        let (oldest, size, _) = files.remove(0);
         fs::remove_file(dir.join(oldest)).map_err(|e| e.to_string())?;
         total = total.saturating_sub(size);
     }
     Ok(())
 }
 
+#[cfg(test)]
+fn rotate_snapshots(dir: &Path) -> Result<(), String> {
+    let mut files = scan_snapshot_dir(dir, true)?;
+    evict_excess_snapshots(dir, &mut files)
+}
+
+fn stream_atomic_write(dir: &Path, target: &Path, file: fs::File) -> Result<u64, String> {
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|e| format!("failed to create temporary file: {e}"))?;
+    // A document can grow between the metadata check and the copy. Copy one
+    // byte past the cap so an oversized file is rejected while streaming,
+    // dropping `temporary` to unlink it without buffering 10 MiB in RAM.
+    let written = std::io::copy(
+        &mut file.take(MAX_SNAPSHOT_FILE_BYTES + 1),
+        temporary.as_file_mut(),
+    )
+    .map_err(|e| e.to_string())?;
+    if written > MAX_SNAPSHOT_FILE_BYTES {
+        return Err(format!(
+            "document exceeds the {} MiB version snapshot limit",
+            MAX_SNAPSHOT_FILE_BYTES / MIB
+        ));
+    }
+    temporary
+        .flush()
+        .map_err(|e| format!("failed to flush temporary file: {e}"))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|e| format!("failed to sync temporary file: {e}"))?;
+    crate::replace_existing(temporary, target)
+        .map_err(|e| format!("failed to atomically replace destination: {e}"))?;
+    #[cfg(not(windows))]
+    if let Ok(directory) = fs::File::open(dir) {
+        let _ = directory.sync_all();
+    }
+    Ok(written)
+}
+
 fn write_snapshot(dir: &Path, millis: u128, source: &Path) -> Result<(), String> {
     let _guard = SNAPSHOT_WRITE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (mut file, metadata) = crate::scoped_io::open_regular_file(source).map_err(|e| {
+    let (file, metadata) = crate::scoped_io::open_regular_file(source).map_err(|e| {
         if e.kind() == std::io::ErrorKind::InvalidInput {
             "snapshot source is not a file".to_string()
         } else {
             e.to_string()
         }
     })?;
-    let byte_length = metadata.len();
-    if byte_length > MAX_SNAPSHOT_FILE_BYTES {
+    if metadata.len() > MAX_SNAPSHOT_FILE_BYTES {
         return Err(format!(
             "document exceeds the {} MiB version snapshot limit",
             MAX_SNAPSHOT_FILE_BYTES / MIB
         ));
     }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    // A document can grow between the metadata check and the read. Read one
-    // byte past the cap so an oversized file is rejected instead of buffered.
-    let mut bytes = Vec::with_capacity(byte_length.min(MAX_SNAPSHOT_FILE_BYTES) as usize);
-    file.by_ref()
-        .take(MAX_SNAPSHOT_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_SNAPSHOT_FILE_BYTES {
-        return Err(format!(
-            "document exceeds the {} MiB version snapshot limit",
-            MAX_SNAPSHOT_FILE_BYTES / MIB
-        ));
-    }
-    let target = dir.join(format!(
-        "{}.{SNAPSHOT_EXTENSION}",
-        next_snapshot_stamp(dir, millis)
-    ));
-    crate::atomic_write(&target, &bytes)?;
-    rotate_snapshots(dir)
+    // Single scan: clean abandoned staging files under `SNAPSHOT_WRITE_LOCK`
+    // before opening our `NamedTempFile`, step the stamp past the newest
+    // snapshot, and keep the list for post-write eviction.
+    let mut files = scan_snapshot_dir(dir, true)?;
+    let stamp = match files.last().map(|(name, _, _)| snapshot_stamp(name)) {
+        Some(newest) if newest >= millis => newest + 1,
+        _ => millis,
+    };
+    let target_name = format!("{stamp}.{SNAPSHOT_EXTENSION}");
+    let target = dir.join(&target_name);
+    let written = stream_atomic_write(dir, &target, file)?;
+    files.push((target_name, written, None));
+    evict_excess_snapshots(dir, &mut files)
 }
 
 /// Authorizes the document for this window and returns its canonical parent
@@ -219,15 +241,8 @@ pub fn list_snapshots(
     }
     let mut entries: Vec<SnapshotEntry> = snapshot_files(&dir)?
         .into_iter()
-        .filter_map(|(file_name, size_bytes)| {
-            let metadata = fs::metadata(dir.join(&file_name)).ok()?;
-            let mtime_ms = metadata
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_millis() as u64;
-            Some(SnapshotEntry {
+        .filter_map(|(file_name, size_bytes, mtime_ms)| {
+            mtime_ms.map(|mtime_ms| SnapshotEntry {
                 file_name,
                 mtime_ms,
                 size_bytes,
@@ -256,8 +271,15 @@ pub fn read_snapshot(
 pub fn clear_snapshots(path: String, window_label: Option<String>) -> Result<(), String> {
     let (parent, _, name) = authorized_source(&path, window_label.as_deref())?;
     let dir = snapshots_root(&parent, &name);
+    let _guard = SNAPSHOT_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if dir.exists() {
-        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+        match fs::remove_dir_all(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
     }
     Ok(())
 }
@@ -329,10 +351,41 @@ mod tests {
         let names: Vec<String> = snapshot_files(&dir)
             .unwrap()
             .into_iter()
-            .map(|(name, _)| name)
+            .map(|(name, _, _)| name)
             .collect();
 
         assert_eq!(names, vec!["9.md", "10.md", "100.md"]);
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn snapshot_files_include_size_and_mtime_from_single_scan() {
+        let root = tmp("single-scan-meta");
+        let dir = root.join("snaps");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("42.md"), "hello world").unwrap();
+
+        let files = snapshot_files(&dir).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "42.md");
+        assert_eq!(files[0].1, 11);
+        assert!(files[0].2.is_some());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn document_at_exact_per_file_cap_streams_successfully() {
+        let root = tmp("exact-cap");
+        let dir = root.join("snaps");
+        let src = root.join("exact.md");
+        sparse_file(&src, MAX_SNAPSHOT_FILE_BYTES);
+
+        write_snapshot(&dir, 7, &src).unwrap();
+
+        let files = snapshot_files(&dir).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "7.md");
+        assert_eq!(files[0].1, MAX_SNAPSHOT_FILE_BYTES);
         fs::remove_dir_all(root).ok();
     }
 

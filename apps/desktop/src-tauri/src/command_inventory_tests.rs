@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const INVENTORY: &str = include_str!("../security/command-inventory.toml");
 const LIB_RS: &str = include_str!("lib.rs");
+const LOGGING_RS: &str = include_str!("logging.rs");
 const MENU_RS: &str = include_str!("menu.rs");
 const MERMAID_CACHE_RS: &str = include_str!("mermaid_cache.rs");
 const WINDOWS_RS: &str = include_str!("windows.rs");
@@ -255,6 +256,18 @@ fn event_callbacks_never_call_synchronous_create_editor_window() {
             "`{fn_name}` in windows.rs must use `spawn_editor_window`, not synchronous `create_editor_window`"
         );
     }
+}
+
+#[test]
+fn main_thread_unblocking_commands_are_async() {
+    assert!(
+        tauri_command_is_async(LIB_RS, "set_recent_files"),
+        "`set_recent_files` must be an `async fn` `#[tauri::command]`"
+    );
+    assert!(
+        tauri_command_is_async(LOGGING_RS, "open_log_dir"),
+        "`open_log_dir` must be an `async fn` `#[tauri::command]`"
+    );
 }
 
 #[test]

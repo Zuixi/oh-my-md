@@ -1001,7 +1001,7 @@ describe("App product shell", () => {
     expect(screen.getByText(/Open a folder from the File menu/)).toBeTruthy()
     expect(screen.getByRole("button", { name: "Open Folder" })).toBeTruthy()
     expect(screen.queryByRole("button", { name: /Search in folder…/ })).toBeNull()
-    expect(screen.getByText("Outline")).toBeTruthy()
+    expect(document.getElementById("outline-panel")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Export HTML" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Export PDF" })).toBeNull()
   })

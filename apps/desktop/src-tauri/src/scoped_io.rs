@@ -15,6 +15,72 @@ pub const MAX_CUSTOM_CSS_BYTES: u64 = 1024 * 1024;
 
 const CSS_EXTENSION: &str = "css";
 const HTML_EXTENSIONS: [&str; 2] = ["html", "htm"];
+const MAX_INITIAL_READ_CAPACITY_BYTES: usize = 16 * 1024 * 1024;
+const FALLIBLE_READ_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Reads `reader` to EOF using fallible allocations (`try_reserve`) so a huge,
+/// sparse, or corrupted file under memory pressure returns `ErrorKind::OutOfMemory`
+/// instead of aborting the process. Initial preallocation is capped at 16 MiB
+/// regardless of `size_hint`.
+pub(crate) fn read_all_fallible<R: Read>(
+    reader: &mut R,
+    size_hint: u64,
+) -> std::io::Result<Vec<u8>> {
+    let initial_cap = usize::try_from(size_hint)
+        .unwrap_or(MAX_INITIAL_READ_CAPACITY_BYTES)
+        .min(MAX_INITIAL_READ_CAPACITY_BYTES);
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(initial_cap).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::OutOfMemory,
+            format!("failed to reserve {initial_cap} bytes for file read: {error}"),
+        )
+    })?;
+
+    let mut chunk = [0u8; FALLIBLE_READ_CHUNK_BYTES];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(bytes),
+            Ok(n) => {
+                bytes.try_reserve(n).map_err(|error| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::OutOfMemory,
+                        format!("failed to grow read buffer by {n} bytes: {error}"),
+                    )
+                })?;
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Allocates a zero-filled `Vec<u8>` fallibly so large export bitmaps return a
+/// typed error under memory pressure instead of aborting the process.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn try_alloc_zeroed(len: usize, label: &str) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len)
+        .map_err(|error| format!("insufficient memory for {label} ({len} bytes): {error}"))?;
+    buf.resize(len, 0);
+    Ok(buf)
+}
+
+/// Copies `slice` into an owned `Vec<u8>` using fallible reservation so large
+/// snapshot pixel buffers never trigger an allocator abort on OOM.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn try_copy_slice(slice: &[u8], label: &str) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(slice.len()).map_err(|error| {
+        format!(
+            "insufficient memory for {label} ({} bytes): {error}",
+            slice.len()
+        )
+    })?;
+    buf.extend_from_slice(slice);
+    Ok(buf)
+}
 
 #[tauri::command]
 pub async fn read_custom_css(window: tauri::WebviewWindow, path: String) -> Result<String, String> {
@@ -215,35 +281,68 @@ pub(crate) fn has_extension(target: &Path, allowed: &[&str]) -> bool {
         })
 }
 
-/// Writes `bytes` through a sibling tempfile and a rename, so a crash can never
-/// leave a half-written document behind. `crate::atomic_write` still resolves.
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum WriteDurability {
+    Durable,
+    Disposable,
+}
+
+fn atomic_write_impl(
+    path: &Path,
+    slices: &[&[u8]],
+    durability: WriteDurability,
+) -> Result<(), String> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|e| format!("failed to create temporary file: {e}"))?;
-    temporary
-        .write_all(bytes)
-        .map_err(|e| format!("failed to write temporary file: {e}"))?;
+    for slice in slices {
+        temporary
+            .as_file_mut()
+            .write_all(slice)
+            .map_err(|e| format!("failed to write temporary file: {e}"))?;
+    }
     temporary
         .flush()
         .map_err(|e| format!("failed to flush temporary file: {e}"))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|e| format!("failed to sync temporary file: {e}"))?;
+    if durability == WriteDurability::Durable {
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|e| format!("failed to sync temporary file: {e}"))?;
+    }
     replace_existing(temporary, path)
         .map_err(|e| format!("failed to atomically replace destination: {e}"))?;
-    // Durability (RUST-06): the rename is only durable once the parent directory
-    // entry is on disk. Best effort — a failure here must never fail a write
-    // that already landed, and Windows cannot open the directory at all.
-    #[cfg(not(windows))]
-    if let Ok(directory) = std::fs::File::open(parent) {
-        let _ = directory.sync_all();
+    if durability == WriteDurability::Durable {
+        // Durability (RUST-06): the rename is only durable once the parent directory
+        // entry is on disk. Best effort — a failure here must never fail a write
+        // that already landed, and Windows cannot open the directory at all.
+        #[cfg(not(windows))]
+        if let Ok(directory) = std::fs::File::open(parent) {
+            let _ = directory.sync_all();
+        }
     }
     Ok(())
+}
+
+/// Writes `bytes` through a sibling tempfile and a rename, so a crash can never
+/// leave a half-written document behind. `crate::atomic_write` still resolves.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write_slices(path, &[bytes])
+}
+
+/// Durable multi-slice atomic write without intermediate concatenation copies.
+pub(crate) fn atomic_write_slices(path: &Path, slices: &[&[u8]]) -> Result<(), String> {
+    atomic_write_impl(path, slices, WriteDurability::Durable)
+}
+
+/// Atomic write for disposable caches that self-heal on power loss.
+/// Guarantees non-torn cross-window reads via temp-file + rename while omitting
+/// expensive `sync_all()` barriers.
+pub(crate) fn atomic_write_disposable(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write_impl(path, &[bytes], WriteDurability::Disposable)
 }
 
 /// Returns io::Error (not a String) so callers that classify by `ErrorKind` —
@@ -516,5 +615,71 @@ mod tests {
         let error = read_custom_css_impl(&path_string(&fifo)).unwrap_err();
         assert!(error.contains("regular file"), "unexpected error: {error}");
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn atomic_write_slices_writes_multiple_slices_and_replaces_without_temp_leftovers() {
+        let dir = tmp("slices");
+        let target = dir.join("draft.md");
+
+        atomic_write_slices(
+            &target,
+            &[
+                b"OMD-RECOVERY 1\n",
+                br#"{"path":null}"#,
+                b"\n",
+                b"hello ",
+                b"world",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "OMD-RECOVERY 1\n{\"path\":null}\nhello world"
+        );
+
+        // Overwrite with empty slice and regular slice leaves clean file and 1 dir entry.
+        atomic_write_slices(&target, &[b"".as_slice(), b"replaced".as_slice()]).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "replaced");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn atomic_write_disposable_writes_and_replaces_without_temp_leftovers() {
+        let dir = tmp("disposable");
+        let target = dir.join("entry.json");
+
+        atomic_write_disposable(&target, br#"{"v":1}"#).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"v":1}"#);
+
+        atomic_write_disposable(&target, br#"{"v":2}"#).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"v":2}"#);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn read_all_fallible_clamps_untrusted_size_hint_and_reads_multi_chunk_payload() {
+        let payload = vec![b'a'; FALLIBLE_READ_CHUNK_BYTES * 2 + 123];
+        let mut cursor = std::io::Cursor::new(payload.as_slice());
+        // A forged or sparse u64::MAX hint must never panic or OOM-abort.
+        let read = read_all_fallible(&mut cursor, u64::MAX).unwrap();
+        assert_eq!(read, payload);
+    }
+
+    #[test]
+    fn try_alloc_zeroed_and_try_copy_slice_handle_success_and_oom() {
+        let buf = try_alloc_zeroed(64, "test bitmap").unwrap();
+        assert_eq!(buf.len(), 64);
+        assert!(buf.iter().all(|&b| b == 0));
+
+        let err = try_alloc_zeroed(usize::MAX, "oversized bitmap").unwrap_err();
+        assert!(err.contains("insufficient memory"), "{err}");
+
+        let copied = try_copy_slice(b"rgba-pixels", "test pixels").unwrap();
+        assert_eq!(copied, b"rgba-pixels");
     }
 }

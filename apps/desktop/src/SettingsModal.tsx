@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react"
+import { useEffect, useRef, useState, type KeyboardEvent } from "react"
 import { Activity, FileOutput, SlidersHorizontal, Type, X } from "lucide-react"
 import { Dialog } from "./Dialog"
 import {
@@ -32,6 +32,41 @@ import type { UpdateUiStatus } from "./updateCoordinator"
 export { loggingStatusKind, type LoggingStatusKind }
 
 export type SettingsCategory = "general" | "editor" | "export" | "diagnostics"
+
+type SystemFontsLoader = () => Promise<string[] | null>
+// Cache only resolved non-null font lists; transient failures are never pinned,
+// and concurrent opens share one in-flight promise that evicts on settlement.
+const fontFamiliesCache = new WeakMap<SystemFontsLoader, string[]>()
+const fontFamiliesInFlight = new WeakMap<SystemFontsLoader, Promise<string[] | null>>()
+
+function loadSystemFontsOnce(loader: SystemFontsLoader): Promise<string[] | null> {
+  const cached = fontFamiliesCache.get(loader)
+  if (cached !== undefined) return Promise.resolve(cached)
+  const existing = fontFamiliesInFlight.get(loader)
+  if (existing) return existing
+  let invocation: Promise<string[] | null>
+  try {
+    invocation = Promise.resolve(loader())
+  } catch (error) {
+    invocation = Promise.reject(error)
+  }
+  const pending = invocation.then(
+    families => {
+      fontFamiliesInFlight.delete(loader)
+      if (families !== null) {
+        fontFamiliesCache.set(loader, families)
+        return families
+      }
+      return null
+    },
+    () => {
+      fontFamiliesInFlight.delete(loader)
+      return null
+    },
+  )
+  fontFamiliesInFlight.set(loader, pending)
+  return pending
+}
 
 const CATEGORIES: ReadonlyArray<{
   readonly id: SettingsCategory
@@ -75,28 +110,32 @@ export function SettingsModal(props: SettingsModalProps) {
   } = props
   const t = useT()
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>("general")
-  // System font families: fetched once on the first picker open, then cached
-  // (undefined = never requested, null = enumeration failed, array = loaded).
-  // The picker stays mounted while the modal is open, so open/close reuses it.
-  const fontFamiliesCacheRef = useRef<string[] | null | undefined>(undefined)
-  const [fontFamilies, setFontFamilies] = useState<string[] | null>([])
+  const cachedFonts = listSystemFonts ? fontFamiliesCache.get(listSystemFonts) : undefined
+  const [fontFamilies, setFontFamilies] = useState<string[] | null>(() => cachedFonts ?? [])
   const [fontFamiliesLoading, setFontFamiliesLoading] = useState(false)
+  const mountedRef = useRef(true)
+  const latestLoaderRef = useRef(listSystemFonts)
+  latestLoaderRef.current = listSystemFonts
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const handleFontPickerOpen = () => {
-    if (fontFamiliesCacheRef.current !== undefined) return
-    if (!listSystemFonts) {
-      fontFamiliesCacheRef.current = []
+    if (!listSystemFonts) return
+    const cached = fontFamiliesCache.get(listSystemFonts)
+    if (cached !== undefined) {
+      setFontFamilies(cached)
       return
     }
+    const loader = listSystemFonts
     setFontFamiliesLoading(true)
-    void listSystemFonts()
-      .catch(() => null)
-      .then(families => {
-        const result = families ?? null
-        fontFamiliesCacheRef.current = result
-        setFontFamilies(result)
-        setFontFamiliesLoading(false)
-      })
+    void loadSystemFontsOnce(loader).then(result => {
+      if (!mountedRef.current || latestLoaderRef.current !== loader) return
+      setFontFamilies(result)
+      setFontFamiliesLoading(false)
+    })
   }
 
   const update = (partial: Partial<UserSettings>) => {

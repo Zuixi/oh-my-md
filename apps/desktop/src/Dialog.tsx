@@ -1,4 +1,13 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from "react"
+import {
+  createContext,
+  Suspense,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react"
 
 /**
  * Modal primitive shared by every overlay (settings, about, version history,
@@ -47,13 +56,88 @@ const MODAL_INERT_MARKER = "data-modal-inert"
 /** Chrome/WebKit keyCode reported for keys that commit an IME composition. */
 const IME_COMPOSING_KEYCODE = 229
 
-let openDialogCount = 0
-/** Open dialogs, topmost last: only the topmost one traps Tab/Escape. */
-const dialogStack: HTMLElement[] = []
+interface DialogStackEntry {
+  readonly element: HTMLElement | null
+  readonly opener: HTMLElement | null
+}
 
-/** True while at least one `Dialog` is open (used by the global shortcut guard). */
+interface OpenerSnapshot {
+  readonly primary: HTMLElement | null
+  readonly fallback: HTMLElement | null
+}
+
+interface DialogBoundaryContextValue {
+  readonly getOpener: () => HTMLElement | null
+  readonly isUnmounting: () => boolean
+}
+
+const DialogBoundaryContext = createContext<DialogBoundaryContextValue | null>(null)
+
+let openDialogCount = 0
+/** Open dialogs and pending lazy-dialog shells, topmost last. */
+const dialogStack: DialogStackEntry[] = []
+/**
+ * Opener of a dialog that just unmounted, kept for one microtask so a
+ * replacement dialog mounting in the same transition (e.g. CommandPalette ->
+ * SettingsModal) inherits the shell opener instead of `document.body`.
+ */
+let handedOffOpener: HTMLElement | null = null
+let handoffClearScheduled = false
+
+/** True while at least one `Dialog` or pending lazy dialog is open (used by the global shortcut guard). */
 export function isAnyModalOpen(): boolean {
   return openDialogCount > 0
+}
+
+function recordOpenerHandoff(opener: HTMLElement | null): void {
+  if (!opener?.isConnected) return
+  handedOffOpener = opener
+  if (handoffClearScheduled) return
+  handoffClearScheduled = true
+  queueMicrotask(() => {
+    handedOffOpener = null
+    handoffClearScheduled = false
+  })
+}
+
+function captureOpenerSnapshot(): OpenerSnapshot {
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  if (active && active !== document.body) {
+    for (let i = dialogStack.length - 1; i >= 0; i--) {
+      const entry = dialogStack[i]
+      if (entry.element?.contains(active)) {
+        return { primary: active, fallback: entry.opener }
+      }
+    }
+    return { primary: active, fallback: handedOffOpener?.isConnected ? handedOffOpener : null }
+  }
+  if (handedOffOpener?.isConnected) {
+    return { primary: handedOffOpener, fallback: null }
+  }
+  return { primary: active, fallback: null }
+}
+
+function resolveOpenerSnapshot(snapshot: OpenerSnapshot): HTMLElement | null {
+  if (snapshot.primary?.isConnected && snapshot.primary !== document.body) {
+    return snapshot.primary
+  }
+  if (snapshot.fallback?.isConnected) return snapshot.fallback
+  if (handedOffOpener?.isConnected) return handedOffOpener
+  return snapshot.primary?.isConnected ? snapshot.primary : null
+}
+
+function restoreFocus(opener: HTMLElement | null): void {
+  if (!opener?.isConnected) return
+  opener.focus()
+  // Chromium resolves `inert` during style recalculation, so the focus call
+  // above can be dropped in the very frame that clears it (the opener in the
+  // topbar or the sidebar is inside an inert region). Retry once the frame
+  // has committed; a detached or still-inert opener is left alone.
+  if (document.activeElement === opener) return
+  if (typeof requestAnimationFrame !== "function") return
+  requestAnimationFrame(() => {
+    if (opener.isConnected && opener.closest("[inert]") === null) opener.focus()
+  })
 }
 
 function setBackgroundInert(inert: boolean): void {
@@ -74,14 +158,14 @@ function setBackgroundInert(inert: boolean): void {
   }
 }
 
-function registerDialog(dialog: HTMLElement): void {
+function registerDialog(entry: DialogStackEntry): void {
   openDialogCount += 1
-  dialogStack.push(dialog)
+  dialogStack.push(entry)
   if (openDialogCount === 1) setBackgroundInert(true)
 }
 
-function unregisterDialog(dialog: HTMLElement): void {
-  const index = dialogStack.indexOf(dialog)
+function unregisterDialog(entry: DialogStackEntry): void {
+  const index = dialogStack.indexOf(entry)
   if (index >= 0) dialogStack.splice(index, 1)
   openDialogCount = Math.max(0, openDialogCount - 1)
   if (openDialogCount === 0) setBackgroundInert(false)
@@ -122,7 +206,95 @@ function trapTab(dialog: HTMLElement, event: KeyboardEvent): void {
   first?.focus()
 }
 
+function PendingDialogFallback(props: { readonly onClose: () => void }) {
+  const boundary = useContext(DialogBoundaryContext)
+  const onCloseRef = useRef(props.onClose)
+  onCloseRef.current = props.onClose
+
+  useEffect(() => {
+    const entry: DialogStackEntry = {
+      element: null,
+      opener: boundary?.getOpener() ?? null,
+    }
+    registerDialog(entry)
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (event.isComposing || event.keyCode === IME_COMPOSING_KEYCODE) return
+      if (dialogStack[dialogStack.length - 1] !== entry) return
+      if (event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
+        onCloseRef.current()
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown)
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown)
+      unregisterDialog(entry)
+      // Restore focus only when the boundary itself unmounts (e.g. Escape while
+      // still loading), not when Suspense hands off to the mounted Dialog.
+      if (boundary?.isUnmounting()) {
+        const opener = boundary.getOpener()
+        recordOpenerHandoff(opener)
+        restoreFocus(opener)
+      }
+    }
+  }, [boundary])
+
+  return null
+}
+
+/**
+ * Synchronous modal shell around a `React.lazy` dialog. Captures the opener
+ * before `<Suspense>` suspends and keeps background `inert` + `Escape` active
+ * while the chunk loads, handing the captured opener straight to `<Dialog>`.
+ */
+export function LazyDialogBoundary(props: {
+  readonly onClose: () => void
+  readonly children: ReactNode
+}) {
+  const openerSnapshotRef = useRef<OpenerSnapshot | null>(null)
+  if (openerSnapshotRef.current === null) {
+    openerSnapshotRef.current = captureOpenerSnapshot()
+  }
+  const unmountingRef = useRef(false)
+
+  useEffect(() => {
+    unmountingRef.current = false
+    return () => {
+      unmountingRef.current = true
+    }
+  }, [])
+
+  const contextValue = useMemo<DialogBoundaryContextValue>(() => ({
+    getOpener: () => (
+      openerSnapshotRef.current ? resolveOpenerSnapshot(openerSnapshotRef.current) : null
+    ),
+    isUnmounting: () => unmountingRef.current,
+  }), [])
+
+  return (
+    <DialogBoundaryContext.Provider value={contextValue}>
+      <Suspense fallback={<PendingDialogFallback onClose={props.onClose} />}>
+        {props.children}
+      </Suspense>
+    </DialogBoundaryContext.Provider>
+  )
+}
+
+/**
+ * Resolve the opener captured synchronously by an enclosing `LazyDialogBoundary`
+ * (or `null` when mounted outside one). Native `<dialog>` overlays like
+ * `MediaLightbox` read this so focus restoration survives chunk suspension.
+ */
+export function useLazyDialogOpener(): HTMLElement | null {
+  const boundary = useContext(DialogBoundaryContext)
+  return boundary?.getOpener() ?? null
+}
+
 export function Dialog(props: DialogProps) {
+  const boundary = useContext(DialogBoundaryContext)
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const openerRef = useRef<HTMLElement | null>(null)
   // Read through a ref so the keydown listener registers once per open/close
@@ -135,17 +307,17 @@ export function Dialog(props: DialogProps) {
     if (!isOpen) return
     const dialog = dialogRef.current
     if (!dialog) return
-    openerRef.current = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
-    registerDialog(dialog)
+    openerRef.current = boundary?.getOpener()
+      ?? resolveOpenerSnapshot(captureOpenerSnapshot())
+    const entry: DialogStackEntry = { element: dialog, opener: openerRef.current }
+    registerDialog(entry)
     focusInitial(dialog, initialFocusRef)
 
     const handleKeyDown = (event: KeyboardEvent) => {
       // A nested control (e.g. the font picker popover) already consumed it.
       if (event.defaultPrevented) return
       if (event.isComposing || event.keyCode === IME_COMPOSING_KEYCODE) return
-      if (dialogStack[dialogStack.length - 1] !== dialog) return
+      if (dialogStack[dialogStack.length - 1] !== entry) return
       if (event.key === "Escape") {
         event.preventDefault()
         event.stopPropagation()
@@ -157,22 +329,13 @@ export function Dialog(props: DialogProps) {
     document.addEventListener("keydown", handleKeyDown)
     return () => {
       document.removeEventListener("keydown", handleKeyDown)
-      unregisterDialog(dialog)
+      unregisterDialog(entry)
       const opener = openerRef.current
       openerRef.current = null
-      if (!opener?.isConnected) return
-      opener.focus()
-      // Chromium resolves `inert` during style recalculation, so the focus call
-      // above can be dropped in the very frame that clears it (the opener in the
-      // topbar or the sidebar is inside an inert region). Retry once the frame
-      // has committed; a detached or still-inert opener is left alone.
-      if (document.activeElement === opener) return
-      if (typeof requestAnimationFrame !== "function") return
-      requestAnimationFrame(() => {
-        if (opener.isConnected && opener.closest("[inert]") === null) opener.focus()
-      })
+      recordOpenerHandoff(opener)
+      restoreFocus(opener)
     }
-  }, [isOpen, initialFocusRef])
+  }, [isOpen, initialFocusRef, boundary])
 
   if (!isOpen) return null
 

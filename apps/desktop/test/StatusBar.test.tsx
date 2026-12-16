@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { StatusBar } from "../src/StatusBar"
 import { createEditorStatusStore } from "../src/editorStatusStore"
+import * as workspaceModule from "../src/workspace"
 
 const MACOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
 const WINDOWS_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0"
@@ -79,5 +80,35 @@ describe("StatusBar", () => {
       expect(screen.getByRole("button", { name: /preferences/i }).getAttribute("title"))
         .toBe("Preferences (Ctrl+,)")
     })
+  })
+
+  it("isolates cursor and mode updates to the leaf indicator without re-rendering StatusBar", () => {
+    const store = createEditorStatusStore({ cursor: "1:1", head: 0, mode: "live" })
+    const breadcrumbSpy = vi.spyOn(workspaceModule, "relativeToDir")
+    try {
+      render(
+        <StatusBar
+          statusStore={store}
+          stats={{ words: 12, chars: 64 }}
+          normalizationReviewRequired={false}
+          saveStatus="idle"
+          workspace="/users/me/project"
+          filePath="/users/me/project/docs/guide.md"
+          onOpenSettings={vi.fn()}
+        />,
+      )
+      expect(breadcrumbSpy).toHaveBeenCalledTimes(1)
+      expect(screen.getByText("1:1")).toBeTruthy()
+      expect(screen.getByText("live")).toBeTruthy()
+      breadcrumbSpy.mockClear()
+
+      act(() => store.publish({ cursor: "12:7", head: 42, mode: "source" }))
+
+      expect(screen.getByText("12:7")).toBeTruthy()
+      expect(screen.getByText("source")).toBeTruthy()
+      expect(breadcrumbSpy).not.toHaveBeenCalled()
+    } finally {
+      breadcrumbSpy.mockRestore()
+    }
   })
 })

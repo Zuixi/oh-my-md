@@ -9,15 +9,19 @@ mod version_cache;
 
 pub(crate) use coordinator::resolve_path_key;
 pub use coordinator::DocumentCoordinator;
-pub(crate) use save::guarded_save;
+pub(crate) use save::guarded_save_with_cache;
 #[cfg(test)]
-pub(crate) use save::{guarded_save_with_hook, sync_parent};
-pub(crate) use version_cache::read_document_version_cached;
+pub(crate) use save::{
+    check_disk_version_with_hook, compare_expected, guarded_save, guarded_save_with_hook,
+    maybe_sweep_parent_with, probe_disk_version, sync_parent, DiskVersionProbe, VerifiedDiskState,
+    VersionCheck,
+};
 pub use version_cache::DocumentVersionCache;
+pub(crate) use version_cache::{read_document_version_cached, stat_cache_key};
 // `documents/tests.rs` exercises the keying rule directly, so the pure pieces
 // stay reachable through this module exactly as they were before the split.
 #[cfg(test)]
-pub(crate) use version_cache::{stat_cache_key, version_stat_matches, CachedVersionStat};
+pub(crate) use version_cache::{version_stat_matches, CachedVersionStat};
 
 const FINGERPRINT_PREFIX: &str = "v1:";
 
@@ -143,12 +147,6 @@ pub enum SaveDocumentResult {
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum VersionCheck {
-    Match,
-    Conflict(SaveDocumentResult),
-}
-
 #[derive(Serialize, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[serde(tag = "code", content = "message", rename_all = "camelCase")]
 pub enum DocumentError {
@@ -183,10 +181,42 @@ enum RawDiskProbe {
     DanglingSymlink,
     Existing {
         requested_path: String,
+        resolved: PathBuf,
         resolved_path: String,
         bytes: Vec<u8>,
         node_is_symlink: bool,
+        pre_stat: Option<(i128, u64)>,
     },
+}
+
+pub(crate) enum ResolvedTarget {
+    Missing,
+    DanglingSymlink,
+    Existing {
+        resolved: PathBuf,
+        node_is_symlink: bool,
+    },
+}
+
+pub(super) fn resolve_document_target(path: &Path) -> Result<ResolvedTarget, DocumentError> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(ResolvedTarget::Missing)
+        }
+        Err(error) => return Err(map_read_io_error(path, error)),
+    };
+    let node_is_symlink = metadata.file_type().is_symlink();
+    match std::fs::canonicalize(path) {
+        Ok(resolved) => Ok(ResolvedTarget::Existing {
+            resolved,
+            node_is_symlink,
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && node_is_symlink => {
+            Ok(ResolvedTarget::DanglingSymlink)
+        }
+        Err(error) => Err(map_read_io_error(path, error)),
+    }
 }
 
 pub(crate) fn fingerprint(bytes: &[u8]) -> String {
@@ -246,79 +276,49 @@ pub(crate) fn is_markdown_path(path: &Path) -> bool {
         })
 }
 
-pub(crate) fn compare_expected(
-    expected: &ExpectedDocumentVersion,
-    probe: &DiskProbe,
-    requested_path: &str,
-) -> VersionCheck {
-    match (expected, probe) {
-        (ExpectedDocumentVersion::Missing, DiskProbe::Missing) => VersionCheck::Match,
-        (
-            ExpectedDocumentVersion::Missing,
-            DiskProbe::Existing {
-                snapshot,
-                node_is_symlink: false,
-            },
-        ) => VersionCheck::Conflict(SaveDocumentResult::CreatedConflict {
-            disk: snapshot.clone(),
-        }),
-        (ExpectedDocumentVersion::Missing, DiskProbe::Existing { .. })
-        | (ExpectedDocumentVersion::Missing, DiskProbe::DanglingSymlink) => {
-            VersionCheck::Conflict(SaveDocumentResult::UnexpectedSymlinkConflict {
-                requested_path: requested_path.to_owned(),
-            })
-        }
-        (ExpectedDocumentVersion::Existing { .. }, DiskProbe::Missing) => {
-            VersionCheck::Conflict(SaveDocumentResult::DeletedConflict {
-                requested_path: requested_path.to_owned(),
-            })
-        }
-        (ExpectedDocumentVersion::Existing { .. }, DiskProbe::DanglingSymlink) => {
-            VersionCheck::Conflict(SaveDocumentResult::PathChangedConflict {
-                requested_path: requested_path.to_owned(),
-            })
-        }
-        (ExpectedDocumentVersion::Existing { version }, DiskProbe::Existing { snapshot, .. }) => {
-            if version.resolved_path != snapshot.version.resolved_path {
-                VersionCheck::Conflict(SaveDocumentResult::PathChangedConflict {
-                    requested_path: requested_path.to_owned(),
-                })
-            } else if version.fingerprint != snapshot.version.fingerprint {
-                VersionCheck::Conflict(SaveDocumentResult::ContentConflict {
-                    disk: snapshot.clone(),
-                })
-            } else {
-                VersionCheck::Match
-            }
-        }
-    }
+pub(crate) fn probe_disk(path: &Path) -> Result<DiskProbe, DocumentError> {
+    probe_disk_with_cache(path, None)
 }
 
-pub(crate) fn probe_disk(path: &Path) -> Result<DiskProbe, DocumentError> {
+fn probe_disk_with_cache(
+    path: &Path,
+    version_cache: Option<&DocumentVersionCache>,
+) -> Result<DiskProbe, DocumentError> {
     match probe_disk_raw(path)? {
-        RawDiskProbe::Missing => Ok(DiskProbe::Missing),
+        RawDiskProbe::Missing => {
+            if let Some(cache) = version_cache {
+                cache.evict(path);
+            }
+            Ok(DiskProbe::Missing)
+        }
         RawDiskProbe::DanglingSymlink => Ok(DiskProbe::DanglingSymlink),
         RawDiskProbe::Existing {
             requested_path,
+            resolved,
             resolved_path,
             bytes,
             node_is_symlink,
+            pre_stat,
         } => {
-            let fingerprint_value = fingerprint(&bytes);
+            let byte_length = bytes.len() as u64;
+            let version = DocumentVersion {
+                resolved_path,
+                fingerprint: fingerprint(&bytes),
+            };
             let stats = DocumentFileStats {
-                byte_length: bytes.len() as u64,
+                byte_length,
                 line_count: count_lines(&bytes),
             };
             let contents = String::from_utf8(bytes)
                 .map_err(|_| not_utf8("document bytes are not valid UTF-8"))?;
+            if let Some(cache) = version_cache {
+                cache.prime_if_consistent(path, &resolved, pre_stat, byte_length, &version);
+            }
             Ok(DiskProbe::Existing {
                 snapshot: ExistingDiskSnapshot {
                     requested_path,
                     contents,
-                    version: DocumentVersion {
-                        resolved_path,
-                        fingerprint: fingerprint_value,
-                    },
+                    version,
                     stats,
                 },
                 node_is_symlink,
@@ -327,10 +327,18 @@ pub(crate) fn probe_disk(path: &Path) -> Result<DiskProbe, DocumentError> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn read_document_blocking(path: &str) -> Result<DiskSnapshot, DocumentError> {
+    read_document_with_cache(path, None)
+}
+
+pub(crate) fn read_document_with_cache(
+    path: &str,
+    version_cache: Option<&DocumentVersionCache>,
+) -> Result<DiskSnapshot, DocumentError> {
     let requested_path = path.to_owned();
     let path_buf = validate_requested(path)?;
-    match probe_disk(&path_buf)? {
+    match probe_disk_with_cache(&path_buf, version_cache)? {
         DiskProbe::Missing => Ok(DiskSnapshot::Missing { requested_path }),
         DiskProbe::DanglingSymlink => Err(read_failed("symbolic link target is missing")),
         DiskProbe::Existing { snapshot, .. } => Ok(DiskSnapshot::Existing {
@@ -345,26 +353,12 @@ pub(crate) fn read_document_blocking(path: &str) -> Result<DiskSnapshot, Documen
 fn stat_document_blocking(path: &str) -> Result<DocumentStat, DocumentError> {
     let requested_path = path.to_owned();
     let path_buf = validate_requested(path)?;
-    // Parity with probe_disk_raw: a missing node is a normal answer, not an
-    // error; dangling symlinks report Missing because opening them will fail
-    // the versioned read anyway.
-    let node_metadata = match std::fs::symlink_metadata(&path_buf) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+    // Parity with probe_disk_raw: missing nodes and dangling symlinks report Missing.
+    let target = match resolve_document_target(&path_buf)? {
+        ResolvedTarget::Missing | ResolvedTarget::DanglingSymlink => {
             return Ok(DocumentStat::Missing { requested_path })
         }
-        Err(error) => return Err(map_read_io_error(&path_buf, error)),
-    };
-    let target = if node_metadata.file_type().is_symlink() {
-        match std::fs::canonicalize(&path_buf) {
-            Ok(resolved) => resolved,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(DocumentStat::Missing { requested_path })
-            }
-            Err(error) => return Err(map_read_io_error(&path_buf, error)),
-        }
-    } else {
-        path_buf
+        ResolvedTarget::Existing { resolved, .. } => resolved,
     };
     let metadata = std::fs::metadata(&target).map_err(|error| map_read_io_error(&target, error))?;
     require_regular_file(&metadata, &target)?;
@@ -394,7 +388,8 @@ where
 /// that exact document file. Standalone files (opened outside any workspace
 /// folder) then get snapshots too, while arbitrary paths stay unauthorized.
 fn authorize_opened_document(window_label: &str, requested: &str, resolved: &str) {
-    for path in [requested, resolved] {
+    let paths = [Some(requested), (resolved != requested).then_some(resolved)];
+    for path in paths.into_iter().flatten() {
         if let Err(error) =
             crate::auth_scope::authorize_document_file(window_label, Path::new(path))
         {
@@ -445,29 +440,44 @@ fn sync_read_only_mode(
     } else {
         AccessMode::ReadWrite
     };
-    for path in std::iter::once(requested).chain(resolved) {
+    let dedup_resolved = resolved.filter(|res| *res != requested);
+    for path in std::iter::once(requested).chain(dedup_resolved) {
         crate::auth_scope::set_document_access_mode(window_label, Path::new(path), mode);
     }
 }
 
+fn finish_opened_document(
+    window_label: &str,
+    requested: &str,
+    version: &DocumentVersion,
+    stats: &DocumentFileStats,
+) {
+    sync_read_only_mode(
+        window_label,
+        requested,
+        Some(&version.resolved_path),
+        stats.byte_length,
+    );
+    authorize_opened_document(window_label, requested, &version.resolved_path);
+}
+
 #[tauri::command]
 pub async fn read_document(
+    version_cache: tauri::State<'_, DocumentVersionCache>,
     window: tauri::WebviewWindow,
     path: String,
 ) -> Result<DiskSnapshot, DocumentError> {
-    authorize_document_ipc(window.label(), &path)?;
-    let requested = path.clone();
-    let snapshot = spawn_blocking_document(move || read_document_blocking(&path)).await?;
-    if let DiskSnapshot::Existing { version, stats, .. } = &snapshot {
-        sync_read_only_mode(
-            window.label(),
-            &requested,
-            Some(&version.resolved_path),
-            stats.byte_length,
-        );
-        authorize_opened_document(window.label(), &requested, &version.resolved_path);
-    }
-    Ok(snapshot)
+    let label = window.label().to_owned();
+    let version_cache = version_cache.inner().clone();
+    spawn_blocking_document(move || {
+        authorize_document_ipc(&label, &path)?;
+        let snapshot = read_document_with_cache(&path, Some(&version_cache))?;
+        if let DiskSnapshot::Existing { version, stats, .. } = &snapshot {
+            finish_opened_document(&label, &path, version, stats);
+        }
+        Ok(snapshot)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -475,16 +485,20 @@ pub async fn stat_document(
     window: tauri::WebviewWindow,
     path: String,
 ) -> Result<DocumentStat, DocumentError> {
-    authorize_document_ipc(window.label(), &path)?;
-    let stat = spawn_blocking_document(move || stat_document_blocking(&path)).await?;
-    if let DocumentStat::Existing {
-        requested_path,
-        size_bytes,
-    } = &stat
-    {
-        sync_read_only_mode(window.label(), requested_path, None, *size_bytes);
-    }
-    Ok(stat)
+    let label = window.label().to_owned();
+    spawn_blocking_document(move || {
+        authorize_document_ipc(&label, &path)?;
+        let stat = stat_document_blocking(&path)?;
+        if let DocumentStat::Existing {
+            requested_path,
+            size_bytes,
+        } = &stat
+        {
+            sync_read_only_mode(&label, requested_path, None, *size_bytes);
+        }
+        Ok(stat)
+    })
+    .await
 }
 
 /// Streaming read for the LARGE open tier: content is pushed in UTF-8-safe
@@ -492,54 +506,63 @@ pub async fn stat_document(
 /// frontend can reuse the existing snapshot pipeline once assembly finishes.
 #[tauri::command]
 pub async fn read_document_streaming(
+    version_cache: tauri::State<'_, DocumentVersionCache>,
     window: tauri::WebviewWindow,
     path: String,
     on_chunk: tauri::ipc::Channel<OpenStreamEvent>,
 ) -> Result<DocumentOpenStream, DocumentError> {
-    authorize_document_ipc(window.label(), &path)?;
-    let requested = path.clone();
-    let opened = spawn_blocking_document(move || {
-        read_document_streaming_blocking(&path, OPEN_CHUNK_BYTES, &|event| {
-            let _ = on_chunk.send(event);
-        })
+    let label = window.label().to_owned();
+    let version_cache = version_cache.inner().clone();
+    spawn_blocking_document(move || {
+        authorize_document_ipc(&label, &path)?;
+        let opened = read_document_streaming_with_cache(
+            &path,
+            OPEN_CHUNK_BYTES,
+            &|event| {
+                let _ = on_chunk.send(event);
+            },
+            Some(&version_cache),
+        )?;
+        if let DocumentOpenStream::Existing { version, stats, .. } = &opened {
+            finish_opened_document(&label, &path, version, stats);
+        }
+        Ok(opened)
     })
-    .await?;
-    if let DocumentOpenStream::Existing { version, stats, .. } = &opened {
-        sync_read_only_mode(
-            window.label(),
-            &requested,
-            Some(&version.resolved_path),
-            stats.byte_length,
-        );
-        authorize_opened_document(window.label(), &requested, &version.resolved_path);
-    }
-    Ok(opened)
+    .await
 }
 
+#[cfg(test)]
 pub(crate) fn read_document_streaming_blocking(
     path: &str,
     chunk_size: usize,
     on_event: &dyn Fn(OpenStreamEvent),
 ) -> Result<DocumentOpenStream, DocumentError> {
+    read_document_streaming_with_cache(path, chunk_size, on_event, None)
+}
+
+pub(crate) fn read_document_streaming_with_cache(
+    path: &str,
+    chunk_size: usize,
+    on_event: &dyn Fn(OpenStreamEvent),
+    version_cache: Option<&DocumentVersionCache>,
+) -> Result<DocumentOpenStream, DocumentError> {
     let requested_path = path.to_owned();
     let path_buf = validate_requested(path)?;
-    let metadata = match std::fs::symlink_metadata(&path_buf) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(DocumentOpenStream::Missing { requested_path })
+    let resolved = match resolve_document_target(&path_buf)? {
+        ResolvedTarget::Missing => {
+            if let Some(cache) = version_cache {
+                cache.evict(&path_buf);
+            }
+            return Ok(DocumentOpenStream::Missing { requested_path });
         }
-        Err(error) => return Err(map_read_io_error(&path_buf, error)),
-    };
-    let node_is_symlink = metadata.file_type().is_symlink();
-    let resolved = match std::fs::canonicalize(&path_buf) {
-        Ok(resolved) => resolved,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && node_is_symlink => {
+        ResolvedTarget::DanglingSymlink => {
             return Err(read_failed("symbolic link target is missing"))
         }
-        Err(error) => return Err(map_read_io_error(&path_buf, error)),
+        ResolvedTarget::Existing { resolved, .. } => resolved,
     };
     let resolved_path = path_to_string(&resolved)?;
     let (mut file, file_metadata) = open_regular_document(&resolved, &path_buf)?;
+    let pre_stat = stat_cache_key(&file_metadata);
     let byte_length = file_metadata.len();
 
     let mut hasher = blake3::Hasher::new();
@@ -601,6 +624,9 @@ pub(crate) fn read_document_streaming_blocking(
         resolved_path,
         fingerprint: format!("{FINGERPRINT_PREFIX}{}", hasher.finalize().to_hex()),
     };
+    if let Some(cache) = version_cache {
+        cache.prime_if_consistent(&path_buf, &resolved, pre_stat, bytes_read, &version);
+    }
     let stats = DocumentFileStats {
         byte_length: bytes_read,
         line_count: newline_count + 1,
@@ -618,58 +644,66 @@ pub async fn read_document_version(
     window: tauri::WebviewWindow,
     path: String,
 ) -> Result<ExpectedDocumentVersion, DocumentError> {
-    authorize_document_ipc(window.label(), &path)?;
+    let label = window.label().to_owned();
     let version_cache = version_cache.inner().clone();
-    spawn_blocking_document(move || read_document_version_cached(&version_cache, &path)).await
+    spawn_blocking_document(move || {
+        authorize_document_ipc(&label, &path)?;
+        read_document_version_cached(&version_cache, &path)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn save_document(
     coordinator: tauri::State<'_, DocumentCoordinator>,
+    version_cache: tauri::State<'_, DocumentVersionCache>,
     window: tauri::WebviewWindow,
     path: String,
     contents: String,
     expected: ExpectedDocumentVersion,
 ) -> Result<SaveDocumentResult, DocumentError> {
-    authorize_document_write_ipc(window.label(), &path)?;
+    let label = window.label().to_owned();
     let coordinator = coordinator.inner().clone();
-    let requested = path.clone();
-    let saved =
-        spawn_blocking_document(move || guarded_save(&coordinator, &path, &contents, &expected))
-            .await?;
-    if let SaveDocumentResult::Saved { version, .. } = &saved {
-        authorize_opened_document(window.label(), &requested, &version.resolved_path);
-    }
-    Ok(saved)
+    let version_cache = version_cache.inner().clone();
+    spawn_blocking_document(move || {
+        authorize_document_write_ipc(&label, &path)?;
+        let saved = guarded_save_with_cache(
+            &coordinator,
+            Some(&version_cache),
+            &path,
+            &contents,
+            &expected,
+        )?;
+        if let SaveDocumentResult::Saved { version, .. } = &saved {
+            authorize_opened_document(&label, &path, &version.resolved_path);
+        }
+        Ok(saved)
+    })
+    .await
 }
 
 fn probe_disk_raw(path: &Path) -> Result<RawDiskProbe, DocumentError> {
     let requested_path = path_to_string(path)?;
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(RawDiskProbe::Missing);
-        }
-        Err(error) => return Err(map_read_io_error(path, error)),
-    };
-    let node_is_symlink = metadata.file_type().is_symlink();
-    let resolved = match std::fs::canonicalize(path) {
-        Ok(resolved) => resolved,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && node_is_symlink => {
-            return Ok(RawDiskProbe::DanglingSymlink);
-        }
-        Err(error) => return Err(map_read_io_error(path, error)),
+    let (resolved, node_is_symlink) = match resolve_document_target(path)? {
+        ResolvedTarget::Missing => return Ok(RawDiskProbe::Missing),
+        ResolvedTarget::DanglingSymlink => return Ok(RawDiskProbe::DanglingSymlink),
+        ResolvedTarget::Existing {
+            resolved,
+            node_is_symlink,
+        } => (resolved, node_is_symlink),
     };
     let resolved_path = path_to_string(&resolved)?;
-    let (mut file, _metadata) = open_regular_document(&resolved, path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    let (mut file, pre_metadata) = open_regular_document(&resolved, path)?;
+    let pre_stat = stat_cache_key(&pre_metadata);
+    let bytes = crate::scoped_io::read_all_fallible(&mut file, pre_metadata.len())
         .map_err(|error| map_read_io_error(path, error))?;
     Ok(RawDiskProbe::Existing {
         requested_path,
+        resolved,
         resolved_path,
         bytes,
         node_is_symlink,
+        pre_stat,
     })
 }
 
@@ -737,3 +771,6 @@ mod tests_regular_file;
 #[cfg(test)]
 #[path = "documents/save_logging_tests.rs"]
 mod save_logging_tests;
+#[cfg(test)]
+#[path = "documents/save_perf_tests.rs"]
+mod save_perf_tests;

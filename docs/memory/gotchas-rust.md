@@ -508,3 +508,17 @@ Rules:
   no live window coalesces into one pending window instead of spawning N. Pass
   `.theme(...)` directly on the builder instead of calling `window.set_theme`
   afterwards.
+
+## Apple's `CGPDFPage::drawing_transform` never scales above `1.0` (2026-12)
+
+When macOS PNG export moved off AppKit (`NSImage::drawInRect`, main-thread-only) to off-thread CoreGraphics (`CGBitmapContext` + `CGPDFDocument`), calling `CGPDFPage::drawing_transform(Some(&page), CGPDFBox::MediaBox, rect, 0, true)` silently capped the scale factor at `1.0` per Apple's `CGPDFPageGetDrawingTransform` contract — rendering 2x and 3x Retina PNG exports as a 1x page centered inside huge white margins while IHDR dimension assertions still passed. Always query `let media_box = CGPDFPage::box_rect(Some(&page), CGPDFBox::MediaBox)`, validate positive dimensions, and apply explicit `CGContext::scale_ctm(width / media_box.size.width, height / media_box.size.height)` followed by `CGContext::translate_ctm(-media_box.origin.x, -media_box.origin.y)` before `draw_pdf_page`, and assert corner pixels (not just PNG width/height) in `export_native_tests.rs`.
+
+## Synchronous window-destroy retirement prevents async watcher & search leaks (2026-12)
+
+Deferring `WatcherState` removal onto `spawn_blocking` raced with in-flight `watch_paths` calls: a `watch_paths` finishing `authorized_watch_path` before `WindowEvent::Destroyed` could acquire `WatcherState` after `drop_window_watches_blocking` and permanently re-insert OS watches for a dead window. Likewise, `workspace::SEARCH_GENERATIONS` grew unboundedly and left `WalkParallel` threads running after window close. `WindowEvent::Destroyed` now synchronously marks the window closed in `WatcherState` (rejecting any late `set_watched_paths` before async OS unwatch runs) and synchronously increments and removes the window's `SEARCH_GENERATIONS` entries via `workspace::drop_window_searches`. Regression: `watcher.rs` tests, `workspace/search_tests.rs`.
+
+## Watcher filtering: dot-named directory deletes and Windows `\\?\` prefix mismatches (2026-12)
+
+Filtering `notify` events in `watcher::should_forward_path` exposed two subtle edge cases:
+1. Deleting or renaming a directory with a dot in its name (e.g. `v1.0`) arrives after removal when `path.is_dir()` is `false` and `path.extension()` is `Some("0")`, causing file-extension checks to drop the event and leave phantom folders in the sidebar tree. Fast-reject file-only `Create(File)` / `Remove(File)` / `Modify(Data | Metadata)` before `stat()`, and forward `Remove(Any | Other)` / `Modify(Name(_))` regardless of extension.
+2. `path.strip_prefix(root)` is case-sensitive and `\\?\`-sensitive on Windows; on mismatch it fell back to scanning the full absolute path for hidden segments, dropping every event for workspaces located under a hidden ancestor (such as `.worktrees`). Normalize verbatim `\\?\` prefixes and compare prefixes case-insensitively on Windows before checking relative components for `.git` / hidden directories. Regression: `watcher.rs` unit tests.

@@ -11,6 +11,9 @@ use std::time::UNIX_EPOCH;
 
 use super::*;
 
+pub(crate) const MAX_VERSION_CACHE_ENTRIES: usize = 512;
+const VERSION_PROBE_BUFFER_BYTES: usize = 64 * 1024;
+
 /// Stat-first version probe cache (Spec 05b §14.9).
 ///
 /// The background poll and the watcher probe every open tab on each round; a
@@ -18,8 +21,9 @@ use super::*;
 /// allocation pressure. The cache records `requested path → (mtime_ns, size,
 /// version)` from the previous probe: matching stat data returns the cached
 /// `DocumentVersion` without reading, a mismatch does the full read plus blake3
-/// and refills the entry. There is no TTL and no explicit invalidation — stat
-/// agreement *is* the contract.
+/// and refills the entry. Entries are bounded by `MAX_VERSION_CACHE_ENTRIES`
+/// with LRU eviction so active tabs stay pinned. There is no TTL and no
+/// explicit invalidation — stat agreement *is* the contract.
 ///
 /// Accepted residual risk: on a coarse-mtime filesystem (HFS+ has 1 s
 /// granularity) an external write of the same size inside one timestamp goes
@@ -28,41 +32,142 @@ use super::*;
 /// have nanosecond or 100 ns granularity.
 #[derive(Clone, Default)]
 pub struct DocumentVersionCache {
-    pub(crate) entries: Arc<Mutex<HashMap<PathBuf, CachedVersionStat>>>,
+    pub(crate) inner: Arc<Mutex<VersionCacheInner>>,
+}
+
+#[derive(Default)]
+pub(crate) struct VersionCacheInner {
+    pub(crate) entries: HashMap<PathBuf, CachedVersionStat>,
+    clock: u64,
+    stamps: HashMap<PathBuf, u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CachedVersionStat {
-    pub(crate) mtime_ns: u64,
+    pub(crate) mtime_ns: i128,
     pub(crate) size: u64,
     pub(crate) version: DocumentVersion,
 }
 
+impl DocumentVersionCache {
+    /// Records a verified `(mtime_ns, size) -> DocumentVersion` entry,
+    /// evicting the least-recently-used entry when at capacity.
+    pub(crate) fn record_verified(
+        &self,
+        path: &Path,
+        mtime_ns: i128,
+        size: u64,
+        version: DocumentVersion,
+    ) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.clock = inner.clock.wrapping_add(1);
+        let stamp = inner.clock;
+        if !inner.entries.contains_key(path) && inner.entries.len() >= MAX_VERSION_CACHE_ENTRIES {
+            if let Some(evict_key) = inner
+                .entries
+                .keys()
+                .min_by_key(|key| inner.stamps.get(*key).copied().unwrap_or(0))
+                .cloned()
+            {
+                inner.entries.remove(&evict_key);
+                inner.stamps.remove(&evict_key);
+            }
+        }
+        inner.entries.insert(
+            path.to_path_buf(),
+            CachedVersionStat {
+                mtime_ns,
+                size,
+                version,
+            },
+        );
+        inner.stamps.insert(path.to_path_buf(), stamp);
+    }
+
+    pub(crate) fn get_if_fresh(
+        &self,
+        path: &Path,
+        mtime_ns: i128,
+        size: u64,
+    ) -> Option<DocumentVersion> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let version = {
+            let entry = inner.entries.get(path)?;
+            if !version_stat_matches(entry, mtime_ns, size) {
+                return None;
+            }
+            entry.version.clone()
+        };
+        inner.clock = inner.clock.wrapping_add(1);
+        let stamp = inner.clock;
+        inner.stamps.insert(path.to_path_buf(), stamp);
+        Some(version)
+    }
+
+    pub(crate) fn evict(&self, path: &Path) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.entries.remove(path);
+        inner.stamps.remove(path);
+    }
+
+    /// Primes the cache after a full read only when pre-read and post-read
+    /// stats on `resolved` agree and match `byte_length`.
+    pub(crate) fn prime_if_consistent(
+        &self,
+        requested: &Path,
+        resolved: &Path,
+        pre_stat: Option<(i128, u64)>,
+        byte_length: u64,
+        version: &DocumentVersion,
+    ) {
+        let post_stat = std::fs::metadata(resolved)
+            .ok()
+            .as_ref()
+            .and_then(stat_cache_key);
+        if let Some((mtime_ns, size)) = verify_consistent_stat(pre_stat, post_stat, byte_length) {
+            self.record_verified(requested, mtime_ns, size, version.clone());
+        }
+    }
+}
+
 /// Cache key (mtime_ns, size) from the target metadata. Platforms without a
 /// usable `modified()` return None: the cache is bypassed and the read is full.
-pub(crate) fn stat_cache_key(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
-    let mtime_ns = metadata
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos() as u64)
-        // Pre-UNIX_EPOCH timestamps collapse to 0: two different such mtimes
-        // would share a key and, with equal sizes, wrongly hit the cache.
-        .unwrap_or(0);
+pub(crate) fn stat_cache_key(metadata: &std::fs::Metadata) -> Option<(i128, u64)> {
+    let modified = metadata.modified().ok()?;
+    let mtime_ns = match modified.duration_since(UNIX_EPOCH) {
+        Ok(duration) => i128::try_from(duration.as_nanos()).ok()?,
+        Err(error) => -i128::try_from(error.duration().as_nanos()).ok()?,
+    };
     Some((mtime_ns, metadata.len()))
 }
 
 /// Pure check: does the disk stat agree with the cached entry?
-pub(crate) fn version_stat_matches(entry: &CachedVersionStat, mtime_ns: u64, size: u64) -> bool {
+pub(crate) fn version_stat_matches(entry: &CachedVersionStat, mtime_ns: i128, size: u64) -> bool {
     entry.mtime_ns == mtime_ns && entry.size == size
 }
 
-fn evict_cached_version(cache: &DocumentVersionCache, path: &Path) {
-    let mut entries = cache
-        .entries
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    entries.remove(path);
+/// Verifies pre/post read stat agreement and exact byte length before priming.
+pub(crate) fn verify_consistent_stat(
+    pre: Option<(i128, u64)>,
+    post: Option<(i128, u64)>,
+    byte_length: u64,
+) -> Option<(i128, u64)> {
+    let (pre_mtime, pre_size) = pre?;
+    let (post_mtime, post_size) = post?;
+    if pre_mtime == post_mtime && pre_size == post_size && post_size == byte_length {
+        Some((post_mtime, post_size))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn read_document_version_cached(
@@ -76,7 +181,7 @@ pub(crate) fn read_document_version_cached(
     let node_metadata = match std::fs::symlink_metadata(&path_buf) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            evict_cached_version(cache, &path_buf);
+            cache.evict(&path_buf);
             return Ok(ExpectedDocumentVersion::Missing);
         }
         Err(error) => return Err(map_read_io_error(&path_buf, error)),
@@ -85,7 +190,7 @@ pub(crate) fn read_document_version_cached(
     let resolved = match std::fs::canonicalize(&path_buf) {
         Ok(resolved) => resolved,
         Err(error) if error.kind() == io::ErrorKind::NotFound && node_is_symlink => {
-            evict_cached_version(cache, &path_buf);
+            cache.evict(&path_buf);
             return Err(read_failed("symbolic link target is missing"));
         }
         Err(error) => return Err(map_read_io_error(&path_buf, error)),
@@ -102,18 +207,8 @@ pub(crate) fn read_document_version_cached(
 
     // Cache-hit path: table lookup plus clone under the lock, no IO. A write
     // landing right after the stat is caught by the next round's mismatch.
-    {
-        let entries = cache
-            .entries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(entry) = entries.get(&path_buf) {
-            if version_stat_matches(entry, mtime_ns, size) {
-                return Ok(ExpectedDocumentVersion::Existing {
-                    version: entry.version.clone(),
-                });
-            }
-        }
+    if let Some(version) = cache.get_if_fresh(&path_buf, mtime_ns, size) {
+        return Ok(ExpectedDocumentVersion::Existing { version });
     }
 
     // Miss: full read plus blake3. Two concurrent probes can reach this line;
@@ -127,35 +222,36 @@ pub(crate) fn read_document_version_cached(
     if let Ok(after) = std::fs::metadata(&resolved) {
         if let Some((mtime_ns_after, size_after)) = stat_cache_key(&after) {
             if mtime_ns_after == mtime_ns && size_after == size {
-                let mut entries = cache
-                    .entries
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                entries.insert(
-                    path_buf,
-                    CachedVersionStat {
-                        mtime_ns,
-                        size,
-                        version: version.clone(),
-                    },
-                );
+                cache.record_verified(&path_buf, mtime_ns, size, version.clone());
             }
         }
     }
     Ok(ExpectedDocumentVersion::Existing { version })
 }
 
-fn probe_version_uncached(
+pub(crate) fn probe_version_uncached(
     resolved: &Path,
     resolved_path: &str,
     error_path: &Path,
 ) -> Result<DocumentVersion, DocumentError> {
     let (mut file, _metadata) = open_regular_document(resolved, error_path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| map_read_io_error(error_path, error))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; VERSION_PROBE_BUFFER_BYTES];
+    loop {
+        let read = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(map_read_io_error(error_path, error)),
+        };
+        hasher.update(&buf[..read]);
+    }
     Ok(DocumentVersion {
         resolved_path: resolved_path.to_owned(),
-        fingerprint: fingerprint(&bytes),
+        fingerprint: format!("{FINGERPRINT_PREFIX}{}", hasher.finalize().to_hex()),
     })
 }
+
+#[cfg(test)]
+#[path = "version_cache_tests.rs"]
+mod version_cache_tests;

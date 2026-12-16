@@ -5,13 +5,12 @@ import {
 } from "@omd/engine"
 import type { Dispatch, RefObject, SetStateAction } from "react"
 import { exportDiagnostics, openLogFolder } from "./appDiagnosticsActions"
-import { exportCurrent, loadCustomCss, type ExportRenderOptions } from "./appExportActions"
+import type { ExportRenderOptions } from "./appExportActions"
 import { documentTitle } from "./exportPolicy"
 import { pastePlainText } from "./pastePlainText"
 import { pasteViewDestroyed } from "./pasteBookmark"
 import { pasteFromSystemClipboard, type ClipboardPasteOptions } from "./clipboardPaste"
 import { systemClipboardReader } from "./clipboardPayload"
-import { makeExportImageResolver } from "./exportImages"
 import { pickAndInsertImage, type ImagePasteOptions } from "./imagePaste"
 import { sessionPath, type EditorSession } from "./session"
 import type { Workspace } from "./workspace"
@@ -27,8 +26,11 @@ import { formatCommandEntries } from "./formatCommandEntries"
 import { shortcutFor } from "./shortcuts"
 import { toggleTheme, type AppTheme } from "./theme"
 
-/** 命令表工厂的宿主访问器（plan P5）。字段名与 App 现有闭包变量一一对应；
- * 命令数组本就每次渲染重建，ctx 也随渲染重建即可，不要用 ref 冻结。 */
+/**
+ * Host accessors for the command-table factory. `commands` is memoized across
+ * renders, so changing shell state must be read through getters or ref proxies
+ * rather than captured as render-time snapshots.
+ */
 export interface AppCommandsContext {
   readonly services: DesktopServices
   readonly t: (key: string, params?: Record<string, string | number>) => string
@@ -171,7 +173,11 @@ export function buildAppCommands(ctx: AppCommandsContext): AppCommand[] {
     } },
     { id: "close", label: t("cmd.label.close"), shortcut: shortcutFor("close"), run: () => requestCloseTab(getWorkspace().activeId) },
     { id: "theme", label: t("cmd.label.theme"), run: () => setTheme(current => toggleTheme(current)) },
-    { id: "css", label: t("cmd.label.css"), run: () => void loadCustomCss(services, setCustomCss) },
+    { id: "css", label: t("cmd.label.css"), run: () => {
+      void import("./appExportActions")
+        .then(({ loadCustomCss }) => loadCustomCss(services, setCustomCss))
+        .catch(error => services.reportError(errorMessage(t("error.css.failed"), error)))
+    } },
     { id: "focus", label: t("cmd.label.focus"), run: () => setFocusMode(on => !on) },
     { id: "preferences", label: t("cmd.label.preferences"), shortcut: shortcutFor("preferences"), run: () => setSettingsOpen(true) },
     { id: "sidebar", label: t("cmd.label.sidebar"), shortcut: shortcutFor("sidebar"), run: () => setSidebarOpen(open => !open) },
@@ -209,6 +215,7 @@ export function buildAppCommands(ctx: AppCommandsContext): AppCommand[] {
         const tab = tabById(getWorkspace().activeId)
         const docPath = tab ? sessionPath(tab) : null
         const base = exportOptions()
+        const view = getView()
         const renderOptions = {
           ...base,
           sourcePath: docPath,
@@ -216,15 +223,20 @@ export function buildAppCommands(ctx: AppCommandsContext): AppCommand[] {
             ? { ...base.page, headerTitle: documentTitle(docPath) }
             : base.page,
         }
-        void exportCurrent(
-          services,
-          getView(),
-          kind,
-          signal => ({ resolveImageSrc: makeExportImageResolver(() => docPath, signal) }),
-          customCss,
-          showTransientStatus,
-          renderOptions,
-        )
+        void Promise.all([
+          import("./appExportActions"),
+          import("./exportImages"),
+        ])
+          .then(([{ exportCurrent }, { makeExportImageResolver }]) => exportCurrent(
+            services,
+            view,
+            kind,
+            signal => ({ resolveImageSrc: makeExportImageResolver(() => docPath, signal) }),
+            customCss,
+            showTransientStatus,
+            renderOptions,
+          ))
+          .catch(error => services.reportError(errorMessage(t("error.export.failed"), error)))
       },
     })),
     { id: "clear-recents", label: t("cmd.label.clear-recents"), run: clearRecents },

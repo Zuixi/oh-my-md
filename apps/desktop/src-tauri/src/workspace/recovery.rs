@@ -54,12 +54,15 @@ pub fn write_recovery(key: String, path: Option<String>, contents: String) -> Re
     let dir = recovery_dir();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let header = serde_json::to_string(&RecoveryHeader { path }).map_err(|e| e.to_string())?;
-    let mut body = String::with_capacity(HEADER_MAGIC.len() + header.len() + 1 + contents.len());
-    body.push_str(HEADER_MAGIC);
-    body.push_str(&header);
-    body.push('\n');
-    body.push_str(&contents);
-    crate::atomic_write(&dir.join(valid_key(&key)?), body.as_bytes())
+    crate::scoped_io::atomic_write_slices(
+        &dir.join(valid_key(&key)?),
+        &[
+            HEADER_MAGIC.as_bytes(),
+            header.as_bytes(),
+            b"\n",
+            contents.as_bytes(),
+        ],
+    )
 }
 
 pub fn list_recoveries() -> Result<Vec<RecoveryRecord>, String> {
@@ -92,12 +95,15 @@ pub fn list_recoveries() -> Result<Vec<RecoveryRecord>, String> {
 }
 
 pub fn read_recovery(key: String) -> Result<RecoveryContents, String> {
-    let raw =
+    let mut raw =
         fs::read_to_string(recovery_dir().join(valid_key(&key)?)).map_err(|e| e.to_string())?;
-    let (path, contents) = split_envelope(&raw);
+    let (path, body_offset) = split_envelope(&raw);
+    if body_offset > 0 {
+        raw.drain(..body_offset);
+    }
     Ok(RecoveryContents {
         path,
-        contents: contents.to_string(),
+        contents: raw,
     })
 }
 
@@ -130,19 +136,19 @@ fn envelope_path(file: &Path) -> Option<String> {
         .and_then(|header| header.path)
 }
 
-/// Splits a stored draft into its path and raw contents. A corrupt header is
-/// treated as headerless: the user's text is preserved verbatim rather than
-/// dropped or offered with a guessed identity.
-fn split_envelope(raw: &str) -> (Option<String>, &str) {
+/// Returns the stored path and the byte offset of the body within `raw`. A
+/// corrupt or missing header returns `(None, 0)` so the caller returns `raw`
+/// verbatim rather than dropping or guessing identity.
+fn split_envelope(raw: &str) -> (Option<String>, usize) {
     let Some(rest) = raw.strip_prefix(HEADER_MAGIC) else {
-        return (None, raw);
+        return (None, 0);
     };
-    let Some((header, body)) = rest.split_once('\n') else {
-        return (None, raw);
+    let Some((header, _body)) = rest.split_once('\n') else {
+        return (None, 0);
     };
     match serde_json::from_str::<RecoveryHeader>(header) {
-        Ok(header) => (header.path, body),
-        Err(_) => (None, raw),
+        Ok(parsed) => (parsed.path, HEADER_MAGIC.len() + header.len() + 1),
+        Err(_) => (None, 0),
     }
 }
 
@@ -323,6 +329,63 @@ mod tests {
         let read = read_recovery("untitled_1".into()).unwrap();
         assert_eq!(read.path, None);
         assert_eq!(read.contents, format!("{HEADER_MAGIC}{{not json}}\nbody"));
+
+        std::env::remove_var("OMD_RECOVERY_DIR");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn roundtrip_covers_headed_headerless_multibyte_utf8_and_empty_drafts() {
+        let _guard = config_env_guard();
+        let dir = tmp("recovery-variants");
+        reset_dir(&dir);
+        std::env::set_var("OMD_RECOVERY_DIR", &dir);
+
+        // Normal headed draft (with path) and untitled headed draft (path: None).
+        write_recovery(
+            "headed_path".into(),
+            Some("/notes/文档-🦀.md".into()),
+            "# Heading\nBody line".into(),
+        )
+        .unwrap();
+        let headed = read_recovery("headed_path".into()).unwrap();
+        assert_eq!(headed.path.as_deref(), Some("/notes/文档-🦀.md"));
+        assert_eq!(headed.contents, "# Heading\nBody line");
+
+        write_recovery("headed_untitled".into(), None, "untitled".into()).unwrap();
+        let untitled = read_recovery("headed_untitled".into()).unwrap();
+        assert_eq!(untitled.path, None);
+        assert_eq!(untitled.contents, "untitled");
+
+        // Multi-byte UTF-8 CJK and emoji content.
+        let utf8_body = "中文测试 🦀🎉\n第二行 — café naïve €";
+        write_recovery(
+            "utf8_draft".into(),
+            Some("/笔记/草稿.md".into()),
+            utf8_body.into(),
+        )
+        .unwrap();
+        let utf8_read = read_recovery("utf8_draft".into()).unwrap();
+        assert_eq!(utf8_read.path.as_deref(), Some("/笔记/草稿.md"));
+        assert_eq!(utf8_read.contents, utf8_body);
+
+        // Empty content with header.
+        write_recovery(
+            "empty_draft".into(),
+            Some("/notes/empty.md".into()),
+            "".into(),
+        )
+        .unwrap();
+        let empty_read = read_recovery("empty_draft".into()).unwrap();
+        assert_eq!(empty_read.path.as_deref(), Some("/notes/empty.md"));
+        assert_eq!(empty_read.contents, "");
+
+        // Headerless legacy draft with multi-byte UTF-8.
+        let legacy_utf8 = "旧版草稿 🚀\n无头部";
+        fs::write(dir.join("legacy_utf8"), legacy_utf8).unwrap();
+        let legacy_read = read_recovery("legacy_utf8".into()).unwrap();
+        assert_eq!(legacy_read.path, None);
+        assert_eq!(legacy_read.contents, legacy_utf8);
 
         std::env::remove_var("OMD_RECOVERY_DIR");
         fs::remove_dir_all(dir).ok();

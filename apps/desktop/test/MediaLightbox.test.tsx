@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const mockRenderMermaidSvg = vi.fn()
 const mockPeekMermaidSvg = vi.fn()
@@ -330,5 +330,77 @@ describe("MediaLightbox", () => {
     expect(frame.hidden).toBe(false)
     expect(frame.querySelector("svg")?.getAttribute("width")).toBe("720")
     expect(mockRenderMermaidSvg).not.toHaveBeenCalled()
+  })
+
+  it("does not trigger a dragging re-render on plain click and reuses ResizeObserver cached stage rect", () => {
+    const OriginalResizeObserver = globalThis.ResizeObserver
+    let observerCallback: ResizeObserverCallback | null = null
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        observerCallback = cb
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    const onClose = vi.fn()
+    try {
+      render(
+        <MediaLightbox
+          target={{
+            kind: "image",
+            src: "photo.png",
+            resolvedSrc: "https://example.com/photo.png",
+            alt: "Photo",
+            title: null,
+          }}
+          onClose={onClose}
+        />,
+      )
+
+      const stage = document.querySelector<HTMLElement>(".media-lightbox-stage")!
+      const rectSpy = vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, toJSON: () => ({}),
+      })
+
+      act(() => {
+        observerCallback?.([], {} as ResizeObserver)
+      })
+      expect(rectSpy).toHaveBeenCalledTimes(1)
+      rectSpy.mockClear()
+
+      // Wheel zoom/pan and double-click must reuse the ResizeObserver cached rect (0 extra layout reads).
+      fireEvent.wheel(stage, { deltaY: -120, clientX: 200, clientY: 150 })
+      fireEvent.wheel(stage, { deltaX: 10, deltaY: 20, clientX: 200, clientY: 150 })
+      expect(rectSpy).not.toHaveBeenCalled()
+
+      // Plain click within threshold never toggles .is-dragging (no setDragging(true) re-render).
+      const classMutations: boolean[] = []
+      const classObserver = new MutationObserver(() => {
+        classMutations.push(stage.classList.contains("is-dragging"))
+      })
+      classObserver.observe(stage, { attributes: true, attributeFilter: ["class"] })
+
+      fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 100, clientY: 100 })
+      expect(stage.classList.contains("is-dragging")).toBe(false)
+      fireEvent.pointerMove(stage, { pointerId: 1, clientX: 101, clientY: 101 })
+      expect(stage.classList.contains("is-dragging")).toBe(false)
+      fireEvent.pointerUp(stage, { pointerId: 1, clientX: 101, clientY: 101 })
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(classMutations).toEqual([])
+
+      // Dragging past threshold enables .is-dragging and cleans it up on pointerUp, still with 0 rect reads.
+      fireEvent.pointerDown(stage, { button: 0, pointerId: 2, clientX: 100, clientY: 100 })
+      fireEvent.pointerMove(stage, { pointerId: 2, clientX: 140, clientY: 120 })
+      expect(stage.classList.contains("is-dragging")).toBe(true)
+      fireEvent.pointerUp(stage, { pointerId: 2, clientX: 140, clientY: 120 })
+      expect(stage.classList.contains("is-dragging")).toBe(false)
+      expect(rectSpy).not.toHaveBeenCalled()
+
+      classObserver.disconnect()
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver
+    }
   })
 })

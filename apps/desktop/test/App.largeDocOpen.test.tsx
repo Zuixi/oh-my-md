@@ -9,6 +9,8 @@ import {
   SAFE_PERFORMANCE_POLICY,
   safeModeRenderingEnabled,
   STANDARD_PERFORMANCE_POLICY,
+  WINDOWED_LIVE_MIN_LINES,
+  WINDOWED_PERFORMANCE_POLICY,
 } from "@omd/engine"
 import type { CreateEditorOptions } from "../src/Editor"
 import type { DocumentOpenStream } from "../src/desktopServices"
@@ -76,6 +78,12 @@ async function pressOpenAndSettle(harness: ReturnType<typeof createAppHarness>, 
   vi.mocked(harness.services.pickOpenPath).mockResolvedValueOnce(path)
   fireEvent.keyDown(window, { key: "o", metaKey: true })
   await act(async () => { await Promise.resolve() })
+}
+
+function activateLazyTab(tabId: number) {
+  const button = document.getElementById(`omd-tab-${tabId}`)
+  if (!button) throw new Error(`lazy tab ${tabId} has no tab button`)
+  fireEvent.click(button)
 }
 
 /** Task 10：流式打开必须把 chunk 组装的 Text 交给编辑器（而非整串字符串）。 */
@@ -411,7 +419,7 @@ describe("lazy session restore (Spec 05b)", () => {
     })
     expect(harness.services.readDocument).toHaveBeenCalledTimes(1)
 
-    harness.activateTab(2)
+    activateLazyTab(2)
     await waitFor(() => {
       expect(harness.editorForTab(2).getOptions().doc).toBe("beta")
     })
@@ -452,7 +460,7 @@ describe("lazy session restore (Spec 05b)", () => {
     await waitFor(() => {
       expect(harness.editorForTab(1).getOptions().doc).toBe("small")
     })
-    harness.activateTab(2)
+    activateLazyTab(2)
     await waitFor(() => {
       expect(streamedDocText(harness.editorForTab(2)).eq(Text.of(joined.split(/\r\n?|\n/)))).toBe(true)
     })
@@ -463,9 +471,9 @@ describe("lazy session restore (Spec 05b)", () => {
     expect(harness.services.readDocument).toHaveBeenCalledTimes(1)
   })
 
-  it("keeps the over-scale tab's safe policy when restore creates lazy placeholder views", async () => {
+  it("keeps the over-scale tab's safe policy when restore skips lazy placeholder views", async () => {
     // I-1 回归：restore 的主 tab 复用 tabs[0] 的 id，activeId 全程不变 ——
-    // ensureViews 为惰性占位 tab 建空 view 时，策略只在各自的 view 上生效，
+    // ensureViews 跳过未加载的惰性占位 tab，并在激活加载后只为其自身建 view，
     // 不得影响激活的 over-scale tab 的策略。
     const big = bigDoc(50010)
     const harness = createAppHarness(editor)
@@ -486,9 +494,14 @@ describe("lazy session restore (Spec 05b)", () => {
       ;(view as unknown as { state: EditorState }).state = policyView(options.doc).state
     })
     harness.renderApp()
-    // 惰性占位 tab 的空 view 已由 ensureViews 创建（策略在其上运行过）。
+    await waitFor(() => expect(views.get(1)?.state.doc.toString()).toBe(big))
+    expect(views.size).toBe(1)
+    expect(editor.reset.mock.calls[0][1].performancePolicy).toEqual(SAFE_PERFORMANCE_POLICY)
+    expect(editorPerformancePolicy(views.get(1)!.state)).toEqual(SAFE_PERFORMANCE_POLICY)
+
+    activateLazyTab(2)
     await waitFor(() => expect(views.size).toBe(2))
-    expect(views.get(1)!.state.doc.toString()).toBe(big)
+    expect(views.get(2)!.state.doc.toString()).toBe("lazy body")
     expect(editorPerformancePolicy(views.get(1)!.state)).toEqual(SAFE_PERFORMANCE_POLICY)
     expect(editorPerformancePolicy(views.get(2)!.state)).toEqual(STANDARD_PERFORMANCE_POLICY)
     // 进程级全局保持默认：不存在跨 tab 的共享状态可以互相覆盖。
@@ -496,75 +509,213 @@ describe("lazy session restore (Spec 05b)", () => {
     expect(safeModeRenderingEnabled()).toBe(false)
   })
 
-  it("clears read-only state when a failed lazy load retries at a lower tier", async () => {
-    // 惰性 tab 的首次装载在 resetTabDocument 抛错时保持惰性（会话回滚），档位
-    // 元数据却已写入：重试若只在 readonly 档写 setReadOnly，降档重试会留下过期
-    // 只读标记，文档看着正常却不可编辑。写入必须无条件。
+  it("restores 15 tabs (1 active + 14 lazyFile) with exactly 1 EditorView and clears activeView while lazy load awaits", async () => {
+    const harness = createAppHarness(editor)
+    const paths = Array.from({ length: 15 }, (_, idx) => `/doc-${idx + 1}.md`)
+    for (const path of paths) harness.seedFile(path, `content ${path}`)
+    let resolveLazy!: (snap: Awaited<ReturnType<typeof harness.services.readDocument>>) => void
+    const defaultRead = harness.services.readDocument
+    harness.services.readDocument = vi.fn(async (path: string) => {
+      if (path === "/doc-2.md") {
+        return new Promise<Awaited<ReturnType<typeof harness.services.readDocument>>>(resolve => {
+          resolveLazy = resolve
+        })
+      }
+      return defaultRead(path)
+    })
+    harness.services.getSessionState = vi.fn(async () => ({
+      folder: null,
+      openPaths: paths,
+      activePath: "/doc-1.md",
+    }))
+    harness.renderApp()
+    await waitFor(() => {
+      expect(harness.editorForTab(1).getOptions().doc).toBe("content /doc-1.md")
+    })
+    await act(async () => { await Promise.resolve() })
+    expect(harness.allEditors()).toHaveLength(1)
+    expect(harness.services.readDocument).toHaveBeenCalledTimes(1)
+
+    // Switch to unloaded lazy tab 2 while disk read is pending: activeView must be cleared
+    // immediately so commands (e.g. Find) cannot act on tab 1's view while tab 2 loads.
+    fireEvent.keyDown(window, { key: "f", metaKey: true })
+    const findInput = screen.getByPlaceholderText("Find in document…")
+    fireEvent.change(findInput, { target: { value: "content" } })
+    const dispatchTab1 = vi.mocked(harness.editorForTab(1).view.dispatch)
+    dispatchTab1.mockClear()
+
+    activateLazyTab(2)
+    await waitFor(() => expect(resolveLazy).toBeTypeOf("function"))
+    fireEvent.keyDown(findInput, { key: "Enter" })
+    expect(dispatchTab1).not.toHaveBeenCalled()
+    expect(harness.allEditors()).toHaveLength(1)
+
+    await act(async () => {
+      resolveLazy({
+        kind: "existing",
+        requestedPath: "/doc-2.md",
+        contents: "content /doc-2.md",
+        version: versionFor("/doc-2.md", "content /doc-2.md"),
+        stats: { byteLength: 17, lineCount: 1 },
+      })
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(harness.allEditors()).toHaveLength(2)
+      expect(harness.editorForTab(2).getOptions().doc).toBe("content /doc-2.md")
+    })
+  })
+
+  it("pre-classifies performancePolicy on initial createEditor and resetEditorDocument before applyScalePolicy", async () => {
+    const harness = createAppHarness(editor)
+    const windowedText = bigDoc(WINDOWED_LIVE_MIN_LINES + 5)
+    harness.seedFile("/windowed.md", windowedText)
+    harness.seedFile("/big-bytes.md", "short")
+    harness.seedFile("/huge-ro.md", "huge")
+    const defaultStat = harness.services.statDocument
+    harness.services.statDocument = vi.fn(async (path: string) => {
+      if (path === "/big-bytes.md") return { kind: "existing" as const, requestedPath: path, sizeBytes: SAFE_MODE_BYTES + 1 }
+      if (path === "/huge-ro.md") return { kind: "existing" as const, requestedPath: path, sizeBytes: OPEN_READONLY_THRESHOLD_BYTES + 1 }
+      return defaultStat!(path)
+    })
+    const defaultRead = harness.services.readDocument
+    harness.services.readDocument = vi.fn(async (path: string) => {
+      if (path === "/big-bytes.md") {
+        return {
+          kind: "existing" as const,
+          requestedPath: path,
+          contents: "short",
+          version: versionFor(path, "short"),
+          stats: { byteLength: SAFE_MODE_BYTES + 1, lineCount: 1 },
+        }
+      }
+      return defaultRead(path)
+    })
+    harness.services.confirmLargeOpen = vi.fn(() => true)
+    harness.services.confirmReadonlyOpen = vi.fn(() => true)
+    harness.renderApp()
+
+    await harness.openFileTab("/windowed.md", windowedText)
+    expect(editor.reset.mock.calls[editor.reset.mock.calls.length - 1]?.[1].performancePolicy)
+      .toEqual(WINDOWED_PERFORMANCE_POLICY)
+
+    // Opening in a new tab via markdown link goes straight through ensureViews -> createEditor.
+    await act(async () => {
+      harness.editorForTab(1).getOptions().onOpenMarkdownHref?.("/big-bytes.md")
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(harness.allEditors()).toHaveLength(2))
+    expect(editor.create.mock.calls[editor.create.mock.calls.length - 1]?.[1].performancePolicy)
+      .toEqual(SAFE_PERFORMANCE_POLICY)
+
+    await act(async () => {
+      harness.editorForTab(1).getOptions().onOpenMarkdownHref?.("/huge-ro.md")
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(harness.allEditors()).toHaveLength(3))
+    expect(editor.create.mock.calls[editor.create.mock.calls.length - 1]?.[1].performancePolicy)
+      .toEqual(SAFE_PERFORMANCE_POLICY)
+  })
+
+  it("clears recovery dedup on clean save so returning to pre-save text writes recovery again", async () => {
+    const harness = createAppHarness(editor)
+    harness.seedFile("/note.md", "clean")
+    harness.renderApp({ docMaterializeMs: 0 })
+    await harness.openFileTab("/note.md", "clean")
+
+    vi.useFakeTimers()
+    try {
+      harness.editorForTab(1).emit({ doc: "draft-1", docChanged: true, pendingNormalization: null })
+      await act(async () => { await vi.advanceTimersByTimeAsync(900) })
+      expect(harness.services.writeRecovery).toHaveBeenCalledTimes(1)
+
+      await harness.saveActive()
+      expect(harness.services.clearRecovery).toHaveBeenCalled()
+
+      // Editing back to "draft-1" after a clean save deleted the recovery record must write again.
+      harness.editorForTab(1).emit({ doc: "draft-1", docChanged: true, pendingNormalization: null })
+      await act(async () => { await vi.advanceTimersByTimeAsync(900) })
+      expect(harness.services.writeRecovery).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("clears read-only state when a failed open retries at a lower tier and retries failed lazy loads", async () => {
+    // 已有 view 的 tab 在 resetTabDocument 抛错时回滚会话，档位元数据却已写入：
+    // 降档重试若不无条件写 setReadOnly(false)，会留下过期只读标记。惰性 tab 首次
+    // 读盘失败后也必须保持惰性并在再次激活时按最新档位装载。
     const harness = createAppHarness(editor)
     harness.seedFile("/small.md", "small")
+    harness.seedFile("/target.md", "target body")
     harness.seedFile("/lazy.md", "lazy body")
     harness.services.getSessionState = vi.fn(async () => ({
       folder: null,
       openPaths: ["/small.md", "/lazy.md"],
       activePath: "/small.md",
     }))
-    let lazyIsHuge = true
+    let targetIsHuge = true
     harness.services.statDocument = vi.fn(async (path: string) => ({
       kind: "existing" as const,
       requestedPath: path,
-      sizeBytes: path === "/lazy.md" && lazyIsHuge ? OPEN_READONLY_THRESHOLD_BYTES + 1 : 5,
+      sizeBytes: (path === "/target.md" || path === "/lazy.md") && targetIsHuge
+        ? OPEN_READONLY_THRESHOLD_BYTES + 1
+        : 5,
     }))
     harness.services.confirmReadonlyOpen = vi.fn(() => true)
     harness.renderApp()
     await waitFor(() => expect(harness.editorForTab(1).getOptions().doc).toBe("small"))
 
+    // 1. Existing view: resetTabDocument throws after setReadOnly(1, true); retry at lower tier clears readOnly.
     harness.failNextReset(new Error("reset failed"))
-    harness.activateTab(2)
+    await pressOpenAndSettle(harness, "/target.md")
     await waitFor(() => expect(harness.services.reportError).toHaveBeenCalled())
 
-    lazyIsHuge = false
+    targetIsHuge = false
+    await harness.openIntoActive("/target.md", "target body")
+    expect(harness.editorForTab(1).getOptions().readOnly).toBe(false)
+
+    // 2. Lazy tab: first load fails on readDocument, retry at lower tier loads editable.
+    vi.mocked(harness.services.readDocument).mockRejectedValueOnce(new Error("transient read failed"))
+    activateLazyTab(2)
+    await waitFor(() => expect(harness.services.reportError).toHaveBeenCalledTimes(2))
+
     harness.activateTab(1)
-    harness.activateTab(2)
+    activateLazyTab(2)
     await waitFor(() => expect(harness.editorForTab(2).getOptions().doc).toBe("lazy body"))
     expect(harness.editorForTab(2).getOptions().readOnly).toBe(false)
   })
 
-  it("clears stale byte metadata when a lazy retry reports no stats", async () => {
+  it("clears stale byte metadata when an open retry reports no stats", async () => {
     // 同理字节数：重试快照没有 stats 时必须清掉旧值，否则过期的大档字节数
     // 会把普通文档钉在安全模式（窗口化装饰 + 渲染预算）。
     const harness = createAppHarness(editor)
     harness.seedFile("/small.md", "small")
-    let lazyStats: { byteLength: number; lineCount: number } | undefined = {
+    let targetStats: { byteLength: number; lineCount: number } | undefined = {
       byteLength: SAFE_MODE_BYTES + 1,
       lineCount: 1,
     }
     const readSmall = harness.services.readDocument
     harness.services.readDocument = vi.fn(async (path: string) => {
-      if (path !== "/lazy.md") return readSmall(path)
+      if (path !== "/target.md") return readSmall(path)
       return {
         kind: "existing" as const,
-        requestedPath: "/lazy.md",
-        contents: "lazy body",
-        version: versionFor("/lazy.md", "lazy body"),
-        ...(lazyStats ? { stats: lazyStats } : {}),
+        requestedPath: "/target.md",
+        contents: "target body",
+        version: versionFor("/target.md", "target body"),
+        ...(targetStats ? { stats: targetStats } : {}),
       }
     })
-    harness.services.getSessionState = vi.fn(async () => ({
-      folder: null,
-      openPaths: ["/small.md", "/lazy.md"],
-      activePath: "/small.md",
-    }))
     harness.renderApp()
-    await waitFor(() => expect(harness.editorForTab(1).getOptions().doc).toBe("small"))
+    await waitFor(() => expect(harness.editorForTab(1).getOptions().doc).toBe(""))
 
     harness.failNextReset(new Error("reset failed"))
-    harness.activateTab(2)
+    await pressOpenAndSettle(harness, "/target.md")
     await waitFor(() => expect(harness.services.reportError).toHaveBeenCalled())
 
-    lazyStats = undefined
-    harness.activateTab(1)
-    harness.activateTab(2)
-    await waitFor(() => expect(harness.editorForTab(2).getOptions().doc).toBe("lazy body"))
+    targetStats = undefined
+    await pressOpenAndSettle(harness, "/target.md")
+    await waitFor(() => expect(harness.editorForTab(1).getOptions().doc).toBe("target body"))
     // 过期字节数没有把普通文档钉在安全模式：横幅不出现，全局也从未被改写。
     expect(document.querySelector(".update-banner-message")).toBeNull()
     expect(safeModeRenderingEnabled()).toBe(false)

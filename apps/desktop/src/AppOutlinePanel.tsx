@@ -65,16 +65,18 @@ export function AppOutlinePanel(props: {
         aria-hidden={!props.outlineOpen}
         inert={!props.outlineOpen}
       >
-        <OutlinePanel
-          key={activeTabId}
-          items={items}
-          error={error}
-          onRetry={outline.retry}
-          resolveCurrentIndex={outline.resolveCurrentIndex}
-          mapOffset={outline.mapOffset}
-          statusStore={props.statusStore}
-          onJump={from => jump(from, true)}
-        />
+        {props.outlineOpen ? (
+          <OutlinePanel
+            key={activeTabId}
+            items={items}
+            error={error}
+            onRetry={outline.retry}
+            resolveCurrentIndex={outline.resolveCurrentIndex}
+            mapOffset={outline.mapOffset}
+            statusStore={props.statusStore}
+            onJump={from => jump(from, true)}
+          />
+        ) : null}
       </aside>
       <div className="outline-toggle-strip">
         <button

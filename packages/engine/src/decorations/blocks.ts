@@ -73,14 +73,6 @@ function quoteDepth(node: SyntaxNode): number {
   return depth
 }
 
-function childQuoteCoversLine(blockquote: SyntaxNode, lineFrom: number, lineTo: number): boolean {
-  for (let child = blockquote.firstChild; child; child = child.nextSibling) {
-    if (child.name === "Blockquote" && child.from < lineTo && child.to > lineFrom)
-      return true
-  }
-  return false
-}
-
 function listDepth(node: SyntaxNode): number {
   let depth = 0
   for (let parent = node.parent; parent; parent = parent.parent) {
@@ -131,27 +123,48 @@ function styleTableSource(
   node: { from: number; to: number },
   state: EditorState,
   out: DecoSpec[],
+  clipFrom = 0,
+  clipTo = state.doc.length,
 ): void {
   const first = state.doc.lineAt(node.from)
   const last = state.doc.lineAt(node.to).number
-  styleLines(state, out, first.from, node.to, "line:omd-table-src", "omd-table-src")
-  out.push({
-    from: first.from, to: first.from, tag: "line:omd-table-src-head", deco: lineDeco("omd-table-src-head"),
-  })
+  styleLines(state, out, first.from, node.to, "line:omd-table-src", "omd-table-src", clipFrom, clipTo)
+  if (first.from >= clipFrom && first.from <= clipTo) {
+    out.push({
+      from: first.from, to: first.from, tag: "line:omd-table-src-head", deco: lineDeco("omd-table-src-head"),
+    })
+  }
   if (first.number < last) {
     const delim = state.doc.line(first.number + 1)
-    out.push({
-      from: delim.from, to: delim.from, tag: "line:omd-table-src-delim", deco: lineDeco("omd-table-src-delim"),
-    })
+    if (delim.from >= clipFrom && delim.from <= clipTo) {
+      out.push({
+        from: delim.from, to: delim.from, tag: "line:omd-table-src-delim", deco: lineDeco("omd-table-src-delim"),
+      })
+    }
   }
 }
 
-function styleBlockquote(node: SyntaxNodeRef, state: EditorState, out: DecoSpec[]) {
+function styleBlockquote(
+  node: SyntaxNodeRef,
+  state: EditorState,
+  out: DecoSpec[],
+  clipFrom = 0,
+  clipTo = state.doc.length,
+) {
+  const start = Math.max(node.from, clipFrom)
+  const end = Math.min(node.to, clipTo)
+  if (start > end) return
   const depth = Math.min(Math.max(quoteDepth(node.node), 1), MAX_QUOTE_DEPTH)
   const itemDepth = listDepth(node.node)
-  for (let pos = node.from; pos <= node.to; ) {
+  // Monotonic child cursor over sibling nodes avoids O(L * C) repeated child scans.
+  let child: SyntaxNode | null = node.node.firstChild
+  for (let pos = start; pos <= end; ) {
     const line = state.doc.lineAt(pos)
-    if (!childQuoteCoversLine(node.node, line.from, line.to)) {
+    while (child && (child.name !== "Blockquote" || child.to <= line.from)) {
+      child = child.nextSibling
+    }
+    const covered = child !== null && child.from < line.to && child.to > line.from
+    if (!covered && line.from >= clipFrom && line.from <= clipTo) {
       out.push({
         from: line.from, to: line.from,
         tag: `line:omd-blockquote-${depth}`,
@@ -233,10 +246,12 @@ export function blockRules(
   state: EditorState,
   out: DecoSpec[],
   labelFor?: (mark: SyntaxNode) => string | null,
+  clipFrom = 0,
+  clipTo = state.doc.length,
 ): boolean {
   switch (node.name) {
     case "ListMark": { styleListMark(node, state, out, labelFor); break }
-    case "FencedCode": return styleFencedCode(node, state, out, blockEmbed(node.node))
+    case "FencedCode": return styleFencedCode(node, state, out, blockEmbed(node.node), clipFrom, clipTo)
     case "CodeMark": {
       if (node.node.parent?.name === "FencedCode")
         foldFenceMark(node, state, out, "CodeMark")
@@ -247,8 +262,8 @@ export function blockRules(
         foldFenceMark(node, state, out, "CodeInfo")
       break
     }
-    case "CodeBlock": {   // 缩进代码块保持行样式（无语言信息，不值得 widget）
-      styleCodeblockLines(node, state, out)
+    case "CodeBlock": {   // Indented code block keeps plain line styling without a widget.
+      styleCodeblockLines(node, state, out, clipFrom, clipTo)
       return false
     }
     case "MathBlock": {
@@ -270,7 +285,7 @@ export function blockRules(
       // 光标停在表内仍保持渲染。只有字段记下的那张表，且选区落在其上时才卸成源码行。
       // 源码态必须跳过子树：否则 inlineRules 会在单元格里折叠 `**` 并加粗。
       if (isTableShownAsSource(state, node.from, node.to)) {
-        styleTableSource(node, state, out)
+        styleTableSource(node, state, out, clipFrom, clipTo)
         return true
       }
       const table = tableDataFromNode(node.node, state)
@@ -302,11 +317,11 @@ export function blockRules(
       })
       break
     }
-    case "Blockquote": { styleBlockquote(node, state, out); break }
+    case "Blockquote": { styleBlockquote(node, state, out, clipFrom, clipTo); break }
     case "QuoteMark":    { foldQuoteMark(node, state, out); return false }
     case "FootnoteMark": { foldLineMark(node, state, out, "FootnoteMark"); return false }
     case "FootnoteDefinition": {
-      styleLines(state, out, node.from, node.to, "line:omd-footnote-def", "omd-footnote-def")
+      styleLines(state, out, node.from, node.to, "line:omd-footnote-def", "omd-footnote-def", clipFrom, clipTo)
       break
     }
     case "HorizontalRule":
@@ -329,7 +344,7 @@ export function blockRules(
       return true
     case "FrontMatter":
       if (blockSelected(state, node.from, node.to)) {
-        styleLines(state, out, node.from, Math.max(node.from, node.to - 1), "line:omd-front-matter", "omd-front-matter-src")
+        styleLines(state, out, node.from, Math.max(node.from, node.to - 1), "line:omd-front-matter", "omd-front-matter-src", clipFrom, clipTo)
         return false
       }
       out.push({
@@ -352,7 +367,7 @@ export function blockRules(
       // Selected: keep the source editable, but never build (or discard) a widget for it.
       if (blockSelected(state, node.from, node.to)) {
         if (!parseComplexTableBlock(state.doc.sliceString(node.from, node.to))) return false
-        styleLines(state, out, node.from, node.to, "line:omd-table-src", "omd-table-src")
+        styleLines(state, out, node.from, node.to, "line:omd-table-src", "omd-table-src", clipFrom, clipTo)
         return true
       }
       const widget = createComplexTableWidget(

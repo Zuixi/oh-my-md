@@ -6,17 +6,48 @@
 //! on write (authorized for the calling window, or already persisted), and every
 //! loaded entry is granted to the window that asked for it.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 const RECENTS_FILE_NAME: &str = "recents.json";
 
-/// Serializes read/write of the one file. `atomic_write` keeps the file itself
-/// consistent; this lock closes the read-modify-write window between two windows
-/// saving their own lists.
-static RECENTS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+/// Serializes read/write of `recents.json` and caches the parsed list per
+/// `recents_path()` so menu/save validation avoids redundant disk reads while
+/// staying isolated across `OMD_CONFIG_DIR` overrides in tests.
+static RECENTS_LOCK: LazyLock<Mutex<HashMap<PathBuf, Vec<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
+static MENU_GENERATION: MenuGenerationGate = MenuGenerationGate::new();
+
+struct MenuGenerationGate {
+    next_ticket: AtomicU64,
+    latest_valid: AtomicU64,
+}
+
+impl MenuGenerationGate {
+    const fn new() -> Self {
+        Self {
+            next_ticket: AtomicU64::new(0),
+            latest_valid: AtomicU64::new(0),
+        }
+    }
+
+    fn next_ticket(&self) -> u64 {
+        self.next_ticket.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn claim_if_latest(&self, ticket: u64) -> bool {
+        self.latest_valid.fetch_max(ticket, Ordering::SeqCst) < ticket
+    }
+
+    fn is_current(&self, ticket: u64) -> bool {
+        self.latest_valid.load(Ordering::SeqCst) == ticket
+    }
+}
+
+fn lock() -> MutexGuard<'static, HashMap<PathBuf, Vec<String>>> {
     RECENTS_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -52,22 +83,43 @@ fn read_persisted() -> Vec<String> {
         .collect()
 }
 
-fn write_persisted(paths: &[String]) -> Result<(), String> {
+fn cached_persisted(cache: &mut HashMap<PathBuf, Vec<String>>) -> Vec<String> {
+    let key = recents_path();
+    if let Some(paths) = cache.get(&key) {
+        return paths.clone();
+    }
+    let paths = read_persisted();
+    cache.insert(key, paths.clone());
+    paths
+}
+
+fn write_persisted_locked(
+    cache: &mut HashMap<PathBuf, Vec<String>>,
+    paths: &[String],
+) -> Result<(), String> {
     let directory = crate::workspace::config_dir();
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let json = serde_json::to_string(paths).map_err(|error| error.to_string())?;
-    crate::atomic_write(&recents_path(), json.as_bytes())
+    let path = recents_path();
+    crate::atomic_write(&path, json.as_bytes())?;
+    cache.insert(path, paths.to_vec());
+    Ok(())
 }
 
-/// Validates a list the native menu is about to show. Every path must either be
-/// authorized for the calling window or already be in the persisted file —
-/// otherwise a compromised renderer could seed the menu with arbitrary paths and
-/// rely on the menu item to open them. Callers that also write hold the lock.
-pub fn validate_recent_paths_for_menu(window_label: &str, paths: &[String]) -> Result<(), String> {
+#[cfg(test)]
+fn write_persisted(paths: &[String]) -> Result<(), String> {
+    let mut cache = lock();
+    write_persisted_locked(&mut cache, paths)
+}
+
+fn validate_recent_paths_with_persisted(
+    window_label: &str,
+    paths: &[String],
+    persisted: &[String],
+) -> Result<(), String> {
     if paths.len() > crate::MAX_RECENT_FILES {
         return Err("too many recent files".into());
     }
-    let persisted = read_persisted();
     for path in paths {
         if !valid_recent_path(path) {
             return Err("recent path is invalid".into());
@@ -86,23 +138,75 @@ pub fn validate_recent_paths_for_menu(window_label: &str, paths: &[String]) -> R
     Ok(())
 }
 
+/// Validates a list the native menu is about to show. Every path must either be
+/// authorized for the calling window or already be in the persisted file —
+/// otherwise a compromised renderer could seed the menu with arbitrary paths and
+/// rely on the menu item to open them.
+fn validate_recent_paths_on_blocking(window_label: &str, paths: &[String]) -> Result<(), String> {
+    let persisted = {
+        let mut cache = lock();
+        cached_persisted(&mut cache)
+    };
+    validate_recent_paths_with_persisted(window_label, paths, &persisted)
+}
+
+#[cfg(test)]
+pub fn validate_recent_paths_for_menu(window_label: &str, paths: &[String]) -> Result<(), String> {
+    validate_recent_paths_on_blocking(window_label, paths)
+}
+
 /// Reads the persisted list and grants every entry to the asking window, so a
 /// recent file opens after a restart without a dialog.
 fn load_for_window(window_label: &str) -> Vec<String> {
-    let _guard = lock();
-    let paths = read_persisted();
+    let paths = {
+        let mut cache = lock();
+        cached_persisted(&mut cache)
+    };
     for path in &paths {
         let _ = crate::auth_scope::authorize_document_file(window_label, Path::new(path));
     }
     paths
 }
 
+pub async fn set_recent_files(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    let label = window.label().to_string();
+    let ticket = MENU_GENERATION.next_ticket();
+    let validated = crate::blocked("recent files", move || {
+        validate_recent_paths_on_blocking(&label, &paths)?;
+        Ok(paths)
+    })
+    .await?;
+
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    if !MENU_GENERATION.claim_if_latest(ticket) {
+        return Ok(());
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app_for_main = app.clone();
+    app.run_on_main_thread(move || {
+        let result = if MENU_GENERATION.is_current(ticket) {
+            crate::menu::set_recent_files(&app_for_main, &validated)
+        } else {
+            Ok(())
+        };
+        let _ = tx.send(result);
+    })
+    .map_err(|error| error.to_string())?;
+    rx.await
+        .map_err(|error| format!("recent files menu update cancelled: {error}"))?
+}
+
 #[tauri::command]
 pub async fn get_recent_files(window: tauri::WebviewWindow) -> Result<Vec<String>, String> {
     let label = window.label().to_string();
-    tauri::async_runtime::spawn_blocking(move || Ok(load_for_window(&label)))
-        .await
-        .map_err(|error| format!("recent files task failed: {error}"))?
+    crate::blocked("recent files", move || Ok(load_for_window(&label))).await
 }
 
 #[tauri::command]
@@ -111,13 +215,16 @@ pub async fn save_recent_files(
     paths: Vec<String>,
 ) -> Result<(), String> {
     let label = window.label().to_string();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = lock();
-        validate_recent_paths_for_menu(&label, &paths)?;
-        write_persisted(&paths)
+    crate::blocked("recent files", move || {
+        let persisted = {
+            let mut cache = lock();
+            cached_persisted(&mut cache)
+        };
+        validate_recent_paths_with_persisted(&label, &paths, &persisted)?;
+        let mut cache = lock();
+        write_persisted_locked(&mut cache, &paths)
     })
     .await
-    .map_err(|error| format!("recent files task failed: {error}"))?
 }
 
 #[cfg(test)]
@@ -261,5 +368,57 @@ mod tests {
             crate::auth_scope::assert_file_or_workspace_authorized(Some("other-w"), &doc).is_err()
         );
         cleanup(&notes, &config);
+    }
+
+    #[test]
+    fn persisted_cache_is_isolated_across_config_dir_changes() {
+        let _guard = config_env_guard();
+        let (notes_a, config_a) = isolated("cache-a");
+        let doc_a = notes_a.join("a.md");
+        std::fs::write(&doc_a, "a").unwrap();
+        let paths_a = vec![path_string(&doc_a)];
+        write_persisted(&paths_a).unwrap();
+        assert_eq!(load_for_window("iso-a"), paths_a);
+
+        // Switch OMD_CONFIG_DIR to a second directory: cached entries from A
+        // must never leak into B.
+        let (notes_b, config_b) = isolated("cache-b");
+        assert!(load_for_window("iso-b").is_empty());
+        assert!(validate_recent_paths_for_menu("iso-b", &paths_a).is_err());
+
+        cleanup(&notes_a, &config_a);
+        cleanup(&notes_b, &config_b);
+    }
+
+    #[test]
+    fn set_recent_files_rejects_unauthorized_paths_fail_closed() {
+        let _guard = config_env_guard();
+        let (notes, config) = isolated("fail-closed");
+        let unauthorized = notes.join("secret.md");
+        std::fs::write(&unauthorized, "secret").unwrap();
+
+        let err = validate_recent_paths_on_blocking("unauth-win", &[path_string(&unauthorized)])
+            .unwrap_err();
+        assert!(err.contains("not authorized"), "{err}");
+
+        cleanup(&notes, &config);
+    }
+
+    #[test]
+    fn menu_generation_gate_drops_stale_and_invalid_completions() {
+        let gate = MenuGenerationGate::new();
+        let t1 = gate.next_ticket();
+        let t2 = gate.next_ticket();
+        let t3_invalid = gate.next_ticket();
+
+        // An invalid newer ticket never claims a generation, so t2 can still land.
+        assert!(!gate.is_current(t3_invalid));
+        assert!(gate.claim_if_latest(t2));
+        assert!(gate.is_current(t2));
+
+        // Stale t1 finishing after t2 is rejected both at claim and on main-thread check.
+        assert!(!gate.claim_if_latest(t1));
+        assert!(!gate.is_current(t1));
+        assert!(gate.is_current(t2));
     }
 }

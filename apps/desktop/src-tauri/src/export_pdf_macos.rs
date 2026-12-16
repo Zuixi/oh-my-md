@@ -36,9 +36,18 @@ struct CompleteState {
     result: Result<RenderOutput, String>,
 }
 
+struct TeardownState {
+    delegate: Retained<ExportDelegate>,
+}
+
 unsafe extern "C" fn complete_trampoline(context: *mut c_void) {
     let state = unsafe { Box::from_raw(context as *mut CompleteState) };
     state.delegate.finish_print(state.result);
+}
+
+unsafe extern "C" fn teardown_trampoline(context: *mut c_void) {
+    let state = unsafe { Box::from_raw(context as *mut TeardownState) };
+    state.delegate.finish_print_teardown();
 }
 
 define_class!(
@@ -62,19 +71,29 @@ define_class!(
             let Some(job) = job else {
                 return;
             };
-            let result = if !success {
-                Err("macOS PDF printing did not complete".into())
-            } else {
-                read_validated_pdf(&job.target).map(|bytes| RenderOutput {
-                    bytes,
-                    warning: job.warning,
-                })
-            };
-            let ctx = Box::into_raw(Box::new(CompleteState {
+            if !success {
+                let ctx = Box::into_raw(Box::new(CompleteState {
+                    delegate: job.delegate,
+                    result: Err("macOS PDF printing did not complete".into()),
+                })) as *mut c_void;
+                dispatch_after(0, ctx, complete_trampoline);
+                return;
+            }
+            let tx = job.delegate.take_tx();
+            let teardown_ctx = Box::into_raw(Box::new(TeardownState {
                 delegate: job.delegate,
-                result,
             })) as *mut c_void;
-            dispatch_after(0, ctx, complete_trampoline);
+            dispatch_after(0, teardown_ctx, teardown_trampoline);
+            if let Some(tx) = tx {
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _temp_dir = job._temp_dir;
+                    let result = read_validated_pdf(&job.target).map(|bytes| RenderOutput {
+                        bytes,
+                        warning: job.warning,
+                    });
+                    let _ = tx.send(result);
+                });
+            }
         }
     }
 );
@@ -215,5 +234,22 @@ pub(super) fn print_pdf(
             Some(sel!(printOperationDidRun:success:contextInfo:)),
             std::ptr::null_mut(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_validated_pdf;
+
+    #[test]
+    fn read_validated_pdf_accepts_valid_pdf_and_rejects_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid = dir.path().join("valid.pdf");
+        std::fs::write(&valid, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n").unwrap();
+        assert!(read_validated_pdf(&valid).is_ok());
+
+        let truncated = dir.path().join("truncated.pdf");
+        std::fs::write(&truncated, b"%PDF-1.4\ntruncated").unwrap();
+        assert!(read_validated_pdf(&truncated).is_err());
     }
 }

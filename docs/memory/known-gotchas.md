@@ -95,6 +95,9 @@
 - **Never call `replaceWith()` on `WidgetType.toDOM()`'s root element** — detaches CodeMirror's `WidgetTile.dom`; wrap `<img>` inside `<span class="omd-image-wrap">` (`ImageWidget`) and swap children only.
 - **Capturing `blur` and mid-drag remounts break block selection** — `blockDragController.ts` uses non-capturing window `blur` scoped per `EditorView`, and `codeSelection.ts` rebinds via `mountedBlockWidgets(view)` when a quoted `CodeWidget` remounts on the first selection dispatch.
 - **`"input.type.compose"` bypasses `isolateHistory.of("before")`** — start a coalesced widget undo session (`MathBlockWidget`) with `"input.type"` + `isolateHistory("before")`, use `"input.type.compose"` only on follow-up edits, and pop via `undo(view)` on return to baseline.
+- **Outer Markdown block resolution must not gate on `syntaxTreeAvailable` + `resolveInner`** — a lazy nested code-language fragment hole makes `syntaxTreeAvailable` false even when the outer `FencedCode` node is parsed; both `ranges.ts::expandRange` and `codeReveal.ts::fencedCodeAt` check `tree.length < pos` and walk outer Markdown nodes via `tree.resolve`.
+- **Untrusted Markdown token lookups must be prototype-safe (and ES2020-compatible)** — never index plain `{}` objects with `&toString;` (`parse/entities.ts`) or ```` ```constructor ```` (`shiki/languages.ts`); use `ReadonlyMap` or `Object.create(null)` + `Object.prototype.hasOwnProperty.call` (desktop `tsconfig.json` targets ES2020, rejecting `Object.hasOwn`).
+- **Never cache raw `data:` URIs in dimension caches or read layout synchronously after `innerHTML`** — `imageDimensionsCache` skips `data:` URIs and long keys (`MAX_IMAGE_CACHE_KEY_CHARS`), and `math/service.ts::scheduleMathHeightCapture` peeks first and defers DOM measurement to `view.requestMeasure({ read })`.
 
 ## Desktop — React host, CSS, IPC callers ([full file](./gotchas-desktop.md))
 - **An unassigned no-op ref silently drops a side effect** — `expandToPathRef` was never wired; assign coordinator refs next to the other `*Ref.current = …` lines.
@@ -141,6 +144,8 @@
 - **`display: none` (`hidden={true}`) zeroes `scrollDOM.scrollTop`** — capture outgoing `scrollTop` synchronously before hiding a tab and restore it in `useLayoutEffect` after clearing `hidden` (`editorRegistry.ts`, `useShellEffects.ts`).
 - **Search match staleness binds to `SearchMatch.doc: Text` identity + `findRevisionRef`** — a per-state counter resets to `0` across tabs/reloads; `useFindReplace.ts` revalidates `match.doc === view.state.doc` and `findRevisionRef` instead of mounting `searchRevisionField` or `useDocVersion`.
 - **Eviction above `MAX_DETACHED_STATE_CHARS` drops Undo history, not the rope or mode** — keeps `detachedDoc`, `liveMode`, caret, and `scrollTop` without retaining heavy `EditorState` history.
+- **Unloaded `lazyFile` tabs never own a mounted view, and deferred revive never re-renders `App`** — Hot Exit must never reuse `firstTabId`'s scratch view for a lazy entry (or `activateTab` clears `activeViewId` permanently), and live-view consumers (`FindBarHost` `readOnly`, `ConflictSaveRegion` diff jump) subscribe via `registry.subscribeActiveView` / `getActiveView()` instead of reading render-time `activeView` props.
+- **Lazy modals opened from `CommandPalette` must capture `openerRef`, `inert`, and `Escape` outside `<Suspense>`** — otherwise `CommandPalette` unmounts while the chunk suspends, leaving the new `Dialog` capturing `document.body` as its opener.
 
 ## Rust & IPC wire contracts ([full file](./gotchas-rust.md))
 
@@ -184,6 +189,9 @@
 - **A plugin `setup` failure panics before any window appears** — a file-open error propagates out of `build()`'s `initialize_plugins(handle)?`; never let a filesystem-touching plugin `setup` be load-bearing for startup.
 - **The app `.setup()` hook runs on the event loop's `Ready` event, and a non-`Ok` return becomes `panic!("Failed to setup app: {e}")`** — that is what makes late plugin registration possible *and* what makes an error from setup fatal.
 - **Never call `WebviewWindowBuilder::build()` synchronously in a command or event handler on Windows** — a sync `#[tauri::command]` runs inside WebView2's non-reentrant `WebMessageReceived` callback, deadlocking `wait_with_pump` with a permanently blank uncloseable window (`wry#583`); make window-creating commands `async` + `spawn_blocking`, spawn off-thread from event callbacks (`spawn_editor_window`), and reserve labels/grants/pending opens before `build()` with rollback on error.
+- **Apple's `CGPDFPage::drawing_transform` caps scale at `<= 1.0`** — macOS 2x/3x CoreGraphics PNG rasterization must compute explicit `scale_ctm` + `translate_ctm` from `CGPDFPage::box_rect(MediaBox)`, never `drawing_transform` (which shrinks Retina exports to a 1x page centered inside white margins).
+- **`WindowEvent::Destroyed` must synchronously retire window state before async teardown** — `WatcherState` and `workspace::SEARCH_GENERATIONS` mark/remove the window synchronously on destroy so in-flight `watch_paths` or `WalkParallel` threads cannot re-insert watches or keep running after close.
+- **Watcher noise filters must preserve dot-named directory deletes and strip Windows `\\?\` prefixes case-insensitively** — `watcher::should_forward_path` forwards `Remove(Any)`/`Modify(Name)` regardless of extension (e.g. `v1.0`) and normalizes Windows prefixes before checking hidden segments (e.g. `.worktrees` ancestors).
 
 ## Tooling and process
 

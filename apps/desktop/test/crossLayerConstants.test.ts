@@ -80,6 +80,10 @@ const LIB_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/lib.rs"), "utf
 const MENU_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/menu.rs"), "utf8")
 const BUILD_INFO_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/build_info.rs"), "utf8")
 const PASTE_ASSETS_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/paste_assets.rs"), "utf8")
+const AUTH_SCOPE_PATH_EVAL_RS = readFileSync(
+  resolve(process.cwd(), "src-tauri/src/auth_scope/path_eval.rs"),
+  "utf8",
+)
 const WORKSPACE_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/workspace.rs"), "utf8")
 const DOCUMENTS_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/documents.rs"), "utf8")
 const SESSION_FLUSH_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/session_flush.rs"), "utf8")
@@ -109,7 +113,7 @@ function rustConstString(source: string, name: string): string {
 }
 
 function rustConstStringList(source: string, name: string): string[] {
-  const match = new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]+)\\];`).exec(source)
+  const match = new RegExp(`const ${name}: (?:&\\[&str\\]|\\[&str; \\d+\\]) = &?\\[([^\\]]+)\\];`).exec(source)
   if (!match) throw new Error(`missing Rust const ${name}`)
   return [...match[1].matchAll(/"([^"]+)"/g)].map(inner => inner[1])
 }
@@ -170,8 +174,10 @@ describe("cross-layer constants (TS ↔ Rust)", () => {
     )
   })
 
-  it("markdown extensions match workspace.rs MARKDOWN_EXT", () => {
-    expect([...MARKDOWN_EXTENSIONS]).toEqual(rustConstStringList(WORKSPACE_RS, "MARKDOWN_EXT"))
+  it("markdown extensions match auth_scope/path_eval.rs MARKDOWN_EXTENSIONS", () => {
+    expect([...MARKDOWN_EXTENSIONS]).toEqual(
+      rustConstStringList(AUTH_SCOPE_PATH_EVAL_RS, "MARKDOWN_EXTENSIONS"),
+    )
   })
 
   it("markdown file extension matches workspace.rs MARKDOWN_FILE_EXTENSION", () => {

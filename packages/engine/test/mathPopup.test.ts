@@ -361,7 +361,11 @@ describe("math block popup editor", () => {
     clickBlock(view)
     const inner = innerViewOf(view)
     setTex(inner, "\\frac{a}{b} % note")
-    const tree = ensureSyntaxTree(inner.state, inner.state.doc.length)
+    let tree = ensureSyntaxTree(inner.state, inner.state.doc.length)
+    for (let i = 0; i < 30 && !tree; i++) {
+      await tick(20)
+      tree = ensureSyntaxTree(inner.state, inner.state.doc.length)
+    }
     expect(tree).toBeTruthy()
     const names: string[] = []
     tree!.iterate({ enter: node => { names.push(node.name) } })

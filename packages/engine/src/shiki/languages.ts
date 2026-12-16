@@ -1,4 +1,6 @@
-export const LANGUAGE_ALIASES: Record<string, string> = {
+export type LanguageLoader = () => Promise<{ default: unknown }>
+
+export const LANGUAGE_ALIASES: Record<string, string> = Object.assign(Object.create(null), {
   js:         "javascript",
   ts:         "typescript",
   py:         "python",
@@ -38,9 +40,9 @@ export const LANGUAGE_ALIASES: Record<string, string> = {
   scss:       "scss",
   less:       "less",
   svg:        "xml",
-}
+})
 
-export const LANGUAGE_LOADERS: Record<string, () => Promise<{ default: unknown }>> = {
+export const LANGUAGE_LOADERS: Record<string, LanguageLoader> = Object.assign(Object.create(null), {
   javascript:   () => import("shiki/langs/javascript.mjs"),
   typescript:   () => import("shiki/langs/typescript.mjs"),
   jsx:          () => import("shiki/langs/jsx.mjs"),
@@ -101,15 +103,28 @@ export const LANGUAGE_LOADERS: Record<string, () => Promise<{ default: unknown }
   crystal:      () => import("shiki/langs/crystal.mjs"),
   matlab:       () => import("shiki/langs/matlab.mjs"),
   prolog:       () => import("shiki/langs/prolog.mjs"),
+})
+
+const hasOwn = (obj: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key)
+
+export function getLanguageLoader(canonicalLang: string): LanguageLoader | undefined {
+  return hasOwn(LANGUAGE_LOADERS, canonicalLang)
+    ? LANGUAGE_LOADERS[canonicalLang]
+    : undefined
 }
 
 export function resolveCodeLanguage(lang: string): string | null {
   const key = lang.trim().toLowerCase()
   if (!key) return null
-  const canonical = LANGUAGE_ALIASES[key] ?? key
-  return LANGUAGE_LOADERS[canonical] ? canonical : null
+  const canonical = hasOwn(LANGUAGE_ALIASES, key) ? LANGUAGE_ALIASES[key] : key
+  return hasOwn(LANGUAGE_LOADERS, canonical) ? canonical : null
 }
 
+export const SUPPORTED_LANGUAGES: readonly string[] = Object.freeze(
+  Object.keys(LANGUAGE_LOADERS).sort(),
+)
+
 export function supportedLanguages(): readonly string[] {
-  return Object.keys(LANGUAGE_LOADERS).sort()
+  return SUPPORTED_LANGUAGES
 }

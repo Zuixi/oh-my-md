@@ -410,14 +410,14 @@ fn version_probe_cache_hit_returns_cached_version_without_reading() {
     };
     assert_eq!(version.fingerprint, fingerprint(b"body"));
     assert!(
-        cache.entries.lock().unwrap().contains_key(&file),
+        cache.inner.lock().unwrap().entries.contains_key(&file),
         "first probe should seed the cache"
     );
 
     // 把缓存条目换成哨兵版本：stat 未变时命中路径必须原样返回它——若发生
     // 了整读，指纹会被重新算成真实值，测试即失败。
     let (mtime_ns, size) = stat_cache_key(&fs::metadata(&file).unwrap()).unwrap();
-    cache.entries.lock().unwrap().insert(
+    cache.inner.lock().unwrap().entries.insert(
         file.clone(),
         CachedVersionStat {
             mtime_ns,
@@ -463,7 +463,7 @@ fn version_probe_re_reads_when_the_stat_changes_and_evicts_on_missing() {
         ExpectedDocumentVersion::Missing
     ));
     assert!(
-        !cache.entries.lock().unwrap().contains_key(&file),
+        !cache.inner.lock().unwrap().entries.contains_key(&file),
         "missing file must evict its cache entry"
     );
 }
@@ -476,13 +476,10 @@ fn version_probe_same_size_change_with_advanced_mtime_re_reads() {
     read_document_version_cached(&cache, &path).unwrap();
     // 真实推进 mtime 在测试里不可移植（HFS+ 1s 粒度），直接改缓存条目模拟
     // mtime 前进（取必然不等的哨兵值保证确定性）；内容做同尺寸变化。
-    cache
-        .entries
-        .lock()
-        .unwrap()
-        .get_mut(&file)
-        .unwrap()
-        .mtime_ns = 0;
+    {
+        let mut inner = cache.inner.lock().unwrap();
+        inner.entries.get_mut(&file).unwrap().mtime_ns = 0;
+    }
     fs::write(&file, "bbb").unwrap();
     match read_document_version_cached(&cache, &path).unwrap() {
         ExpectedDocumentVersion::Existing { version } => {
@@ -510,7 +507,7 @@ fn version_probe_dangling_symlink_still_errors_and_evicts() {
         read_document_version_cached(&cache, &path),
         Err(DocumentError::ReadFailed(_))
     ));
-    assert!(!cache.entries.lock().unwrap().contains_key(&link));
+    assert!(!cache.inner.lock().unwrap().entries.contains_key(&link));
 }
 
 #[cfg(unix)]

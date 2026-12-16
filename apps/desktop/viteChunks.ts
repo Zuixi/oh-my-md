@@ -10,8 +10,9 @@
  * asked for on first paint.
  */
 
-/** Rollup warning budget. Eager chunks must stay below this. */
-export const CHUNK_SIZE_WARNING_LIMIT = 850
+/** Rollup warning budget. Above the largest lazy grammar chunk (cpp ~793 kB),
+ * while the eager `index-*.js` entry stays strictly below 700 kB. */
+export const CHUNK_SIZE_WARNING_LIMIT = 800
 
 export interface VendorChunkRule {
   readonly name: string
@@ -80,6 +81,16 @@ export const VENDOR_CHUNK_RULES: readonly VendorChunkRule[] = [
   {
     name: "vendor-toastify",
     matches: id => id.includes("/node_modules/react-toastify/"),
+  },
+  {
+    name: "vendor-icons",
+    matches: id => id.includes("/node_modules/lucide-react/"),
+  },
+  {
+    // Static emoji alias table (~77 kB raw) used only by `:emoji:` completion;
+    // split out of `index-*.js` so the eager entry stays below 700 kB.
+    name: "engine-emoji",
+    matches: id => id.endsWith("/packages/engine/src/parse/emoji.json"),
   },
   {
     // Shiki's highlighter core only. Grammar and theme modules stay dynamic.

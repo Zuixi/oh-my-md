@@ -3,7 +3,12 @@ import { EditorState } from "@codemirror/state"
 import { EditorView, type WidgetType } from "@codemirror/view"
 import { forceParsing } from "@codemirror/language"
 import { editorExtensions } from "../src/index"
-import { drainPendingLiveBuild, livePreviewField } from "../src/decorations/build"
+import {
+  drainPendingLiveBuild,
+  liveBuildChunk,
+  liveDecorationCollectStats,
+  livePreviewField,
+} from "../src/decorations/build"
 import { CheckboxWidget } from "../src/decorations/widgets"
 import { measureBlockWidget } from "../src/decorations/widgetMeasure"
 import type { DecoSpec } from "../src/decorations/types"
@@ -52,7 +57,31 @@ describe("decoration rebuild preserves equivalent widget identity", () => {
     })
   }
 
-  it("measureBlockWidget rebuild reuses the equivalent widget instance", () => {
+  it("ignores measureBlockWidget as a no-op with zero collectDecorationSpecs rebuilds", () => {
+    const { view, tableSpec } = mount()
+    try {
+      const before = tableSpec()
+      expect(before).toBeTruthy()
+      const fieldBefore = view.state.field(livePreviewField)
+      const widgetBefore = widgetOf(before!)
+      const heightBefore = view.contentHeight
+
+      liveDecorationCollectStats.reset()
+      view.dispatch({ effects: measureBlockWidget.of({ pos: before!.from }) })
+
+      expect(liveDecorationCollectStats.calls).toBe(0)
+      expect(view.state.field(livePreviewField)).toBe(fieldBefore)
+      const after = tableSpec()
+      expect(after).toBeTruthy()
+      expect(widgetOf(after!)).toBe(widgetBefore)
+      expect(view.contentHeight).toBe(heightBefore)
+    } finally {
+      view.destroy()
+      view.dom.remove()
+    }
+  })
+
+  it("reuses the equivalent widget instance when a chunk rebuild covers the block", () => {
     const { view, tableSpec } = mount()
     try {
       const before = tableSpec()
@@ -60,12 +89,13 @@ describe("decoration rebuild preserves equivalent widget identity", () => {
       const widgetBefore = widgetOf(before!)
       const heightBefore = view.contentHeight
 
-      // blockWidget.toDOM 渲染完成后 dispatch 的正是这个 effect。
-      view.dispatch({ effects: measureBlockWidget.of({ pos: before!.from }) })
+      liveDecorationCollectStats.reset()
+      view.dispatch({ effects: liveBuildChunk.of({ from: before!.from, to: before!.to }) })
 
+      expect(liveDecorationCollectStats.calls).toBeGreaterThan(0)
       const after = tableSpec()
       expect(after).toBeTruthy()
-      // 身份不变 = Decoration 不变 = CM 高度图对该块零变更（无估算↔实测振荡）。
+      // Same identity = unchanged Decoration = zero heightmap oscillation.
       expect(widgetOf(after!)).toBe(widgetBefore)
       expect(view.contentHeight).toBe(heightBefore)
     } finally {

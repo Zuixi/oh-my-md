@@ -112,6 +112,16 @@ function renderUpdatePill(
   return null
 }
 
+function CursorModeIndicator(props: { statusStore: EditorStatusStore }) {
+  const { cursor, mode } = useEditorStatus(props.statusStore)
+  return (
+    <>
+      <span>{cursor}</span>
+      <span>{mode}</span>
+    </>
+  )
+}
+
 export function StatusBar(props: {
   statusStore: EditorStatusStore
   /** null = stats are suppressed (safe mode) or pending initial index. */
@@ -129,7 +139,6 @@ export function StatusBar(props: {
   onRevealUpdateBanner?: () => void
 }) {
   const t = useT()
-  const { cursor, mode } = useEditorStatus(props.statusStore)
   const workspaceName = props.workspace
     ? props.workspace.replace(/\\/g, "/").split("/").pop() || t("topbar.workspaceFallback")
     : null
@@ -200,8 +209,7 @@ export function StatusBar(props: {
             : props.statsPending
               ? <span aria-hidden="true">—</span>
               : null}
-        <span>{cursor}</span>
-        <span>{mode}</span>
+        <CursorModeIndicator statusStore={props.statusStore} />
       </div>
     </div>
   )

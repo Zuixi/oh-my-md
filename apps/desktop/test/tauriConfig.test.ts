@@ -214,9 +214,14 @@ describe("platform-specific Rust code", () => {
 
   it("does not compile Unix xattr helpers into Windows release builds", () => {
     const saveRs = readFileSync(resolve(process.cwd(), "src-tauri/src/documents/save.rs"), "utf8")
+    const saveMetaRs = readFileSync(
+      resolve(process.cwd(), "src-tauri/src/documents/save_meta.rs"),
+      "utf8",
+    )
 
     expect(saveRs).not.toContain("#[cfg(not(target_os = \"macos\"))]\nfn is_required_xattr")
-    expect(saveRs).toMatch(
+    expect(saveMetaRs).not.toContain("#[cfg(not(target_os = \"macos\"))]\nfn is_required_xattr")
+    expect(saveMetaRs).toMatch(
       /#\[cfg\(target_os = "macos"\)\]\s+fn metadata_failed/,
     )
   })

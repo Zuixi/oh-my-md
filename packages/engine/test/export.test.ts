@@ -263,6 +263,25 @@ describe("html export", () => {
       expect(html).toContain('<h2 id="ref-heading"><a href="https://ref.example">ref</a> Heading</h2>')
     }
   })
+
+  it("keeps Object.prototype entity names literal without throwing in sync and rich export", async () => {
+    const doc = [
+      "# &toString; Heading",
+      "",
+      "Body &constructor; &valueOf; &hasOwnProperty;",
+      "",
+      "| col |",
+      "|---|",
+      "| &toString; &hasOwnProperty; |",
+    ].join("\n")
+    for (const html of [exportHtml(makeState(doc)), await exportRichHtml(makeState(doc))]) {
+      expect(html).toContain("&amp;toString;")
+      expect(html).toContain("&amp;constructor;")
+      expect(html).toContain("&amp;valueOf;")
+      expect(html).toContain("&amp;hasOwnProperty;")
+      expect(html).not.toContain("[native code]")
+    }
+  })
 })
 
 describe("rich html export", () => {

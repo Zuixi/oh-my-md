@@ -42,7 +42,13 @@ interface SyncSnapshot {
   readonly readOnly: boolean
 }
 
+interface InputAnchorOffset {
+  readonly left: number
+  readonly top: number
+}
+
 const lastSyncSnapshots = new WeakMap<HTMLElement, SyncSnapshot>()
+const lastInputPositions = new WeakMap<HTMLInputElement, InputAnchorOffset>()
 
 export function cellSourceOffsetAt(root: HTMLElement, clientX: number, clientY: number): number | null {
   if (typeof document.elementFromPoint !== "function") return null
@@ -76,6 +82,7 @@ export function freezeEditableTableColumns(cell: HTMLElement): HTMLTableColEleme
 }
 
 export function mountEditableCell(cell: HTMLElement, input: HTMLInputElement): HTMLElement {
+  lastInputPositions.delete(input)
   const projection = document.createElement("div")
   projection.className = "omd-table-cell-view"
   input.style.position = "absolute"
@@ -195,8 +202,13 @@ function positionTableCellInput(cell: HTMLElement, input: HTMLInputElement): voi
   if (!anchor) return
   const cellRect = cell.getBoundingClientRect()
   const anchorRect = anchor.getBoundingClientRect()
-  input.style.left = `${anchorRect.left - cellRect.left}px`
-  input.style.top = `${anchorRect.top - cellRect.top}px`
+  const left = anchorRect.left - cellRect.left
+  const top = anchorRect.top - cellRect.top
+  const prev = lastInputPositions.get(input)
+  if (prev && prev.left === left && prev.top === top) return
+  lastInputPositions.set(input, { left, top })
+  input.style.left = `${left}px`
+  input.style.top = `${top}px`
 }
 
 function nearestOffsetHost(hit: Element, root: HTMLElement): HTMLElement | null {

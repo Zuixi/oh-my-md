@@ -83,8 +83,9 @@ const ICONS = { ...LUCIDE, ...TABLER } as Record<IconName, string>
 
 export const ICON_NAMES = Object.keys(ICONS) as IconName[]
 
-/** 构建内联 SVG 元素（每次新建，调用方可各自挂载）。 */
-export function icon(name: IconName): SVGSVGElement {
+const TEMPLATE_CACHE = new Map<IconName, SVGSVGElement>()
+
+function buildIconTemplate(name: IconName): SVGSVGElement {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
   svg.classList.add("omd-icon")
   svg.setAttribute("viewBox", "0 0 24 24")
@@ -98,4 +99,14 @@ export function icon(name: IconName): SVGSVGElement {
   svg.setAttribute("aria-hidden", "true")
   svg.innerHTML = ICONS[name]
   return svg
+}
+
+/** Build an inline SVG element cloned from a per-icon cached template. */
+export function icon(name: IconName): SVGSVGElement {
+  let template = TEMPLATE_CACHE.get(name)
+  if (!template || template.ownerDocument !== document) {
+    template = buildIconTemplate(name)
+    TEMPLATE_CACHE.set(name, template)
+  }
+  return template.cloneNode(true) as SVGSVGElement
 }

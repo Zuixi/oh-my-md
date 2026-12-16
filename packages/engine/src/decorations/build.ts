@@ -11,12 +11,12 @@ import { blockRules } from "./blocks"
 import type { SyntaxNode } from "@lezer/common"
 import type { DecoSpec } from "./types"
 import {
+  compareDecoSpecs,
   computeMaxInlineSpan,
   mapDecoSpec,
   mapSpecsFast,
   mergeSortedSpecs,
   reconcileSpecs,
-  sortDecoSpecs,
   specsUnchangedInRanges,
   unrepresentableAtPoint,
 } from "./specIndex"
@@ -29,7 +29,6 @@ import {
   subtractRanges,
   type RebuildRange,
 } from "./ranges"
-import { measureBlockWidget } from "./widgetMeasure"
 import { isTableSourceRevealed, revealTableSource } from "../tables/sourceReveal"
 import { editorReferenceContext } from "../semantic/references"
 import { collectOrderedListLabels } from "../lists/ordered"
@@ -45,10 +44,19 @@ export { mergeRanges } from "./ranges"
 export const LIVE_SEED_RADIUS_LINES = 300
 export const LIVE_SEED_RADIUS_CHARS = 120_000
 
-// 单个 liveBuildChunk 的字符上限（2^18）：测试排空与分片驱动共用同一粒度。
-export const LIVE_BUILD_CHUNK_CHARS = 262_144
+// Character cap per `liveBuildChunk` (2^16 = 64 KiB) so each slice stays under the 8 ms driver budget.
+export const LIVE_BUILD_CHUNK_CHARS = 65_536
+
+/** Test/diagnostic counter: how many times `collectDecorationSpecs` ran. */
+export const liveDecorationCollectStats = {
+  calls: 0,
+  reset() {
+    this.calls = 0
+  },
+}
 
 export function collectDecorationSpecs(state: EditorState, from: number, to: number): DecoSpec[] {
+  liveDecorationCollectStats.calls += 1
   const out: DecoSpec[] = []
   const orderedLabels = new Map<number, ReadonlyMap<number, string>>()
   const labelFor = (mark: SyntaxNode): string | null => {
@@ -67,19 +75,22 @@ export function collectDecorationSpecs(state: EditorState, from: number, to: num
       inlineRules(node, state, out)
       // blockRules 返回 true = 产出了覆盖整个节点的块 widget → 跳过子树，
       // 否则子树内的行内装饰会与块 replace 范围重叠，Decoration.set 直接抛错
-      if (blockRules(node, state, out, labelFor)) return false
+      if (blockRules(node, state, out, labelFor, from, to)) return false
     },
   })
-  // 兜底：块 widget 范围内的外层装饰（如 blockquote 行装饰盖住表格）同样冲突，丢弃。
-  // 覆盖判定含换行块替换的边界：点装饰落在 b.to 上属于「替换后的下一行」（行装饰
-  // 挂在行首），不得丢弃 —— 头部 chrome 块替换的 to 恰是首个内容行的行首。
-  const coveredByBlock = (s: DecoSpec) =>
-    blockWidgets.some(b => s.from >= b.from && s.to <= b.to && s.from < b.to)
-  const scoped = out.filter(s => s.from <= to && s.to >= from)
-  const blockWidgets = scoped.filter(s => s.tag.startsWith("widget:block:"))
-  if (!blockWidgets.length) return sortDecoSpecs(scoped)
-  return sortDecoSpecs(scoped.filter(s =>
-    s.tag.startsWith("widget:block:") || !coveredByBlock(s)))
+  // Drop non-block specs covered by a block widget's [from, to) span; point specs at
+  // b.to sit on the following line (e.g. first content line after code-chrome) and stay.
+  const scoped = out.filter(s => s.from <= to && s.to >= from).sort(compareDecoSpecs)
+  let bIdx = 0
+  let maxBlockTo = -1
+  return scoped.filter(s => {
+    if (s.tag.startsWith("widget:block:")) return true
+    while (bIdx < scoped.length && scoped[bIdx].from <= s.from) {
+      const b = scoped[bIdx++]
+      if (b.tag.startsWith("widget:block:") && b.to > maxBlockTo) maxBlockTo = b.to
+    }
+    return !(s.to <= maxBlockTo && s.from < maxBlockTo)
+  })
 }
 
 // 原子区间只收“行中”的内联 replace 类装饰（折叠的语法标记 + 内联 widget，如 checkbox）。
@@ -186,9 +197,9 @@ function rebuildRanges(tr: Transaction) {
   const ranges: RebuildRange[] = []
 
   for (const effect of tr.effects) {
-    if (effect.is(measureBlockWidget)) {
-      ranges.push(expandRange(tr.state, effect.value.pos, effect.value.pos, SELECTION_BLOCKS))
-    } else if (effect.is(revealTableSource)) {
+    // `measureBlockWidget` is intentionally a no-op here: async widgets call
+    // `view.requestMeasure()` directly instead of forcing a block re-parse.
+    if (effect.is(revealTableSource)) {
       const head = tr.newSelection.main.head
       ranges.push(expandRange(tr.state, head, head, SELECTION_BLOCKS))
     }

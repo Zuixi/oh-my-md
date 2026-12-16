@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { forceParsing } from "@codemirror/language"
+import { EditorState } from "@codemirror/state"
+import { EditorView } from "@codemirror/view"
+import { editorExtensions } from "@omd/engine"
 import { describe, expect, it } from "vitest"
 
 const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
@@ -172,5 +176,63 @@ describe("block widget layout", () => {
     expect(svg).toMatch(/\bheight\s*:\s*auto\s*;/)
     const img = declarationBlocks(".editor-host .omd-image").join("\n")
     expect(img).toMatch(/\bmax-width\s*:\s*100%\s*;/)
+  })
+
+  it("avoids :has() inside .editor-host, sidebar width transitions, backdrop-filter on mermaid lightbox, and layout-animating progress keyframes", () => {
+    expect(STYLES_CSS).not.toMatch(/\.editor-host[^\{]*:has\(/)
+    expect(declarationBlocks(".editor-host .omd-table.omd-table-editing table").join("\n")).toMatch(
+      /\btable-layout\s*:\s*fixed\s*;/,
+    )
+    expect(
+      declarationBlocks(".editor-host .omd-mermaid.omd-mermaid-toolbar-open > .omd-block-edit").join("\n"),
+    ).toMatch(/\bdisplay\s*:\s*none\s*;/)
+    expect(
+      declarationBlocks("dialog.media-lightbox.media-lightbox--mermaid::backdrop").join("\n"),
+    ).toMatch(/\bbackdrop-filter\s*:\s*none\s*;/)
+
+    expect(declarationBlocks(".sidebar-primary").join("\n")).not.toMatch(/\btransition\s*:[^;]*\bwidth\b/)
+    expect(declarationBlocks(".sidebar-secondary").join("\n")).not.toMatch(/\btransition\s*:[^;]*\bwidth\b/)
+
+    const keyframes = STYLES_CSS.match(/@keyframes\s+omd-progress-indeterminate\s*\{[\s\S]*?\n\}/)?.[0] ?? ""
+    expect(keyframes).toContain("transform: translateX(")
+    expect(keyframes).not.toMatch(/\bleft\s*:/)
+  })
+
+  it("toggles explicit omd-table-editing and omd-mermaid-has-state-action classes instead of :has()", () => {
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n```mermaid\n\n```\n",
+        selection: { anchor: 0 },
+        extensions: editorExtensions(),
+      }),
+      parent,
+    })
+    forceParsing(view, view.state.doc.length, 10_000)
+
+    try {
+      const tableWrap = parent.querySelector<HTMLElement>(".omd-table")!
+      expect(tableWrap).toBeTruthy()
+      expect(tableWrap.classList.contains("omd-table-editing")).toBe(false)
+
+      const cell = tableWrap.querySelector<HTMLElement>("td")!
+      cell.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }))
+      const input = tableWrap.querySelector<HTMLInputElement>(".omd-table-cell-input")
+      expect(input).toBeTruthy()
+      expect(tableWrap.classList.contains("omd-table-editing")).toBe(true)
+
+      input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+      expect(tableWrap.querySelector(".omd-table-cell-input")).toBeNull()
+      expect(tableWrap.classList.contains("omd-table-editing")).toBe(false)
+
+      const mermaidWrap = parent.querySelector<HTMLElement>(".omd-mermaid")!
+      expect(mermaidWrap).toBeTruthy()
+      expect(mermaidWrap.classList.contains("omd-mermaid-has-state-action")).toBe(true)
+      expect(mermaidWrap.classList.contains("omd-mermaid-toolbar-open")).toBe(false)
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
   })
 })

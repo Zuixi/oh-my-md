@@ -8,6 +8,7 @@ import { blockWidgetSelectionExtension } from "../decorations/blockSelectionLaye
 import { blockMotionKeymap } from "../navigation/blockEntry"
 import { orderedRenumber } from "../lists/ordered"
 import { mermaidWarmupPlugin } from "../decorations/mermaidWarmup"
+import { codeWarmupPlugin } from "../decorations/codeWarmup"
 
 export function livePreviewExt() {
   // decorations via StateField；block widgets 只能走 field。
@@ -25,6 +26,7 @@ export function livePreviewExt() {
     blockMotionKeymap,
     orderedRenumber,
     mermaidWarmupPlugin,
+    codeWarmupPlugin,
   ]
 }
 

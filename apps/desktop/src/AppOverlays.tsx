@@ -1,18 +1,29 @@
+import { lazy } from "react"
 import type { MediaInspectTarget } from "@omd/engine"
-import { AboutDialog } from "./AboutDialog"
 import { CommandPalette } from "./CommandPalette"
+import { LazyDialogBoundary } from "./Dialog"
 import type { AppCommand } from "./commands"
 import type { DesktopServices } from "./desktopServices"
 import type { DocumentOpen, QuickOpenState } from "./documentOpen"
 import type { LogStateView } from "./logging"
-import { MediaLightbox } from "./MediaLightbox"
 import { OpeningOverlay } from "./OpeningOverlay"
 import { QuickOpenModal } from "./QuickOpenModal"
-import { SettingsModal } from "./SettingsModal"
 import type { UserSettings } from "./settings"
 import type { UpdateUiStatus } from "./updateCoordinator"
 import type { SnapshotHistory } from "./useSnapshotHistory"
-import { VersionHistoryModal } from "./VersionHistoryModal"
+
+const AboutDialog = lazy(() =>
+  import("./AboutDialog").then(m => ({ default: m.AboutDialog })),
+)
+const MediaLightbox = lazy(() =>
+  import("./MediaLightbox").then(m => ({ default: m.MediaLightbox })),
+)
+const SettingsModal = lazy(() =>
+  import("./SettingsModal").then(m => ({ default: m.SettingsModal })),
+)
+const VersionHistoryModal = lazy(() =>
+  import("./VersionHistoryModal").then(m => ({ default: m.VersionHistoryModal })),
+)
 
 /**
  * Modal layer: the opening overlay, command palette, quick open, version
@@ -68,35 +79,49 @@ export function AppOverlays(props: {
         />
       ) : null}
       {history.state.open ? (
-        <VersionHistoryModal
-          path={history.state.path}
-          entries={history.state.entries}
-          loading={history.state.loading}
-          onRestore={history.restoreCopy}
-          onRestoreInPlace={history.restoreInPlace}
-          onClear={history.clear}
-          onClose={history.close}
-        />
+        <LazyDialogBoundary onClose={history.close}>
+          <VersionHistoryModal
+            path={history.state.path}
+            entries={history.state.entries}
+            loading={history.state.loading}
+            onRestore={history.restoreCopy}
+            onRestoreInPlace={history.restoreInPlace}
+            onClear={history.clear}
+            onClose={history.close}
+          />
+        </LazyDialogBoundary>
       ) : null}
-      <SettingsModal
-        isOpen={props.settingsOpen}
-        settings={props.settings}
-        onSave={props.onSaveSettings}
-        onClose={props.onCloseSettings}
-        listSystemFonts={props.services.listSystemFonts}
-        logState={props.logState}
-        openUrl={url => { void props.services.openExternal?.(url) }}
-        onRestartToApplyLogging={props.onRestartForLogging}
-        getAppVersion={props.services.appVersion}
-        updateStatus={props.updateStatus}
-        onCheckForUpdates={props.onCheckForUpdates}
-      />
-      <AboutDialog
-        isOpen={props.aboutOpen}
-        services={props.services}
-        onClose={props.onCloseAbout}
-      />
-      <MediaLightbox target={props.lightboxTarget} onClose={props.onCloseLightbox} />
+      {props.settingsOpen ? (
+        <LazyDialogBoundary onClose={props.onCloseSettings}>
+          <SettingsModal
+            isOpen={props.settingsOpen}
+            settings={props.settings}
+            onSave={props.onSaveSettings}
+            onClose={props.onCloseSettings}
+            listSystemFonts={props.services.listSystemFonts}
+            logState={props.logState}
+            openUrl={url => { void props.services.openExternal?.(url) }}
+            onRestartToApplyLogging={props.onRestartForLogging}
+            getAppVersion={props.services.appVersion}
+            updateStatus={props.updateStatus}
+            onCheckForUpdates={props.onCheckForUpdates}
+          />
+        </LazyDialogBoundary>
+      ) : null}
+      {props.aboutOpen ? (
+        <LazyDialogBoundary onClose={props.onCloseAbout}>
+          <AboutDialog
+            isOpen={props.aboutOpen}
+            services={props.services}
+            onClose={props.onCloseAbout}
+          />
+        </LazyDialogBoundary>
+      ) : null}
+      {props.lightboxTarget !== null ? (
+        <LazyDialogBoundary onClose={props.onCloseLightbox}>
+          <MediaLightbox target={props.lightboxTarget} onClose={props.onCloseLightbox} />
+        </LazyDialogBoundary>
+      ) : null}
     </>
   )
 }

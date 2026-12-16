@@ -3,20 +3,80 @@ import { EditorView, WidgetType } from "@codemirror/view"
 import { BoundedLru } from "../../cache/boundedLru"
 import { isInspectPointerEvent, mediaInspectHandler, trackInspectClick } from "../mediaInspect"
 
-interface ImageDimensions {
+export interface ImageDimensions {
   readonly width: number
   readonly height: number
 }
 
 const IMAGE_DIMS_CACHE_MAX_ENTRIES = 512
-const imageDimensionsCache = new BoundedLru<string, ImageDimensions>({
+export const MAX_IMAGE_CACHE_KEY_CHARS = 2048
+const IMAGE_DIMS_CACHE_MAX_BYTES = 256 * 1024
+const IMAGE_ENTRY_FIXED_BYTES = 64
+const DATA_URI_RE = /^\s*data:/i
+
+interface CachedImageDimensionsEntry {
+  readonly dims: ImageDimensions
+  readonly bytes: number
+}
+
+const imageDimensionsCache = new BoundedLru<string, CachedImageDimensionsEntry>({
   maxEntries: IMAGE_DIMS_CACHE_MAX_ENTRIES,
-  maxSize: IMAGE_DIMS_CACHE_MAX_ENTRIES,
-  sizeOf: () => 1,
+  maxSize: IMAGE_DIMS_CACHE_MAX_BYTES,
+  sizeOf: entry => entry.bytes,
 })
+
+function isCacheableImageKey(resolvedSrc: string): boolean {
+  return resolvedSrc.length > 0
+    && resolvedSrc.length <= MAX_IMAGE_CACHE_KEY_CHARS
+    && !DATA_URI_RE.test(resolvedSrc)
+}
 
 export function clearImageDimensionsCacheForTest(): void {
   imageDimensionsCache.clear()
+}
+
+/** Return cached natural dimensions for `resolvedSrc` without changing LRU order. */
+export function peekCachedImageDimensions(resolvedSrc: string): ImageDimensions | undefined {
+  if (!isCacheableImageKey(resolvedSrc)) return undefined
+  return imageDimensionsCache.peek(resolvedSrc)?.dims
+}
+
+/**
+ * Configure decode/lazy hints, cached aspect-ratio dimensions, and load/error
+ * handlers before assigning `img.src` so synchronous or cached loads never miss
+ * them and CM6 avoids late heightmap jumps.
+ */
+export function applyCachedImageAttributes(
+  img: HTMLImageElement,
+  resolvedSrc: string,
+  onLoad?: () => void,
+  onError?: () => void,
+): void {
+  img.decoding = "async"
+  img.loading = "lazy"
+  const cacheable = isCacheableImageKey(resolvedSrc)
+  const cachedDims = cacheable ? imageDimensionsCache.get(resolvedSrc)?.dims : undefined
+  if (cachedDims) {
+    img.width = cachedDims.width
+    img.height = cachedDims.height
+  }
+  img.onload = () => {
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      if (img.width !== img.naturalWidth) img.width = img.naturalWidth
+      if (img.height !== img.naturalHeight) img.height = img.naturalHeight
+      if (cacheable) {
+        imageDimensionsCache.set(resolvedSrc, {
+          dims: { width: img.naturalWidth, height: img.naturalHeight },
+          bytes: resolvedSrc.length * 2 + IMAGE_ENTRY_FIXED_BYTES,
+        })
+      }
+    }
+    onLoad?.()
+  }
+  img.onerror = () => {
+    onError?.()
+  }
+  img.src = resolvedSrc
 }
 
 // 引擎不猜路径解析规则（http/data/相对路径/convertFileSrc 都是宿主的事），
@@ -53,30 +113,11 @@ export class ImageWidget extends WidgetType {
     const wrap = document.createElement("span")
     wrap.className = "omd-image-wrap"
     const img = document.createElement("img")
-    img.src = this.resolvedSrc
     img.alt = this.alt
     if (this.title) img.title = this.title
     img.className = "omd-image"
-    // Async decode keeps the bitmap off the frame CM measures in, so the block height only
-    // settles when the image arrives: ask for a re-measure from that callback.
-    img.decoding = "async"
-    const cachedDims = imageDimensionsCache.get(this.resolvedSrc)
-    if (cachedDims) {
-      img.width = cachedDims.width
-      img.height = cachedDims.height
-    }
     wrap.appendChild(img)
     this.currentDom = wrap
-    img.onload = () => {
-      if (wrap !== this.currentDom || !wrap.isConnected) return
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        imageDimensionsCache.set(this.resolvedSrc, {
-          width: img.naturalWidth,
-          height: img.naturalHeight,
-        })
-      }
-      if (typeof view?.requestMeasure === "function") view.requestMeasure()
-    }
     img.addEventListener("mousedown", event => {
       if (!isInspectPointerEvent(event)) return
       const handler = view.state?.facet(mediaInspectHandler) ?? null
@@ -101,16 +142,24 @@ export class ImageWidget extends WidgetType {
         })
       })
     })
-    img.onerror = () => {
-      if (wrap !== this.currentDom || !wrap.isConnected) return
-      const label = view.state.facet(imageBrokenLabel)(this.src)
-      const span = Object.assign(document.createElement("span"), {
-        className: "omd-image-broken", textContent: label,
-      })
-      img.replaceWith(span)
-      // The broken label replaces an unsized <img>: re-measure where the swap happened.
-      if (wrap.isConnected && typeof view?.requestMeasure === "function") view.requestMeasure()
-    }
+    applyCachedImageAttributes(
+      img,
+      this.resolvedSrc,
+      () => {
+        if (wrap !== this.currentDom || !wrap.isConnected) return
+        if (typeof view?.requestMeasure === "function") view.requestMeasure()
+      },
+      () => {
+        if (wrap !== this.currentDom || !wrap.isConnected) return
+        const label = view.state.facet(imageBrokenLabel)(this.src)
+        const span = Object.assign(document.createElement("span"), {
+          className: "omd-image-broken", textContent: label,
+        })
+        img.replaceWith(span)
+        // The broken label replaces an unsized <img>: re-measure where the swap happened.
+        if (wrap.isConnected && typeof view?.requestMeasure === "function") view.requestMeasure()
+      },
+    )
     return wrap
   }
   destroy(dom: HTMLElement) {

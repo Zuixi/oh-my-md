@@ -1,126 +1,33 @@
-import { EditorView, keymap, WidgetType } from "@codemirror/view"
-import {
-  Annotation,
-  EditorState,
-  Prec,
-  type EditorSelection,
-  type Extension,
-  type Text,
-} from "@codemirror/state"
-import { HighlightStyle, StreamLanguage, syntaxHighlighting, syntaxTree } from "@codemirror/language"
-import { tags } from "@lezer/highlight"
-import { stex } from "@codemirror/legacy-modes/mode/stex"
-import { defaultKeymap, history, historyField, historyKeymap, isolateHistory, undo } from "@codemirror/commands"
+import { EditorView, WidgetType } from "@codemirror/view"
+import { Annotation, type EditorSelection, type Text } from "@codemirror/state"
+import { syntaxTree } from "@codemirror/language"
+import { historyField, isolateHistory, undo } from "@codemirror/commands"
 import type { SyntaxNode } from "@lezer/common"
 import { BlockWidget, applyBlockEmbed } from "../blockWidget"
-import { MATH_BLOCK_ESTIMATE_PX } from "../widgetHeights"
 import { blockWidgetRange, registerBlockWidget, unregisterBlockWidget } from "../blockSelectionOverlay"
 import { withinRenderBudget } from "../renderBudget"
 import { mathEditorTexOf, mathTexOf, rebuildMathSrc } from "../../semantic/math"
-import { createMathHtmlCache } from "../../export/mathHtmlCache"
+import { clickRatioOffset, createMathPopupEditor, isolatePopupEvents } from "../../math/popupEditor"
+import {
+  enqueueColdInlineMath,
+  estimateMathBlockHeightPx,
+  getCachedMathHtmlForDom,
+  isKatexDomReady,
+  renderCachedMathWithKatex,
+  renderMathForDom,
+  renderMathForDomSync,
+  scheduleMathHeightCapture,
+} from "../../math/service"
 
 export { mathEditorTexOf, mathTexOf, rebuildMathSrc }
 
-// stex 流式语法把控制序列（\frac 等）标为 "tag"（StreamLanguage 映射成 tags.tagName），
-// 注释/括号/字符串各有标准 tag。颜色复用桌面侧已有的 --omd-syn-* 双主题 token
-// （与代码编辑态同一视觉语言，token 契约由 blockWidgetLayout.test.ts 守护）。
-const LATEX_HIGHLIGHT = HighlightStyle.define([
-  { tag: [tags.tagName, tags.keyword], color: "var(--omd-syn-keyword)" },
-  { tag: tags.comment, color: "var(--omd-syn-comment)", fontStyle: "italic" },
-  { tag: tags.bracket, color: "var(--omd-syn-punctuation)" },
-  { tag: tags.string, color: "var(--omd-syn-string)" },
-  { tag: tags.atom, color: "var(--omd-syn-number)" },
-])
-
-// LaTeX 源码几乎不需要制表符；不绑定 Tab 会走浏览器默认焦点导航，
-// blur 导致弹窗被误关（textarea 时代就有这个坑）。
-const POPUP_TAB_SPACES = "  "
-
-function latexPopupExtensions(close: () => void, refocusOuter: () => void): Extension[] {
-  return [
-    StreamLanguage.define(stex),
-    syntaxHighlighting(LATEX_HIGHLIGHT, { fallback: true }),
-    EditorView.lineWrapping,
-    // 弹窗内自带 defaultKeymap + undo/redo：事件被屏蔽后外层键映射收不到
-    // 快捷键，内层独立承载光标移动、删除与 Cmd+Z。
-    history(),
-    keymap.of([...defaultKeymap, ...historyKeymap]),
-    Prec.highest(keymap.of([
-      {
-        key: "Escape",
-        run: () => { close(); refocusOuter(); return true },
-      },
-      {
-        key: "Mod-Enter",
-        run: () => { close(); refocusOuter(); return true },
-      },
-      {
-        key: "Shift-Enter",
-        run: () => { close(); refocusOuter(); return true },
-      },
-      {
-        key: "Tab",
-        run: v => { v.dispatch(v.state.replaceSelection(POPUP_TAB_SPACES)); return true },
-      },
-    ])),
-  ]
-}
-
-/**
- * Maps a click coordinate inside the rendered math preview to a TeX offset.
- * Falls back to `tex.length` when layout geometry is unavailable (`rect.width <= 0`)
- * so users can immediately append or backspace.
- */
-function clickRatioOffset(
-  tex: string,
-  container: Element | null,
-  event?: MouseEvent,
-): number {
-  if (!event || !container) return tex.length
-  const inner = container.querySelector(".katex-html, .katex")
-  const innerRect = inner?.getBoundingClientRect()
-  const rect = innerRect && innerRect.width > 0 ? innerRect : container.getBoundingClientRect()
-  if (rect.width <= 0) return tex.length
-  const rx = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-  const lines = tex.split("\n")
-  if (lines.length <= 1 || rect.height <= 0) {
-    return Math.round(rx * tex.length)
-  }
-  const ry = Math.min(0.999, Math.max(0, (event.clientY - rect.top) / rect.height))
-  const lineIdx = Math.min(lines.length - 1, Math.floor(ry * lines.length))
-  let offset = 0
-  for (let i = 0; i < lineIdx; i++) offset += lines[i].length + 1
-  return offset + Math.round(rx * lines[lineIdx].length)
-}
-
-const POPUP_STOP_EVENTS = [
-  "mousedown",
-  "mouseup",
-  "click",
-  "dblclick",
-  "contextmenu",
-  "keydown",
-  "keyup",
-  "keypress",
-  "input",
-  "beforeinput",
-  "paste",
-  "copy",
-  "cut",
-  "drop",
-  "compositionstart",
-  "compositionupdate",
-  "compositionend",
-] as const
-
-function isolatePopupEvents(popup: HTMLElement): void {
-  const stop = (e: Event) => { e.stopPropagation() }
-  for (const type of POPUP_STOP_EVENTS) {
-    popup.addEventListener(type, stop)
-  }
-}
 const mathPopupOuterSync = Annotation.define<boolean>()
 const mathPopupExternalSync = Annotation.define<boolean>()
+
+// Live owner lookup for reused wrap DOM across pass-1 `updateDOM` rotations so
+// long-lived DOM listeners (wrap click, edit button, popup editor updates) always
+// target the active `MathBlockWidget` instance rather than the initial instance.
+const mathDomOwner = new WeakMap<HTMLElement, MathBlockWidget>()
 
 interface MathPopupSession {
   baselineSrc: string
@@ -138,6 +45,7 @@ type MathPopupHost = HTMLElement & {
   __omdMathResizeObs?: ResizeObserver
   __omdMathSession?: MathPopupSession
 }
+
 const popupHostOf = (root: Element | null): MathPopupHost | null => (
   root?.classList.contains("omd-math-popup")
     ? (root as MathPopupHost)
@@ -152,50 +60,14 @@ function disconnectPopupResizeObserver(root: Element | null) {
   if (popup) popup.__omdMathResizeObs = undefined
 }
 
-// KaTeX stays a lazy chunk, but the resolved module and its HTML are session state: once
-// either is warm, toDOM projects markup directly (no placeholder flash, no reflow).
-const mathHtmlCache = createMathHtmlCache()
-let katexInstance: typeof import("katex")["default"] | null = null
-let katexLoadPromise: Promise<typeof import("katex")["default"]> | null = null
-
-function loadKatex(): Promise<typeof import("katex")["default"]> {
-  return katexInstance ? Promise.resolve(katexInstance) : katexLoadPromise ??= import("katex").then(
-    m => { katexInstance = m.default; return m.default },
-    err => { katexLoadPromise = null; throw err },   // transient chunk failure may retry
-  )
-}
-
-function cachedMathHtml(tex: string, displayMode: boolean, throwOnError: boolean): string | null {
-  const key = `${displayMode ? "B" : "I"}:${throwOnError ? "1" : "0"}:${tex}`
-  return mathHtmlCache.get(key) ?? null
-}
-
-/** Synchronous projection when KaTeX is warm; null = cold, the caller keeps its placeholder. */
-function renderMathHtmlSync(tex: string, displayMode: boolean, throwOnError: boolean): string | null {
-  const key = `${displayMode ? "B" : "I"}:${throwOnError ? "1" : "0"}:${tex}`
-  const cached = mathHtmlCache.get(key)
-  if (cached !== undefined) return cached
-  if (!katexInstance) return null
-  // Only successful renders are cached; a throw degrades to source at the caller.
-  const html = katexInstance.renderToString(tex, { displayMode, throwOnError })
-  mathHtmlCache.set(key, html)
-  return html
-}
-
-// Shared async path (cold start, live edits): writes through the same cache the sync path reads.
-async function renderMath(el: HTMLElement, tex: string, displayMode: boolean, isActive: () => boolean, throwOnError = true) {
-  await loadKatex()
-  const html = renderMathHtmlSync(tex, displayMode, throwOnError)
-  if (!isActive()) return
-  if (html === null) throw new Error("katex module did not resolve")
-  el.innerHTML = html
-}
-
 export class MathBlockWidget extends BlockWidget {
+  private currentView: EditorView | undefined
+
   protected get cssClass() { return "omd-math" }
 
-  // 滚动性能：display 数学通常 ~2 行，缺省一行行高估算偏小（见 widgetHeights.ts）。
-  override get estimatedHeight() { return MATH_BLOCK_ESTIMATE_PX }
+  override get estimatedHeight() {
+    return estimateMathBlockHeightPx(mathTexOf(this.src))
+  }
 
   eq(other: MathBlockWidget) {
     // CM reuse contract: pass-0 uses eq and reuses DOM WITHOUT calling updateDOM.
@@ -208,10 +80,19 @@ export class MathBlockWidget extends BlockWidget {
       && this.embed.quoteInList === other.embed.quoteInList
   }
 
+  override toDOM(view: EditorView) {
+    this.currentView = view
+    const wrap = super.toDOM(view)
+    mathDomOwner.set(wrap, this)
+    return wrap
+  }
+
   updateDOM(dom: HTMLElement, view: EditorView, from: MathBlockWidget): boolean {
     const body = dom.querySelector<HTMLElement>(".omd-block-body")
     if (!body) return false
     this.activateDom(dom)
+    this.currentView = view
+    mathDomOwner.set(dom, this)
     if (from && from !== this) unregisterBlockWidget(from)
     registerBlockWidget(this, dom, view)
     // Sync embed classes/depth onto the reused DOM before updating source content.
@@ -248,6 +129,9 @@ export class MathBlockWidget extends BlockWidget {
     // A discarded wrap (e.g. the caret entering the block) never runs close(), so the
     // popup's listeners, observer, inner editor, and queued preview frame must be released here.
     const host = (dom ?? this.currentDom) as (HTMLElement & { __omdMathRaf?: number }) | undefined
+    if (host && mathDomOwner.get(host) === this) {
+      mathDomOwner.delete(host)
+    }
     if (host?.__omdMathRaf) {
       cancelAnimationFrame(host.__omdMathRaf)
       host.__omdMathRaf = 0
@@ -261,6 +145,7 @@ export class MathBlockWidget extends BlockWidget {
       popupEditorOf(target)?.destroy()
     }
     super.destroy(dom)
+    if (!this.isActive()) this.currentView = undefined
   }
 
   private schedulePreview(dom: HTMLElement, body: HTMLElement, view: EditorView, tex = mathTexOf(this.src)) {
@@ -269,13 +154,34 @@ export class MathBlockWidget extends BlockWidget {
     host.__omdMathRaf = requestAnimationFrame(() => {
       host.__omdMathRaf = 0
       if (!this.isActive(body) || !body.isConnected) return
-      renderMath(body, tex, true, () => this.isActive(body) && body.isConnected, false)
-        .then(() => { if (this.isActive(body) && body.isConnected) view.requestMeasure() })
+      const trimmed = tex.trim()
+      renderMathForDom(body, trimmed, true, () => this.isActive(body) && body.isConnected, {
+        allowErrorFallback: true,
+      })
+        .then(valid => {
+          if (!this.isActive(body) || !body.isConnected) return
+          if (valid) {
+            scheduleMathHeightCapture(dom, trimmed, view, () => this.isActive(body))
+          }
+          view.requestMeasure()
+        })
         .catch(() => { /* Keep previous preview while editing invalid TeX */ })
     })
   }
 
   protected enterSourceOnClick() { return false }
+
+  protected override clickPos(view: EditorView, _event: MouseEvent, wrap: HTMLElement): number {
+    const owner = mathDomOwner.get(wrap) ?? this
+    const activeView = owner.currentView ?? view
+    const range = owner.liveRange(activeView, wrap) ?? blockWidgetRange(owner, activeView, wrap)
+    if (range) return range.from
+    if (activeView && typeof activeView.posAtDOM === "function"
+      && (!activeView.dom || activeView.dom.contains(wrap))) {
+      try { return activeView.posAtDOM(wrap) } catch { /* detached */ }
+    }
+    return owner.pos
+  }
 
   protected nativePointerInteraction(event: MouseEvent) {
     return event.target instanceof Element
@@ -289,13 +195,18 @@ export class MathBlockWidget extends BlockWidget {
       || event.type === "click"
       || event.type === "focusin" || event.type === "focusout"
       || event.type === "focus" || event.type === "blur"
-      // 内层编辑器是 contenteditable，中文输入走 composition 事件族，
-      // 不屏蔽会漏进外层 CM 的输入状态机
+      // Inner editor is contenteditable: Chinese IME emits composition events
+      // that would leak into the outer CodeMirror input state machine if not ignored.
       || event.type === "compositionstart" || event.type === "compositionupdate"
       || event.type === "compositionend"
   }
 
   protected onWrapClick(view: EditorView, wrap: HTMLElement, event?: MouseEvent) {
+    const owner = mathDomOwner.get(wrap) ?? this
+    owner.openPopup(owner.currentView ?? view, wrap, event)
+  }
+
+  private openPopup(view: EditorView, wrap: HTMLElement, event?: MouseEvent) {
     if (view.state.readOnly) { view.focus(); return }
     const body = wrap.querySelector<HTMLElement>(".omd-block-body")
     const existing = popupEditorOf(wrap)
@@ -306,6 +217,8 @@ export class MathBlockWidget extends BlockWidget {
       existing.focus()
       return
     }
+    const resolveOwner = () => mathDomOwner.get(wrap) ?? this
+    const resolveView = () => resolveOwner().currentView ?? view
     const range = this.liveRange(view, wrap) ?? blockWidgetRange(this, view, wrap)
     const baselineSrc = range ? view.state.sliceDoc(range.from, range.to) : this.src
     const initialTex = mathEditorTexOf(baselineSrc)
@@ -320,6 +233,7 @@ export class MathBlockWidget extends BlockWidget {
     let inner: EditorView
     let closed = false
     let pointerInPopup = false
+    let popupComposing = false
     const win = popup.ownerDocument.defaultView ?? window
     const clearPointerInPopup = () => { pointerInPopup = false }
     const session: MathPopupSession = {
@@ -340,31 +254,35 @@ export class MathBlockWidget extends BlockWidget {
       disconnectPopupResizeObserver(popup)
       inner.destroy()
       popup.remove()
+      const activeView = resolveView()
       if (
         isolateOuter
         && session.sessionEntryOnTop
-        && view.dom.isConnected
-        && view.state.field(historyField, false) !== undefined
+        && activeView.dom?.isConnected
+        && activeView.state.field(historyField, false) !== undefined
       ) {
-        view.dispatch({ annotations: [isolateHistory.of("before"), mathPopupOuterSync.of(true)] })
+        activeView.dispatch({ annotations: [isolateHistory.of("before"), mathPopupOuterSync.of(true)] })
       }
     }
-    inner = new EditorView({
+    inner = createMathPopupEditor({
       parent: host,
-      state: EditorState.create({
-        doc: initialTex,
-        extensions: [
-          latexPopupExtensions(() => close(true), () => view.focus()),
-          EditorView.updateListener.of(u => {
-            if (!u.docChanged || u.transactions.every(tr => tr.annotation(mathPopupExternalSync))) return
-            this.applyDraft(view, wrap, u.state.doc.toString(), session)
-          }),
-        ],
-      }),
+      popup,
+      initialTex,
+      onClose: () => close(true),
+      onRefocusOuter: () => resolveView().focus(),
+      onUpdate: u => {
+        if (!u.docChanged || u.transactions.every(tr => tr.annotation(mathPopupExternalSync))) return
+        const activeOwner = resolveOwner()
+        activeOwner.applyDraft(activeOwner.currentView ?? view, wrap, u.state.doc.toString(), session)
+      },
+      isClosed: () => closed,
+      isComposing: () => popupComposing,
     })
     popup.__omdMathPopupView = inner
     popup.__omdMathSession = session
     popup.addEventListener("pointerdown", () => { pointerInPopup = true }, true)
+    popup.addEventListener("compositionstart", () => { popupComposing = true }, true)
+    popup.addEventListener("compositionend", () => { popupComposing = false }, true)
     win.addEventListener("pointerup", clearPointerInPopup, true)
     win.addEventListener("pointercancel", clearPointerInPopup, true)
     popup.addEventListener("focusout", e => {
@@ -379,7 +297,7 @@ export class MathBlockWidget extends BlockWidget {
     })
     // Guarded: minimal DOM hosts (headless tests) may not implement ResizeObserver.
     if (typeof ResizeObserver !== "undefined") {
-      const obs = new ResizeObserver(() => view.requestMeasure())
+      const obs = new ResizeObserver(() => resolveView().requestMeasure())
       popup.__omdMathResizeObs = obs
       obs.observe(popup)
     }
@@ -391,7 +309,7 @@ export class MathBlockWidget extends BlockWidget {
   }
 
   private applyDraft(view: EditorView, wrap: HTMLElement, tex: string, session: MathPopupSession) {
-    if (view.state.readOnly) return
+    if (!view?.state || view.state.readOnly) return
     const range = this.liveRange(view, wrap) ?? blockWidgetRange(this, view, wrap)
     if (!range) return
     const src = view.state.sliceDoc(range.from, range.to)
@@ -435,36 +353,38 @@ export class MathBlockWidget extends BlockWidget {
   }
 
   private liveRange(view: EditorView, wrap: HTMLElement): { from: number; to: number } | null {
+    if (!view?.state || typeof view.posAtDOM !== "function") return null
+    if (view.dom && !view.dom.contains(wrap)) return null
     let pos: number
     try { pos = view.posAtDOM(wrap) } catch { return null }
     let node: SyntaxNode | null = syntaxTree(view.state).resolve(pos, 1)
     while (node && node.name !== "MathBlock") node = node.parent
     if (!node) return null
-    // 语法树可能滞后于文档（弹窗 dispatch→回写→外层重入重建的时序）：旧节点范围
-    // 切新文档会得到畸形片段（如 "$$\n  x+y"，strip+trim 后错成 "x+y" 回滚输入）。
-    // 形状校验失败一律按“解析不到”处理，交给调用方的“不猜”护栏。
+    // The syntax tree can lag behind the doc during popup write-back; fail closed on shape mismatch.
     const src = view.state.sliceDoc(node.from, node.to)
     if (!src.startsWith("$$") || !src.endsWith("$$")) return null
     return { from: node.from, to: node.to }
   }
 
-  protected override renderPlaceholder(el: HTMLElement, view: EditorView): boolean {
+  protected override renderPlaceholder(el: HTMLElement, view: EditorView, wrap?: HTMLElement): boolean {
     const tex = mathTexOf(this.src)
     // True LRU cache hits complete synchronously even outside the render budget.
-    const cached = cachedMathHtml(tex, true, true)
+    const cached = getCachedMathHtmlForDom(tex, true)
     if (cached !== null) {
       el.innerHTML = cached
       el.dataset.omdRender = "katex"
+      scheduleMathHeightCapture(wrap, tex, view, () => this.isActive(el))
       return true
     }
     // Uncached KaTeX renders must respect the block render budget so offscreen
     // blocks in safe mode stay deferred instead of running renderToString eagerly.
-    if (katexInstance && withinRenderBudget(view, this.pos)) {
+    if (isKatexDomReady() && withinRenderBudget(view, this.pos)) {
       try {
-        const html = renderMathHtmlSync(tex, true, true)
+        const html = renderMathForDomSync(tex, true)
         if (html !== null) {
           el.innerHTML = html
           el.dataset.omdRender = "katex"
+          scheduleMathHeightCapture(wrap, tex, view, () => this.isActive(el))
           return true
         }
       } catch { /* invalid TeX: renderInto reports it through the error fallback */ }
@@ -480,9 +400,16 @@ export class MathBlockWidget extends BlockWidget {
   protected renderInto(el: HTMLElement) {
     // renderPlaceholder may already have committed KaTeX HTML synchronously.
     if (el.dataset.omdRender === "katex") return undefined
-    return renderMath(el, mathTexOf(this.src), true, () => this.isActive(el))
-      .then(() => { el.dataset.omdRender = "katex" })
+    const tex = mathTexOf(this.src)
+    return renderMathForDom(el, tex, true, () => this.isActive(el))
+      .then(rendered => {
+        if (!rendered || !this.isActive(el)) return false
+        el.dataset.omdRender = "katex"
+        scheduleMathHeightCapture(this.currentDom, tex, this.currentView, () => this.isActive(el))
+        return true
+      })
       .catch(err => {
+        if (!this.isActive(el)) return false
         el.dataset.omdRender = "error"
         console.debug(`[omd] math render failed: ${err instanceof Error ? err.message : err}`)
         throw err
@@ -518,23 +445,35 @@ export class InlineMathWidget extends WidgetType {
       view.focus()
     })
     try {
-      const html = renderMathHtmlSync(this.tex, false, true)
-      if (html !== null) { el.innerHTML = html; return el }
+      const html = renderMathForDomSync(this.tex, false)
+      if (html !== null) {
+        el.innerHTML = html
+        el.dataset.omdMathState = "rendered"
+        return el
+      }
     } catch {
       el.textContent = `$${this.tex}$`   // warm KaTeX + invalid TeX: degrade in-frame
+      el.dataset.omdMathState = "error"
       return el
     }
-    renderMath(el, this.tex, false, () => this.currentDom === el)
-      .then(() => {
-        if (this.currentDom === el && el.isConnected && typeof view?.requestMeasure === "function") {
-          view.requestMeasure()
-        }
-      })
-      .catch(() => {
-        if (this.currentDom !== el) return
+    el.textContent = `$${this.tex}$`
+    el.dataset.omdMathState = "pending"
+    enqueueColdInlineMath(view, katex => {
+      if (this.currentDom !== el) return false
+      if (!katex) {
         el.textContent = `$${this.tex}$`
-        if (el.isConnected && typeof view?.requestMeasure === "function") view.requestMeasure()
-      })
+        el.dataset.omdMathState = "error"
+        return el.isConnected
+      }
+      try {
+        el.innerHTML = renderCachedMathWithKatex(katex, this.tex, false)
+        el.dataset.omdMathState = "rendered"
+      } catch {
+        el.textContent = `$${this.tex}$`
+        el.dataset.omdMathState = "error"
+      }
+      return el.isConnected
+    })
     return el
   }
 

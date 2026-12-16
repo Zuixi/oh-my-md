@@ -4,7 +4,7 @@
 //! which is what keeps text and vector math crisp on 4K/Retina displays. The
 //! shared host owns window creation, readiness polling, clamping and cleanup.
 
-use super::export_host;
+use super::export_host::{self, Reply};
 use crate::export::{ExportFormat, ExportSpec, Probe, RenderOutput, PROBE_SCRIPT};
 use base64::Engine;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -19,7 +19,7 @@ mod pdf_windows;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
-/// `with_core`'s error when WebView2 does not answer within the timeout.
+/// `with_core` / `with_core_async` error when WebView2 does not answer within the timeout.
 const CALLBACK_TIMED_OUT: &str = "webview callback timed out";
 
 pub(crate) async fn render(
@@ -31,12 +31,55 @@ pub(crate) async fn render(
     page: crate::export::export_page::PageSetup,
 ) -> Result<RenderOutput, String> {
     let capture: export_host::CaptureFn = match format {
-        ExportFormat::Pdf => Box::new(move |window, _, _| pdf_windows::print_pdf(window, &page)),
+        ExportFormat::Pdf => Box::new(move |window, _, _| {
+            let page = page.clone();
+            Box::pin(async move {
+                tauri::async_runtime::spawn_blocking(move || pdf_windows::print_pdf(&window, &page))
+                    .await
+                    .map_err(|error| format!("PDF print task failed: {error}"))?
+            })
+        }),
         ExportFormat::Png => Box::new(capture_png),
     };
     export_host::render_with_window(app, html, spec, format, probe, capture, cancel).await
 }
 
+async fn with_core_async<T: Send + 'static>(
+    window: &WebviewWindow,
+    timeout: Duration,
+    f: impl FnOnce(&ICoreWebView2, Reply<T>) -> Result<(), String> + Send + 'static,
+) -> Result<T, String> {
+    let (reply, rx) = Reply::new();
+    let error_reply = reply.clone();
+    window
+        .with_webview(move |platform| {
+            let result = (|| {
+                let controller = platform.controller();
+                let core =
+                    unsafe { controller.CoreWebView2() }.map_err(|error| error.to_string())?;
+                f(&core, reply)
+            })();
+            if let Err(error) = result {
+                error_reply.send(Err(error));
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => {
+            #[cfg(feature = "export-smoke")]
+            eprintln!("[export-smoke] with_core_async dropped");
+            Err("webview callback was dropped before running".to_string())
+        }
+        Err(_) => {
+            #[cfg(feature = "export-smoke")]
+            eprintln!("[export-smoke] with_core_async timeout");
+            Err(CALLBACK_TIMED_OUT.to_string())
+        }
+    }
+}
+
+/// Synchronous wrapper kept for `export_pdf_windows::print_pdf`, which runs inside `spawn_blocking`.
 fn with_core<T: Send + 'static>(
     window: &WebviewWindow,
     timeout: Duration,
@@ -46,8 +89,8 @@ fn with_core<T: Send + 'static>(
 ) -> Result<T, String> {
     let (tx, rx) = mpsc::channel();
     let error_tx = tx.clone();
-    // Call from the worker: `with_webview` posts the closure to the event loop.
-    // Blocking inside that closure would deadlock WebView2 completions.
+    // Call from the blocking pool: `with_webview` posts the closure to the event
+    // loop. Blocking inside that closure would deadlock WebView2 completions.
     window
         .with_webview(move |platform| {
             let result = (|| {
@@ -76,38 +119,49 @@ fn with_core<T: Send + 'static>(
     }
 }
 
-fn probe(window: &WebviewWindow) -> Result<Option<Probe>, String> {
-    let raw: String = with_core(window, PROBE_TIMEOUT, |core, tx| {
-        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, result| {
-            let _ = tx.send(Ok(result));
-            Ok(())
-        }));
-        let script = HSTRING::from(PROBE_SCRIPT);
-        unsafe { core.ExecuteScript(&script, &handler) }.map_err(|error| error.to_string())
-    })?;
-    super::export_host::parse_probe(&raw)
+fn probe(window: &WebviewWindow, max_timeout: Duration) -> export_host::ProbeFuture<'_> {
+    let timeout = PROBE_TIMEOUT.min(max_timeout);
+    Box::pin(async move {
+        let raw: String = with_core_async(window, timeout, |core, reply| {
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, result| {
+                reply.send(Ok(result));
+                Ok(())
+            }));
+            let script = HSTRING::from(PROBE_SCRIPT);
+            unsafe { core.ExecuteScript(&script, &handler) }.map_err(|error| error.to_string())
+        })
+        .await?;
+        super::export_host::parse_probe(&raw)
+    })
 }
 
 fn capture_png(
-    window: &WebviewWindow,
-    spec: &ExportSpec,
-    probe: &Probe,
-) -> Result<Vec<u8>, String> {
-    let params = capture_params(spec, probe);
-    let expected_width = expected_device_width(spec, probe);
-    let expected_height = expected_device_height(spec, probe);
-    let raw: String = with_core(window, CAPTURE_TIMEOUT, move |core, tx| {
-        let handler =
-            CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_hr, result| {
-                let _ = tx.send(Ok(result));
-                Ok(())
-            }));
-        let method = HSTRING::from("Page.captureScreenshot");
-        let params = HSTRING::from(params);
-        unsafe { core.CallDevToolsProtocolMethod(&method, &params, &handler) }
-            .map_err(|error| error.to_string())
-    })?;
-    decode_capture(&raw, expected_width, expected_height)
+    window: WebviewWindow,
+    spec: ExportSpec,
+    probe: Probe,
+) -> export_host::CaptureFuture {
+    Box::pin(async move {
+        let params = capture_params(&spec, &probe);
+        let expected_width = expected_device_width(&spec, &probe);
+        let expected_height = expected_device_height(&spec, &probe);
+        let raw: String = with_core_async(&window, CAPTURE_TIMEOUT, move |core, reply| {
+            let handler =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_hr, result| {
+                    reply.send(Ok(result));
+                    Ok(())
+                }));
+            let method = HSTRING::from("Page.captureScreenshot");
+            let params = HSTRING::from(params);
+            unsafe { core.CallDevToolsProtocolMethod(&method, &params, &handler) }
+                .map_err(|error| error.to_string())
+        })
+        .await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            decode_capture(&raw, expected_width, expected_height)
+        })
+        .await
+        .map_err(|error| format!("PNG decode task failed: {error}"))?
+    })
 }
 
 /// CSS height requested in the CDP clip. The request and the expected device
@@ -155,15 +209,20 @@ fn capture_params(spec: &ExportSpec, probe: &Probe) -> String {
     .to_string()
 }
 
+#[derive(serde::Deserialize)]
+struct CdpCapture {
+    data: Option<String>,
+    error: Option<serde_json::Value>,
+}
+
 fn decode_capture(raw: &str, expected_width: u32, expected_height: u32) -> Result<Vec<u8>, String> {
-    let value: serde_json::Value =
+    let capture: CdpCapture =
         serde_json::from_str(raw).map_err(|error| format!("invalid CDP response: {error}"))?;
-    if let Some(error) = value.get("error") {
+    if let Some(error) = capture.error {
         return Err(format!("Page.captureScreenshot failed: {error}"));
     }
-    let data = value
-        .get("data")
-        .and_then(serde_json::Value::as_str)
+    let data = capture
+        .data
         .ok_or("Page.captureScreenshot returned no image data")?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
@@ -285,5 +344,24 @@ mod tests {
         let error = require_png(&png_header(800, 2400), 1600, 2400)
             .expect_err("a 1x capture must still be rejected");
         assert!(error.contains("800 px wide"), "{error}");
+    }
+
+    #[test]
+    fn cdp_capture_deserializes_data_and_error_fields() {
+        let png = png_header(1600, 2400);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        let raw_ok = serde_json::json!({ "data": b64, "error": null }).to_string();
+        let parsed: CdpCapture = serde_json::from_str(&raw_ok).unwrap();
+        assert_eq!(parsed.data.as_deref(), Some(b64.as_str()));
+        assert!(parsed.error.is_none());
+        assert_eq!(decode_capture(&raw_ok, 1600, 2400).unwrap(), png);
+
+        let raw_err =
+            serde_json::json!({ "error": { "code": -32000, "message": "boom" } }).to_string();
+        let err = decode_capture(&raw_err, 1600, 2400).unwrap_err();
+        assert!(err.contains("Page.captureScreenshot failed:"), "{err}");
+
+        let missing = decode_capture("{}", 1600, 2400).unwrap_err();
+        assert!(missing.contains("returned no image data"), "{missing}");
     }
 }

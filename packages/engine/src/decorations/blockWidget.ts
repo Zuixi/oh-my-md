@@ -4,7 +4,6 @@ import {
   deferBlockRender, dropPendingBlockRender, type PendingRender, withinRenderBudget,
 } from "./renderBudget"
 import { blockWidgetRange, registerBlockWidget, unregisterBlockWidget } from "./blockSelectionOverlay"
-import { measureBlockWidget } from "./widgetMeasure"
 import { icon } from "./icons"
 import { isInspectPointerEvent, mediaInspectHandler, trackInspectClick } from "./mediaInspect"
 
@@ -91,7 +90,7 @@ export abstract class BlockWidget extends WidgetType {
    * Synchronous placeholder installed before CM's first layout measure.
    * Return `true` when the widget has already painted its final DOM synchronously
    * (e.g. LRU cache hit or empty state) so `BlockWidget` skips the async
-   * `renderInto` + `measureBlockWidget` cycle.
+   * `renderInto` + `requestMeasure` cycle.
    */
   protected renderPlaceholder(
     _el: HTMLElement,
@@ -268,10 +267,6 @@ export abstract class BlockWidget extends WidgetType {
       .then(rendered => {
         if (rendered !== false && this.isActive(body)) {
           view.requestMeasure()
-          if (typeof view.dispatch === "function") {
-            const pos = blockWidgetRange(this, view, wrap)?.from ?? this.pos
-            view.dispatch({ effects: measureBlockWidget.of({ pos }) })
-          }
         }
       })
       .catch(err => {
@@ -284,10 +279,6 @@ export abstract class BlockWidget extends WidgetType {
           )
         }
         view.requestMeasure()
-        if (typeof view.dispatch === "function") {
-          const pos = blockWidgetRange(this, view, wrap)?.from ?? this.pos
-          view.dispatch({ effects: measureBlockWidget.of({ pos }) })
-        }
       })
     // Drop any stale deferred render left from an earlier tile before creating the new one.
     if (this.pendingEntry) {

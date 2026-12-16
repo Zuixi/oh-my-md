@@ -2,12 +2,19 @@ import { preloadMarkdownCodeLanguages } from "../src/parse/codeLanguages"
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { beforeAll, describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 import { type ChangeDesc, EditorState, StateEffect } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { ensureSyntaxTree, forceParsing, syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
 import { editorExtensions } from "../src/index"
-import { buildLiveDecorations, drainPendingLiveBuild, livePruneOutside, livePreviewField } from "../src/decorations/build"
+import {
+  buildLiveDecorations,
+  drainPendingLiveBuild,
+  liveDecorationCollectStats,
+  livePruneOutside,
+  livePreviewField,
+} from "../src/decorations/build"
+import { BlockWidget } from "../src/decorations/blockWidget"
 import { codeEditingField } from "../src/decorations/codeReveal"
 import { blockSelectionOverlay } from "../src/decorations/blockSelectionOverlay"
 import { blockWidgetSelectionExtension } from "../src/decorations/blockSelectionLayer"
@@ -17,6 +24,7 @@ import { ImageWidget } from "../src/decorations/widgets/image"
 import { livePreviewExt } from "../src/modes/livePreview"
 import { orderedRenumber } from "../src/lists/ordered"
 import { mermaidWarmupPlugin } from "../src/decorations/mermaidWarmup"
+import { codeWarmupPlugin } from "../src/decorations/codeWarmup"
 
 function specKeys(state: EditorState) {
   return state.field(livePreviewField).specs
@@ -353,6 +361,68 @@ describe("incremental live decorations", () => {
       blockMotionKeymap,
       orderedRenumber,
       mermaidWarmupPlugin,
+      codeWarmupPlugin,
     ])
+  })
+
+  it("triggers zero collectDecorationSpecs rebuilds when async BlockWidget rendering completes or errors", async () => {
+    class AsyncTestBlockWidget extends BlockWidget {
+      constructor(
+        src: string,
+        pos: number,
+        private readonly shouldFail = false,
+      ) {
+        super(src, pos)
+      }
+      protected get cssClass() { return "omd-async-test" }
+      protected async renderInto(el: HTMLElement): Promise<boolean> {
+        await Promise.resolve()
+        if (this.shouldFail) throw new Error("async render failed")
+        el.textContent = "rendered"
+        return true
+      }
+    }
+
+    const doc = "```js\nconst x = 1\n```\n\ntail"
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.length },
+        extensions: editorExtensions(),
+      }),
+      parent,
+    })
+    try {
+      forceParsing(view, doc.length, 10000)
+      drainPendingLiveBuild(view)
+
+      const measureSpy = vi.spyOn(view, "requestMeasure")
+      const dispatchSpy = vi.spyOn(view, "dispatch")
+      liveDecorationCollectStats.reset()
+
+      const okWidget = new AsyncTestBlockWidget("ok", 0, false)
+      const okDom = okWidget.toDOM(view)
+      parent.appendChild(okDom)
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      const errWidget = new AsyncTestBlockWidget("bad", 0, true)
+      const errDom = errWidget.toDOM(view)
+      parent.appendChild(errDom)
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      expect(measureSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
+      expect(dispatchSpy).not.toHaveBeenCalled()
+      expect(liveDecorationCollectStats.calls).toBe(0)
+
+      okWidget.destroy(okDom)
+      okDom.remove()
+      errWidget.destroy(errDom)
+      errDom.remove()
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
   })
 })

@@ -94,6 +94,31 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     })
   }
 
+  function syncActivatedTab(
+    id: number,
+    tab: EditorSession | undefined,
+    view: EditorView | undefined,
+    openIndex: boolean,
+  ): void {
+    const tabContents = store.docs().has(id)
+      ? store.getTabDoc(id)
+      : (view ? flattenDoc(view.state.doc) : "")
+    views.syncDoc(tabContents, id)
+    if (openIndex && tab && !deps.documentIndex.hasDocument(id, tab.documentId)) {
+      deps.documentIndex.openDocument({
+        tabId: id,
+        documentId: tab.documentId,
+        version: store.getDocVersion(id),
+        doc: tabContents,
+        active: true,
+        includeStats: !deps.documentScaleRegistry.isSafeMode(id),
+        readDoc: () => (store.docs().has(id) ? store.getTabDoc(id) : (view ? flattenDoc(view.state.doc) : "")),
+      })
+    } else {
+      deps.documentIndex.setActiveTab(id)
+    }
+  }
+
   function activateTab(id: number): void {
     const activeBefore = store.getActiveSession()
     // Capture the outgoing tab's scroll position synchronously before
@@ -105,34 +130,34 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     // switch cannot silently drop the outgoing tab's draft.
     if (materializer.hasPending(activeBefore.id)) materializer.flushTab(activeBefore.id)
     deps.commitWorkspace(focusTab(store.getWorkspace(), id))
-    const nextView = registry.getView(id) ?? reviveEvicted(id)
-    if (!nextView) return
-    registry.setActiveView(id)
-    // Bound the live set: past the budget, the least recently activated clean
-    // background tab is released (its text already lives in the store).
-    evictOverBudget(id)
     const tab = tabById(id)
     if (tab && !sessionContentLoaded(tab)) {
+      registry.clearActiveView()
       void loadLazyTab(tab)
       return
     }
-    const tabContents = store.docs().has(id) ? store.getTabDoc(id) : flattenDoc(nextView.state.doc)
-    views.syncDoc(tabContents, id)
-    if (tab && !deps.documentIndex.hasDocument(id, tab.documentId)) {
-      deps.documentIndex.openDocument({
-        tabId: id,
-        documentId: tab.documentId,
-        version: store.getDocVersion(id),
-        doc: tabContents,
-        active: true,
-        includeStats: !deps.documentScaleRegistry.isSafeMode(id),
-        readDoc: () => (store.docs().has(id) ? store.getTabDoc(id) : flattenDoc(nextView.state.doc)),
-      })
-    } else {
-      deps.documentIndex.setActiveTab(id)
+    const existingView = registry.getView(id)
+    if (existingView) {
+      registry.setActiveView(id)
+      // Bound the live set: past the budget, the least recently activated clean
+      // background tab is released (its text already lives in the store).
+      evictOverBudget(id)
+      syncActivatedTab(id, tab, existingView, true)
+      views.jumpPending()
+      views.focusPendingEditor()
+      return
     }
-    views.jumpPending()
-    views.focusPendingEditor()
+    registry.scheduleRevive(id, () => {
+      const revived = reviveEvicted(id)
+      if (!revived) return undefined
+      registry.setActiveView(id)
+      evictOverBudget(id)
+      syncActivatedTab(id, tabById(id), revived, true)
+      return () => {
+        views.jumpPending()
+        views.focusPendingEditor()
+      }
+    })
   }
 
   /** Rebuilds a view the registry released to stay inside its live budget. */
@@ -141,16 +166,21 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     const tab = tabById(tabId)
     if (!tab) return null
     const text = deps.documentScaleRegistry.takeText(tabId)
-    const view = registry.revive(tabId, (host, detachedDoc) => createEditor(
-      host,
-      views.editorOptions(store.getTabDoc(tab.id), tab.id, tab.documentId, text ?? detachedDoc),
-    ))
-    if (view) {
-      deps.applyScalePolicy(view, tabId)
-      // Settings may have changed while the tab had no view: the spellcheck and
-      // auto-pair toggles only reach live views, so a revived one must catch up.
-      views.syncEditorSettings?.(view)
-    }
+    const view = registry.revive(
+      tabId,
+      (host, detachedDoc) => {
+        const preloaded = text ?? detachedDoc
+        if (preloaded) deps.documentScaleRegistry.setLines(tabId, preloaded.lines)
+        return createEditor(
+          host,
+          views.editorOptions(store.getTabDoc(tab.id), tab.id, tab.documentId, preloaded),
+        )
+      },
+      // Settings may have changed while the tab held a detachedState: only
+      // reused states need catching up, since fresh createEditor reads them.
+      reused => { views.syncEditorSettings?.(reused) },
+    )
+    if (view) deps.applyScalePolicy(view, tabId)
     return view
   }
 
@@ -180,14 +210,16 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       deps.rememberRecent(path)
       const updated = openSession(lazy, snapshot)
       // Unconditional: a retry after a failed load must clear stale read-only
-      // / byte metadata left by the previous attempt.
+      // / byte / line metadata left by the previous attempt.
       deps.documentScaleRegistry.setBytes(updated.id, snapshot.stats?.byteLength)
+      deps.documentScaleRegistry.setLines(updated.id, snapshot.docText?.lines ?? snapshot.stats?.lineCount)
       deps.documentScaleRegistry.setReadOnly(updated.id, tier === "readonly")
       if (!views.resetTabDocument(updated, snapshot.contents, snapshot.docText)) {
-        // No view yet: commit the session and let ensureViews apply the policy.
-        deps.commitWorkspace(replaceTabSession(store.getWorkspace(), updated))
+        // No view yet: stage text and doc before committing workspace so
+        // ensureViews finds them even if commitWorkspace renders synchronously.
         store.setTabDoc(updated.id, snapshot.contents)
         if (snapshot.docText) deps.documentScaleRegistry.stashText(updated.id, snapshot.docText)
+        deps.commitWorkspace(replaceTabSession(store.getWorkspace(), updated))
         views.syncDoc(snapshot.contents, updated.id)
       }
     } catch (error) {
@@ -270,19 +302,26 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     // The neighbor that slides into the closed slot may be an LRU-evicted tab or
     // a still-unloaded lazy tab; activating it blindly would leave a blank
     // editor (no view) or overwrite unread disk content with an empty doc.
-    const nextView = registry.getView(active.id) ?? reviveEvicted(active.id)
-    if (nextView) registry.setActiveView(active.id)
     if (!sessionContentLoaded(active)) {
+      registry.clearActiveView()
       void loadLazyTab(active)
       return !closed.tabs.some(item => item.id === id)
     }
-    views.syncDoc(
-      store.docs().has(active.id)
-        ? store.getTabDoc(active.id)
-        : (nextView ? flattenDoc(nextView.state.doc) : ""),
-      active.id,
-    )
-    deps.documentIndex.setActiveTab(active.id)
+    const existingView = registry.getView(active.id)
+    if (existingView) {
+      registry.setActiveView(active.id)
+      syncActivatedTab(active.id, active, existingView, false)
+    } else if (registry.isEvicted(active.id)) {
+      registry.scheduleRevive(active.id, () => {
+        const revived = reviveEvicted(active.id)
+        if (!revived) return undefined
+        registry.setActiveView(active.id)
+        syncActivatedTab(active.id, tabById(active.id), revived, false)
+        return undefined
+      })
+    } else {
+      syncActivatedTab(active.id, active, undefined, false)
+    }
     return !closed.tabs.some(item => item.id === id)
   }
 

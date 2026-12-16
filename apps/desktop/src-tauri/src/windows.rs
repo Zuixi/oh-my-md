@@ -293,6 +293,19 @@ pub struct CreateWindowOptions {
     pub initial_paths: Vec<String>,
     pub bounds: Option<WindowBounds>,
     pub maximized: bool,
+    /// `None` reads `settings.json`; `Some(theme)` reuses a pre-resolved
+    /// startup theme (`Some(None)` = system, `Some(Some(t))` = light/dark).
+    pub(crate) theme: Option<Option<tauri::Theme>>,
+}
+
+fn resolve_window_theme(
+    override_theme: Option<Option<tauri::Theme>>,
+    fallback: impl FnOnce() -> Option<tauri::Theme>,
+) -> Option<tauri::Theme> {
+    match override_theme {
+        Some(theme) => theme,
+        None => fallback(),
+    }
 }
 
 /// Reverts pre-build window side effects (`auth_scope` and pending open queue).
@@ -340,7 +353,9 @@ fn build_editor_window<R: tauri::Runtime>(
     label: &str,
     opts: &CreateWindowOptions,
 ) -> tauri::Result<()> {
-    let theme = crate::startup_window_theme(&crate::workspace::get_settings().unwrap_or_default());
+    let theme = resolve_window_theme(opts.theme, || {
+        crate::startup_window_theme(&crate::workspace::get_settings().unwrap_or_default())
+    });
     let mut builder =
         tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))
             .title("oh-my-md")
@@ -419,6 +434,48 @@ pub fn create_editor_window_for_caller<R: tauri::Runtime>(
     build_editor_window(app, &label, &CreateWindowOptions::default())
         .map_err(|error| error.to_string())?;
     Ok(label)
+}
+
+/// Replays persisted session window shards during `.setup()`, reusing the
+/// pre-read `startup_theme` so restored windows skip redundant `settings.json` IO.
+pub(crate) fn restore_session_windows(app: &tauri::AppHandle, startup_theme: Option<tauri::Theme>) {
+    let session_windows = {
+        // Same lock contract as get_session_state: a save's atomic rename must
+        // not race this read.
+        let lock = app.state::<crate::workspace::SessionFileLock>();
+        let _guard = lock.lock();
+        crate::workspace::list_session_windows()
+    };
+    match session_windows {
+        Ok(entries) => {
+            for entry in &entries {
+                if entry.label == "main" {
+                    if let Some(window) = app.get_webview_window("main") {
+                        if let Some(bounds) = entry.bounds {
+                            crate::window_bounds::apply_bounds(&window, bounds);
+                        }
+                        if entry.maximized {
+                            let _ = window.maximize();
+                        }
+                    }
+                    continue;
+                }
+                if let Err(e) = create_editor_window(
+                    app,
+                    &CreateWindowOptions {
+                        label: Some(entry.label.clone()),
+                        initial_paths: Vec::new(),
+                        bounds: entry.bounds,
+                        maximized: entry.maximized,
+                        theme: Some(startup_theme),
+                    },
+                ) {
+                    log::warn!("session restore for window {} failed: {e}", entry.label);
+                }
+            }
+        }
+        Err(e) => log::warn!("session restore listing failed: {e}"),
+    }
 }
 
 /// Spawns editor-window creation off the event-loop thread. Reserves the label
@@ -603,6 +660,42 @@ pub(crate) fn resolve_open_arg(raw_arg: &str, cwd: Option<&str>) -> Option<Strin
             .to_string_lossy()
             .into_owned(),
     )
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn create_window_options_theme_distinguishes_unset_system_and_explicit() {
+        let default_opts = CreateWindowOptions::default();
+        assert_eq!(default_opts.theme, None);
+
+        // Unset (`None`) reads settings.json fallback.
+        let mut read_count = 0;
+        let resolved_unset = resolve_window_theme(None, || {
+            read_count += 1;
+            Some(tauri::Theme::Dark)
+        });
+        assert_eq!(read_count, 1);
+        assert_eq!(resolved_unset, Some(tauri::Theme::Dark));
+
+        // Explicit `"system"` (`Some(None)`) does not re-read settings.json.
+        let resolved_system = resolve_window_theme(Some(None), || {
+            read_count += 1;
+            Some(tauri::Theme::Dark)
+        });
+        assert_eq!(read_count, 1);
+        assert_eq!(resolved_system, None);
+
+        // Explicit theme (`Some(Some(Light))`) does not re-read settings.json.
+        let resolved_light = resolve_window_theme(Some(Some(tauri::Theme::Light)), || {
+            read_count += 1;
+            Some(tauri::Theme::Dark)
+        });
+        assert_eq!(read_count, 1);
+        assert_eq!(resolved_light, Some(tauri::Theme::Light));
+    }
 }
 
 #[cfg(test)]

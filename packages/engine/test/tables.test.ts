@@ -407,7 +407,7 @@ describe("rendered toolbar targets stay inside their own view", () => {
 // 单元格里的 Link/Image 语义与 Preview、导出共用 semantic/link.ts、semantic/image.ts：
 // 参考式链接走同一条归一化 label 查询，未解析的引用保留成可见字面文本。
 describe("table cell link and image semantics", () => {
-  const text = (nodes: CellNode[]): string =>
+  const text = (nodes: readonly CellNode[]): string =>
     nodes.map(node => {
       switch (node.type) {
         case "text": case "code": case "math": case "pre": return node.text

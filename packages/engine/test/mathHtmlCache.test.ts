@@ -3,7 +3,7 @@ import {
   createMathHtmlCache,
   MATH_HTML_CACHE_MAX_BYTES,
   MATH_HTML_CACHE_MAX_ENTRIES,
-} from "../src/export/mathHtmlCache"
+} from "../src/math/htmlCache"
 
 describe("mathHtmlCache", () => {
   it("evicts least-recently-used entries by count", () => {

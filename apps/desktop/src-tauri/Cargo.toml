@@ -72,21 +72,36 @@ libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
-    "NSBitmapImageRep",
-    "NSColor",
     "NSGraphics",
-    "NSImage",
     "NSPrintInfo",
     "NSPrintOperation",
     "NSResponder",
     "NSView",
     "NSWindow",
 ] }
-objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
-objc2-core-text = { version = "0.3", features = [
-    "CTFontCollection",
-    "CTFontDescriptor",
+objc2-core-foundation = { version = "0.3", features = [
+    "CFArray",
+    "CFCGTypes",
+    "CFData",
+    "CFString",
 ] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "bitflags",
+    "objc2",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGDataProvider",
+    "CGGeometry",
+    "CGImage",
+    "CGPDFDocument",
+    "CGPDFPage",
+] }
+objc2-core-text = { version = "0.3", features = [
+    "CTFontManager",
+] }
+png = "0.18"
 objc2-foundation = { version = "0.3", features = [
     "NSData",
     "NSDictionary",

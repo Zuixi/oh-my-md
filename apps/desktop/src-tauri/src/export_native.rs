@@ -5,15 +5,15 @@ use super::{
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass, MainThreadOnly, Message};
-use objc2_app_kit::{
-    NSBackingStoreType, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace,
-    NSGraphicsContext, NSImage, NSRectFill, NSWindow, NSWindowStyleMask,
+use objc2::{define_class, msg_send, ClassType, DefinedClass, MainThreadOnly, Message};
+use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
+use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImageAlphaInfo, CGPDFBox,
+    CGPDFDocument, CGPDFPage,
 };
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    MainThreadMarker, NSData, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSPoint,
-    NSRect, NSSize, NSString,
+    MainThreadMarker, NSData, NSError, NSNumber, NSObject, NSObjectProtocol, NSString,
 };
 use objc2_web_kit::{
     WKNavigation, WKNavigationDelegate, WKPDFConfiguration, WKWebView, WKWebViewConfiguration,
@@ -298,6 +298,19 @@ impl ExportDelegate {
         unpark(self);
     }
 
+    pub(super) fn take_tx(&self) -> Option<mpsc::Sender<Result<RenderOutput, String>>> {
+        take_pending(&self.ivars().tx)
+    }
+
+    pub(super) fn cancel_clone(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.ivars().cancel)
+    }
+
+    pub(super) fn finish_print_teardown(&self) {
+        self.ivars().printing.set(false);
+        self.teardown();
+    }
+
     pub(super) fn finish_print(&self, result: Result<RenderOutput, String>) {
         self.ivars().printing.set(false);
         let tx = take_pending(&self.ivars().tx);
@@ -383,9 +396,9 @@ fn poll_ready(state: PollState) {
                 state.webview.clone(),
                 Some(ExportWarning {
                     code: "partial-render".into(),
-                    detail: Some(
-                        "the export page did not finish loading fonts or images within 5 s".into(),
-                    ),
+                    detail: Some(format!(
+                        "the export page did not finish loading fonts or images within {EXPORT_READY_TIMEOUT_SECS} s"
+                    )),
                 }),
             );
         } else {
@@ -458,12 +471,28 @@ fn capture_png(
     let config = unsafe { WKPDFConfiguration::new(main_thread()) };
     unsafe { config.setRect(webview.bounds()) };
     let block = RcBlock::new(move |data: *mut NSData, error: *mut NSError| {
-        let result = pdf_bytes(data, error)
-            .and_then(|pdf| rasterize_pdf_to_png_scaled(&pdf, size.width, size.height, spec.scale));
-        delegate.complete(result.map(|bytes| RenderOutput {
-            bytes,
-            warning: warning.clone(),
-        }));
+        let pdf = match pdf_bytes(data, error) {
+            Ok(pdf) => pdf,
+            Err(err) => {
+                delegate.complete(Err(err));
+                return;
+            }
+        };
+        let Some(tx) = delegate.take_tx() else {
+            return;
+        };
+        let cancel = delegate.cancel_clone();
+        delegate.teardown();
+        let warning = warning.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if cancel.load(Ordering::SeqCst) {
+                let _ = tx.send(Err(super::export_cancel::EXPORT_CANCELLED.into()));
+                return;
+            }
+            let result = rasterize_pdf_to_png_scaled(&pdf, size.width, size.height, spec.scale)
+                .map(|bytes| RenderOutput { bytes, warning });
+            let _ = tx.send(result);
+        });
     });
     unsafe { webview.createPDFWithConfiguration_completionHandler(Some(&config), &block) };
 }
@@ -477,49 +506,103 @@ fn rasterize_pdf_to_png_scaled(
     if !pdf.starts_with(b"%PDF") {
         return Err("PDF export did not produce a PDF".into());
     }
-    let width = (width_css * scale).round().max(1.0) as isize;
-    let height = (height_css * scale).round().max(1.0) as isize;
-    let rep = unsafe {
-        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-            NSBitmapImageRep::alloc(),
-            std::ptr::null_mut(),
-            width,
-            height,
-            8,
-            4,
-            true,
-            false,
-            NSDeviceRGBColorSpace,
-            0,
-            0,
-        )
-    }
-    .ok_or("failed to allocate export bitmap")?;
-    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)
-        .ok_or("failed to create export graphics context")?;
-    let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(pdf))
-        .ok_or("failed to rasterize exported PDF")?;
-    let rect = NSRect::new(
-        NSPoint::new(0.0, 0.0),
-        NSSize::new(width as f64, height as f64),
-    );
-    NSGraphicsContext::saveGraphicsState_class();
-    NSGraphicsContext::setCurrentContext(Some(&context));
-    NSColor::whiteColor().setFill();
-    NSRectFill(rect);
-    image.drawInRect(rect);
-    NSGraphicsContext::restoreGraphicsState_class();
+    let width = (width_css * scale).round().max(1.0) as usize;
+    let height = (height_css * scale).round().max(1.0) as usize;
+    let width_u32 = u32::try_from(width).map_err(|_| "export width exceeds u32".to_string())?;
+    let height_u32 = u32::try_from(height).map_err(|_| "export height exceeds u32".to_string())?;
+    let bytes_per_row = width
+        .checked_mul(4)
+        .ok_or_else(|| "export bitmap stride overflowed".to_string())?;
+    let byte_len = bytes_per_row
+        .checked_mul(height)
+        .ok_or_else(|| "export bitmap size overflowed".to_string())?;
 
-    let png = unsafe {
-        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    let cf_data = CFData::from_bytes(pdf);
+    let provider =
+        CGDataProvider::with_cf_data(Some(&cf_data)).ok_or("failed to create PDF data provider")?;
+    let doc =
+        CGPDFDocument::with_provider(Some(&provider)).ok_or("failed to rasterize exported PDF")?;
+    let page = CGPDFDocument::page(Some(&doc), 1).ok_or("exported PDF has no pages")?;
+    let color_space = CGColorSpace::new_device_rgb().ok_or("failed to create RGB color space")?;
+
+    let mut rgba = crate::scoped_io::try_alloc_zeroed(byte_len, "export bitmap")?;
+    {
+        let context = unsafe {
+            CGBitmapContextCreate(
+                rgba.as_mut_ptr().cast(),
+                width,
+                height,
+                8,
+                bytes_per_row,
+                Some(&color_space),
+                CGImageAlphaInfo::PremultipliedLast.0,
+            )
+        }
+        .ok_or("failed to create export graphics context")?;
+        let rect = CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64));
+        let media_box = CGPDFPage::box_rect(Some(&page), CGPDFBox::MediaBox);
+        let transform = pdf_raster_transform(media_box, width as f64, height as f64)?;
+        CGContext::set_rgb_fill_color(Some(&context), 1.0, 1.0, 1.0, 1.0);
+        CGContext::fill_rect(Some(&context), rect);
+        // `CGPDFPage::drawing_transform` caps scale at 1.0 (never scales up),
+        // which leaves 2x/3x retina exports centered inside a white margin.
+        // In CoreGraphics CTM order, `scale_ctm` followed by `translate_ctm`
+        // maps `(x, y)` -> `((x - origin.x) * sx, (y - origin.y) * sy)`.
+        CGContext::scale_ctm(Some(&context), transform.scale_x, transform.scale_y);
+        CGContext::translate_ctm(Some(&context), transform.translate_x, transform.translate_y);
+        CGContext::draw_pdf_page(Some(&context), Some(&page));
     }
-    .ok_or("failed to encode PNG")?;
-    let bytes = png.to_vec();
+
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width_u32, height_u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|error| format!("failed to write PNG header: {error}"))?;
+        writer
+            .write_image_data(&rgba)
+            .map_err(|error| format!("failed to encode PNG: {error}"))?;
+    }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Ok(bytes)
     } else {
         Err("image export did not produce PNG".into())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PdfRasterTransform {
+    scale_x: f64,
+    scale_y: f64,
+    translate_x: f64,
+    translate_y: f64,
+}
+
+fn pdf_raster_transform(
+    media_box: CGRect,
+    target_width: f64,
+    target_height: f64,
+) -> Result<PdfRasterTransform, String> {
+    if !media_box.size.width.is_finite()
+        || !media_box.size.height.is_finite()
+        || media_box.size.width <= 0.0
+        || media_box.size.height <= 0.0
+        || !media_box.origin.x.is_finite()
+        || !media_box.origin.y.is_finite()
+    {
+        return Err(format!(
+            "exported PDF page has invalid media box: origin=({}, {}) size=({}, {})",
+            media_box.origin.x, media_box.origin.y, media_box.size.width, media_box.size.height
+        ));
+    }
+    Ok(PdfRasterTransform {
+        scale_x: target_width / media_box.size.width,
+        scale_y: target_height / media_box.size.height,
+        translate_x: -media_box.origin.x,
+        translate_y: -media_box.origin.y,
+    })
 }
 
 fn pdf_bytes(data: *mut NSData, error: *mut NSError) -> Result<Vec<u8>, String> {

@@ -118,17 +118,32 @@ function collectRunRects(
   }
 }
 
-function emptyCellNub(cellEl: HTMLElement, clip: DOMRectReadOnly): DOMRect | null {
+interface CellPadding {
+  readonly padLeft: number
+  readonly padTop: number
+  readonly padBottom: number
+}
+
+function readCellPadding(cellEl: HTMLElement): CellPadding {
+  const style = getComputedStyle(cellEl)
+  return {
+    padLeft: Number.parseFloat(style.paddingLeft) || 0,
+    padTop: Number.parseFloat(style.paddingTop) || 0,
+    padBottom: Number.parseFloat(style.paddingBottom) || 0,
+  }
+}
+
+function emptyCellNub(
+  cellEl: HTMLElement,
+  padding: CellPadding,
+  clip: DOMRectReadOnly,
+): DOMRect | null {
   const rect = cellEl.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return null
-  const style = getComputedStyle(cellEl)
-  const padLeft = Number.parseFloat(style.paddingLeft) || 0
-  const padTop = Number.parseFloat(style.paddingTop) || 0
-  const padBottom = Number.parseFloat(style.paddingBottom) || 0
-  const height = Math.max(0, rect.height - padTop - padBottom)
+  const height = Math.max(0, rect.height - padding.padTop - padding.padBottom)
   if (height <= 0) return null
   return clipRect(
-    new DOMRect(rect.left + padLeft, rect.top + padTop, EMPTY_CELL_NUB_PX, height),
+    new DOMRect(rect.left + padding.padLeft, rect.top + padding.padTop, EMPTY_CELL_NUB_PX, height),
     clip,
   )
 }
@@ -151,6 +166,7 @@ export function renderedTableSelectionRects(
   const cellEls = tableCellElements(body)
   const dataRows = tableCellDataRows(table)
   const out: DOMRect[] = []
+  const paddingByTag = new Map<string, CellPadding>()
 
   for (let r = 0; r < cellEls.length; r++) {
     const rowData = dataRows[r]
@@ -179,7 +195,12 @@ export function renderedTableSelectionRects(
         if (runs.length > 0) collectRunRects(cellEl, runs, clip, out)
       }
       if (out.length === before && (spansEmpty || (selRange.from <= cellFrom && selRange.to >= cellTo))) {
-        const nub = emptyCellNub(cellEl, clip)
+        let padding = paddingByTag.get(cellEl.tagName)
+        if (!padding) {
+          padding = readCellPadding(cellEl)
+          paddingByTag.set(cellEl.tagName, padding)
+        }
+        const nub = emptyCellNub(cellEl, padding, clip)
         if (nub) out.push(nub)
       }
     }

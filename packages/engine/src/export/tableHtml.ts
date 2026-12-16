@@ -14,12 +14,12 @@ import {
   type ComplexTableModel,
 } from "../parse/complexTable"
 import { tableDataFromNode, type TableAlignment, type TableRowData } from "../tables/model"
-import type { ExportContext } from "./exportDoc"
+import { joinRendered, mapRendered, type ExportContext } from "./exportDoc"
 import { anchorHtml, escapeHtml, imageHtml, richImageSrc, type RichImageOptions } from "./primitives"
 import { renderMathHtml } from "./richRenderers"
 
 
-function cellChildrenHtml(children: CellNode[]): string {
+function cellChildrenHtml(children: readonly CellNode[]): string {
   return children.map(cellNodeHtml).join("")
 }
 
@@ -57,41 +57,43 @@ function cellNodeHtml(node: CellNode): string {
 // through the rich resolveImageSrc policy.
 function richCellNodeHtml(
   node: CellNode,
+  ctx: ExportContext,
   opts: RichImageOptions,
 ): string | Promise<string> {
   switch (node.type) {
     case "text": return escapeHtml(node.text)
     case "code": return `<code>${escapeHtml(node.text)}</code>`
-    case "math": return renderMathHtml(node.text, false)
-    case "em": return richCellNodesHtml(node.children, opts).then(s => `<em>${s}</em>`)
-    case "strong": return richCellNodesHtml(node.children, opts).then(s => `<strong>${s}</strong>`)
-    case "del": return richCellNodesHtml(node.children, opts).then(s => `<del>${s}</del>`)
-    case "mark": return richCellNodesHtml(node.children, opts).then(s => `<mark>${s}</mark>`)
-    case "underline": return richCellNodesHtml(node.children, opts).then(s => `<u>${s}</u>`)
-    case "kbd": return richCellNodesHtml(node.children, opts).then(s => `<kbd>${s}</kbd>`)
-    case "sub": return richCellNodesHtml(node.children, opts).then(s => `<sub>${s}</sub>`)
-    case "sup": return richCellNodesHtml(node.children, opts).then(s => `<sup>${s}</sup>`)
+    case "math":
+      return ctx.schedule(() => renderMathHtml(node.text.trim(), false)).then(ctx.markMathFromHtml)
+    case "em": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<em>${s}</em>`)
+    case "strong": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<strong>${s}</strong>`)
+    case "del": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<del>${s}</del>`)
+    case "mark": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<mark>${s}</mark>`)
+    case "underline": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<u>${s}</u>`)
+    case "kbd": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<kbd>${s}</kbd>`)
+    case "sub": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<sub>${s}</sub>`)
+    case "sup": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<sup>${s}</sup>`)
     case "link":
-      return richCellNodesHtml(node.children, opts).then(s => anchorHtml(node.href, node.title, s))
-    case "image": return richImageSrc(node.src, opts).then(src => imageHtml(src, node.alt, node.title))
+      return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => anchorHtml(node.href, node.title, s))
+    case "image":
+      return ctx.schedule(() => richImageSrc(node.src, opts)).then(src => imageHtml(src, node.alt, node.title))
     case "br": return "<br>"
     case "hr": return "<hr>"
-    case "ul": return richCellNodesHtml(node.children, opts).then(s => `<ul>${s}</ul>`)
-    case "ol": return richCellNodesHtml(node.children, opts).then(s => `<ol>${s}</ol>`)
-    case "li": return richCellNodesHtml(node.children, opts).then(s => `<li>${s}</li>`)
+    case "ul": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<ul>${s}</ul>`)
+    case "ol": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<ol>${s}</ol>`)
+    case "li": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<li>${s}</li>`)
     case "blockquote":
-      return richCellNodesHtml(node.children, opts).then(s => `<blockquote>${s}</blockquote>`)
+      return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<blockquote>${s}</blockquote>`)
     case "pre": return `<pre><code>${escapeHtml(node.text)}</code></pre>`
   }
 }
 
-async function richCellNodesHtml(
+function richCellNodesHtml(
   nodes: readonly CellNode[],
+  ctx: ExportContext,
   opts: RichImageOptions,
-): Promise<string> {
-  let html = ""
-  for (const node of nodes) html += await richCellNodeHtml(node, opts)
-  return html
+): string | Promise<string> {
+  return joinRendered(nodes.map(node => richCellNodeHtml(node, ctx, opts)))
 }
 
 interface ExportTableGrid {
@@ -119,7 +121,7 @@ function alignAttr(align: TableAlignment | undefined): string {
   return align ? ` align="${align}"` : ""
 }
 
-function cellNodes(source: string, ctx: ExportContext): CellNode[] {
+function cellNodes(source: string, ctx: ExportContext): readonly CellNode[] {
   return parseCell(source, { pipeEscapes: "gfm-table", resolveReference: ctx.refs.resolveReference })
 }
 
@@ -137,24 +139,25 @@ export function syncTableHtml(node: SyntaxNode, state: EditorState, ctx: ExportC
 }
 
 /** The rich GFM table, or null when the shared table model rejects the node. */
-export async function richTableHtml(
+export function richTableHtml(
   node: SyntaxNode,
   state: EditorState,
   ctx: ExportContext,
   opts: RichImageOptions,
-): Promise<string | null> {
+): string | Promise<string> | null {
   const grid = tableGrid(node, state)
   if (!grid) return null
-  const row = async (cells: readonly string[], tag: "th" | "td"): Promise<string> => {
-    let html = "<tr>"
-    for (const [i, source] of cells.entries()) {
-      html += `<${tag}${alignAttr(grid.aligns[i])}>${await richCellNodesHtml(cellNodes(source, ctx), opts)}</${tag}>`
-    }
-    return `${html}</tr>`
+  const renderRow = (cells: readonly string[], tag: "th" | "td"): string | Promise<string> => {
+    const renderedCells = cells.map((source, i) =>
+      mapRendered(
+        richCellNodesHtml(cellNodes(source, ctx), ctx, opts),
+        inner => `<${tag}${alignAttr(grid.aligns[i])}>${inner}</${tag}>`,
+      ))
+    return mapRendered(joinRendered(renderedCells), inner => `<tr>${inner}</tr>`)
   }
-  let html = `<table><thead>${await row(grid.header, "th")}</thead>`
-  for (const cells of grid.rows) html += await row(cells, "td")
-  return `${html}</table>`
+  const head = renderRow(grid.header, "th")
+  const body = joinRendered(grid.rows.map(cells => renderRow(cells, "td")))
+  return joinRendered(["<table><thead>", head, "</thead>", body, "</table>"])
 }
 
 function complexInlineHtml(
@@ -227,27 +230,31 @@ export function syncComplexTableHtml(model: ComplexTableModel): string {
 // renderComplexTableHtml stays sync by design: collect every image src from the
 // parsed model, await the (possibly async) host resolver, then hand the renderer
 // a pure Map-backed lookup so it keeps its synchronous shape.
-export async function richComplexTableHtml(
+export function richComplexTableHtml(
   model: ComplexTableModel,
   opts: RichImageOptions,
-): Promise<string> {
+  ctx: ExportContext,
+): string | Promise<string> {
   const srcs = collectComplexImageSrcs(model)
+  if (srcs.length === 0) return renderComplexTableHtml(model)
   const resolved = new Map<string, string>()
-  await Promise.all(srcs.map(async (src) => {
-    resolved.set(src, await richImageSrc(src, opts))
-  }))
-  return renderComplexTableHtml(model, src => resolved.get(src) ?? src)
+  return Promise.all(
+    srcs.map(src =>
+      ctx.schedule(() => richImageSrc(src, opts)).then(url => {
+        resolved.set(src, url)
+      })),
+  ).then(() => renderComplexTableHtml(model, src => resolved.get(src) ?? src))
 }
 
 function collectComplexImageSrcs(model: ComplexTableModel): string[] {
-  const srcs: string[] = []
-  for (const row of model.rows) for (const cell of row) collectInlineImageSrcs(cell.children, srcs)
-  return srcs
+  const seen = new Set<string>()
+  for (const row of model.rows) for (const cell of row) collectInlineImageSrcs(cell.children, seen)
+  return Array.from(seen)
 }
 
-function collectInlineImageSrcs(nodes: readonly ComplexTableInline[], out: string[]): void {
+function collectInlineImageSrcs(nodes: readonly ComplexTableInline[], out: Set<string>): void {
   for (const node of nodes) {
-    if (node.type === "image") out.push(node.src)
+    if (node.type === "image") out.add(node.src)
     if ("children" in node) collectInlineImageSrcs(node.children, out)
   }
 }
