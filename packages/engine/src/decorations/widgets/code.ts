@@ -1,17 +1,21 @@
 import { BlockWidget, applyBlockEmbed, type BlockEmbed, type BlockSourceRange } from "../blockWidget"
-import { LANGUAGE_LOADERS, resolveCodeLanguage, supportedLanguages } from "../../shiki/languages"
-import { getCodeHighlighter } from "../../shiki/codeHighlighter"
+import { resolveCodeLanguage, supportedLanguages } from "../../shiki/languages"
+import { peekCodeHtml, renderCodeHtml } from "../../shiki/service"
+import {
+  isAbortError,
+  resolveViewportPriority,
+  trackScrollerVisibility,
+  type RenderPriority,
+} from "../../shared/renderScheduler"
 import { createCodeLangPicker } from "./codeLangPicker"
 import { replaceFenceInfo } from "../../fenceInfo"
 import { EditorView, WidgetType } from "@codemirror/view"
 import { syntaxTree } from "@codemirror/language"
-import { createCodeHtmlCache } from "./codeHtmlCache"
 import { countSourceLines, estimateCodeBlockHeightPx, CODE_CHROME_ESTIMATE_PX } from "../widgetHeights"
 import {
   deferBlockRender, dropPendingBlockRender, type PendingRender, withinRenderBudget,
 } from "../renderBudget"
 import { blockWidgetRange, registerBlockWidget } from "../blockSelectionOverlay"
-import { measureBlockWidget } from "../widgetMeasure"
 import { icon } from "../icons"
 import { blockPrefixOf } from "../../format/blockPrefix"
 import {
@@ -22,13 +26,25 @@ import {
 } from "./codeSelection"
 import { renderedCodeSelectionRects } from "./codeSelectionRects"
 
-const RENDER_DEBOUNCE_MS = 150
 const DEFAULT_TITLE_PLACEHOLDER = "Code block"
 const COPY_RESET_MS = 1500
 const EMPTY_EMBED: BlockEmbed = { quoteDepth: 0, listDepth: 0, quoteInList: false }
 
-const htmlCache = createCodeHtmlCache()
 const wrapDragHandles = new WeakMap<HTMLElement, CodeSelectionDragHandle>()
+
+function resolveCodePriority(
+  widget: CodeWidget,
+  view: EditorView | undefined,
+  wrap: HTMLElement | undefined,
+): RenderPriority {
+  return resolveViewportPriority(view?.scrollDOM, wrap, () => {
+    if (!view || !wrap) return undefined
+    const visibleRanges = view.visibleRanges
+    if (!Array.isArray(visibleRanges) || visibleRanges.length === 0) return undefined
+    const pos = blockWidgetRange(widget, view, wrap)?.from ?? widget.pos
+    return visibleRanges.some(range => pos >= range.from && pos <= range.to)
+  })
+}
 
 export interface CodeChromeOptions {
   readonly title: string
@@ -105,7 +121,6 @@ export class CodeChromeWidget extends WidgetType {
       onCommitInfo: (title, lang, header) => commitChromeInfo(view, header, title, lang, this.lang),
       onPickerDestroy: destroy => { this.pickerDestroy = destroy },
     })
-    // Omit omd-block padding so the chrome matches the opening fence row; apply only embed classes.
     applyBlockEmbed(header, this.embed)
     this.currentDom = header
     return header
@@ -148,11 +163,9 @@ export interface CodeWidgetOptions {
   embed?: BlockEmbed
 }
 
-// Shiki 行 span（pre>code>span.line*）与源码内容行 1:1：点击落在第 N 个 line
-// span 上即第 N 内容行。占位 <pre>（Shiki/缓存未就绪）无结构可依，回到首行。
+// Shiki line spans (`pre>code>span.line*`) map 1:1 onto source content lines.
 function clickedLineElement(target: EventTarget | null): Element | null {
-  if (!(target instanceof Element)) return null
-  return target.closest("span.line")
+  return target instanceof Element ? target.closest("span.line") : null
 }
 
 function clickedLineIndex(target: EventTarget | null): number {
@@ -167,6 +180,8 @@ export class CodeWidget extends BlockWidget {
   private view: EditorView | undefined
   private wrap: HTMLDivElement | undefined
   private codePending: PendingRender | null = null
+  private renderAbort: AbortController | null = null
+  private untrackVisibility: (() => void) | null = null
   private langPickerDestroy: (() => void) | null = null
   private copyReset: ReturnType<typeof setTimeout> | null = null
 
@@ -188,15 +203,18 @@ export class CodeWidget extends BlockWidget {
 
   eq(other: BlockWidget) {
     if (!(other instanceof CodeWidget)) return false
-    return super.eq(other)
-      && this.lang === other.lang
-      && this.title === other.title
+    return super.eq(other) && this.lang === other.lang && this.title === other.title
   }
 
   protected get cssClass() { return "omd-code" }
   protected enterSourceOnClick(): boolean { return false }
 
   override toDOM(view: EditorView) {
+    this.cancelActiveRender()
+    this.untrackVisibility?.()
+    this.untrackVisibility = null
+    this.langPickerDestroy?.()
+    this.langPickerDestroy = null
     this.view = view
     const wrap = document.createElement("div")
     this.wrap = wrap
@@ -208,10 +226,49 @@ export class CodeWidget extends BlockWidget {
     body.className = "omd-block-body omd-code-body omd-code-lines"
     wrap.appendChild(body)
 
+    this.bindPointerHandlers(view, wrap, body)
+
+    this.activateDom(wrap)
+    if (this.codePending) {
+      dropPendingBlockRender(this.codePending)
+      this.codePending = null
+    }
+    if (this.renderPlaceholder(body) === true) {
+      registerBlockWidget(this, wrap, view)
+      return wrap
+    }
+    this.untrackVisibility = trackScrollerVisibility(view.scrollDOM, wrap)
+    const start = () => Promise.resolve()
+      .then(() => {
+        if (!this.isActive(body)) return false
+        return this.renderInto(body)
+      })
+      .then(rendered => {
+        if (rendered !== false && this.isActive(body)) view.requestMeasure?.()
+      })
+      .catch(err => {
+        if (!this.isActive(body)) return
+        body.classList.add("omd-block-error")
+        body.replaceChildren(
+          icon("triangle-alert"),
+          document.createTextNode(` ${err instanceof Error ? err.message : err}\n\n${this.src}`),
+        )
+        view.requestMeasure?.()
+      })
+
+    if (withinRenderBudget(view, this.pos)) void start()
+    else {
+      this.codePending = { widget: this, view, pos: this.pos, start }
+      deferBlockRender(this.codePending)
+    }
+    registerBlockWidget(this, wrap, view)
+    return wrap
+  }
+
+  private bindPointerHandlers(view: EditorView, wrap: HTMLElement, body: HTMLElement): void {
     // Clicking the code body enters source editing (Typora model): the caret lands on
     // the clicked content line and the block unmounts into styled native source lines.
-    // A drag instead owns a source-backed selection (codeSelection.ts); the click
-    // handler below only runs for presses that stay within the drift threshold.
+    // A drag instead owns a source-backed selection (codeSelection.ts).
     let down: { x: number; y: number } | null = null
     wrap.addEventListener("mousedown", e => {
       const chrome = e.target instanceof Element
@@ -241,14 +298,9 @@ export class CodeWidget extends BlockWidget {
       if (!range) return
       const clickedTop = clickedLineElement(e.target)?.getBoundingClientRect().top
       const fenceLine = view.state.doc.lineAt(range.from)
-      const target = Math.min(
-        fenceLine.number + 1 + clickedLineIndex(e.target),
-        view.state.doc.lines,
-      )
-      // 避免强制 scrollIntoView 导致代码块点击时视口发生急剧滚动跳跃
+      const target = Math.min(fenceLine.number + 1 + clickedLineIndex(e.target), view.state.doc.lines)
       const targetLine = view.state.doc.line(target)
-      // 引用内的代码内容行以 `> ` 开头：落点必须在**内容起点**，落在行首等于落进
-      // QuoteMark 里，标记会因此展开、光标行露出裸 `> `（同一行的其它行正常折叠）。
+      // Quoted code lines start with `> `: land at content start so QuoteMark stays folded.
       const prefix = blockPrefixOf(view.state, targetLine)
       const anchor = prefix ? targetLine.from + prefix.text.length : targetLine.from
       view.dispatch({ selection: { anchor } })
@@ -266,40 +318,6 @@ export class CodeWidget extends BlockWidget {
         })
       }
     })
-
-    this.activateDom(wrap)
-    if (this.codePending) {
-      dropPendingBlockRender(this.codePending)
-      this.codePending = null
-    }
-    const resolvedLang = resolveCodeLanguage(this.lang)
-    const cachedHtml = resolvedLang ? htmlCache.get(`${resolvedLang}:${this.src}`) : undefined
-    if (cachedHtml !== undefined) {
-      body.innerHTML = cachedHtml
-      body.dataset.omdHighlight = "shiki"
-      registerBlockWidget(this, wrap, view)
-      return wrap
-    }
-    this.renderPlaceholder(body)
-    const start = () => Promise.resolve()
-      .then(() => this.renderInto(body))
-      .then(() => {
-        if (!this.isActive(body)) return
-        view.requestMeasure()
-        if (typeof view.dispatch === "function") {
-          const pos = blockWidgetRange(this, view, wrap)?.from ?? this.pos
-          view.dispatch({ effects: measureBlockWidget.of({ pos }) })
-        }
-      })
-      .catch(err => this.renderError(body, err, view))
-
-    if (withinRenderBudget(view, this.pos)) start()
-    else {
-      this.codePending = { widget: this, view, pos: this.pos, start }
-      deferBlockRender(this.codePending)
-    }
-    registerBlockWidget(this, wrap, view)
-    return wrap
   }
 
   private buildHeader(view: EditorView): HTMLElement {
@@ -309,8 +327,6 @@ export class CodeWidget extends BlockWidget {
       onCommitInfo: (title, lang) => this.commitInfo(title, lang),
       onPickerDestroy: destroy => { this.langPickerDestroy = destroy },
     })
-    // 引用/列表内的渲染态代码块：header 自带不透明底色，只有同带引用类时
-    // `.omd-code-header.omd-blockquote-N` 才能把引用条重画上去（与编辑态 chrome 同理）。
     applyBlockEmbed(header, this.embed)
 
     const copyBtn = document.createElement("button")
@@ -329,30 +345,21 @@ export class CodeWidget extends BlockWidget {
   }
 
   override sourceOffsetAtPoint(
-    view: EditorView,
-    dom: HTMLElement,
-    blockRange: BlockSourceRange,
-    clientX: number,
-    clientY: number,
+    view: EditorView, dom: HTMLElement, blockRange: BlockSourceRange, clientX: number, clientY: number,
   ): number | null {
     const body = dom.querySelector<HTMLElement>(".omd-code-body")
-    if (!body) return null
-    return renderedCodeOffsetAtPoint(view, body, this.opts.src, blockRange, clientX, clientY)
+    return body ? renderedCodeOffsetAtPoint(view, body, this.opts.src, blockRange, clientX, clientY) : null
   }
 
   override selectionRects(
-    view: EditorView,
-    dom: HTMLElement,
-    blockRange: BlockSourceRange,
-    selRange: BlockSourceRange,
+    view: EditorView, dom: HTMLElement, blockRange: BlockSourceRange, selRange: BlockSourceRange,
   ): DOMRect[] {
     return renderedCodeSelectionRects(view.state, this.opts.src, dom, blockRange, selRange)
   }
 
   override ignoreEvent(event: Event) {
     if (event.type === "mousedown" || event.type === "dblclick") return true
-    if (event.target instanceof Element && event.target.closest(".omd-code-lang-picker")) return true
-    return false
+    return event.target instanceof Element && Boolean(event.target.closest(".omd-code-lang-picker"))
   }
 
   override destroy(dom?: HTMLElement) {
@@ -363,7 +370,13 @@ export class CodeWidget extends BlockWidget {
     const drag = targetDom ? wrapDragHandles.get(targetDom) : undefined
     if (drag && !drag.dragging) drag.cancel()
     if (targetDom) wrapDragHandles.delete(targetDom)
-    if (!dom || dom === this.currentDom) {
+    super.destroy(dom)
+    // Tile-scoped cleanup: never abort active work or tear down observers while a
+    // recycled tile keeps this instance active.
+    if (!this.isActive()) {
+      this.cancelActiveRender()
+      this.untrackVisibility?.()
+      this.untrackVisibility = null
       if (this.copyReset) clearTimeout(this.copyReset)
       this.copyReset = null
       this.langPickerDestroy?.()
@@ -372,21 +385,72 @@ export class CodeWidget extends BlockWidget {
         dropPendingBlockRender(this.codePending)
         this.codePending = null
       }
+      this.view = undefined
+      this.wrap = undefined
     }
-    super.destroy(dom)
   }
 
-  protected renderPlaceholder(el: HTMLElement) {
-    const pre = document.createElement("pre")
-    pre.textContent = this.src
-    el.appendChild(pre)
-    // 可观测降级标记：静默失败（无语言 / Shiki 抛错 / 异步被丢弃）曾经让"永远停在
-    // 占位"这类缺陷在测试里完全隐身。e2e 断言"高亮或带原因的降级"而不是只等 .line。
+  protected override renderPlaceholder(el: HTMLElement): boolean {
+    const cachedHtml = peekCodeHtml(this.lang, this.src)
+    if (cachedHtml !== undefined) {
+      el.innerHTML = cachedHtml
+      el.dataset.omdHighlight = "shiki"
+      return true
+    }
+    if (!el.firstElementChild) {
+      const pre = document.createElement("pre")
+      pre.textContent = this.src
+      el.appendChild(pre)
+    }
+    // Observable degradation marker so placeholder stalls never fail silently.
     el.dataset.omdHighlight = "placeholder"
+    return false
   }
 
-  protected async renderInto(el: HTMLElement) {
-    await this.renderShiki(el)
+  protected async renderInto(el: HTMLElement): Promise<boolean> {
+    const lang = resolveCodeLanguage(this.lang)
+    if (!lang) {
+      el.dataset.omdHighlight = "unknown-lang"
+      return false
+    }
+    const cached = peekCodeHtml(lang, this.src)
+    if (cached !== undefined) {
+      if (!this.isActive(el)) return false
+      el.innerHTML = cached
+      el.dataset.omdHighlight = "shiki"
+      return true
+    }
+    const signal = this.nextRenderSignal()
+    try {
+      const html = await renderCodeHtml(lang, this.src, {
+        signal,
+        getPriority: () => resolveCodePriority(this, this.view, this.wrap),
+      })
+      if (!this.isActive(el) || signal.aborted) return false
+      el.innerHTML = html
+      el.dataset.omdHighlight = "shiki"
+      return true
+    } catch (err) {
+      if (!this.isActive(el) || signal.aborted || isAbortError(err)) return false
+      // Preserve the plain-text <pre> fallback while keeping failure observable.
+      el.dataset.omdHighlight = "error"
+      console.debug(`[omd] code highlight failed: ${err instanceof Error ? err.message : err}`)
+      return false
+    }
+  }
+
+  private cancelActiveRender(): void {
+    if (this.renderAbort) {
+      this.renderAbort.abort()
+      this.renderAbort = null
+    }
+  }
+
+  private nextRenderSignal(): AbortSignal {
+    this.cancelActiveRender()
+    const controller = new AbortController()
+    this.renderAbort = controller
+    return controller.signal
   }
 
   private commitInfo(title: string, lang: string | null) {
@@ -419,66 +483,5 @@ export class CodeWidget extends BlockWidget {
       return
     }
     void write.then(() => mark(true), () => mark(false))
-  }
-
-  private async renderShiki(el: HTMLElement) {
-    el.replaceChildren()
-    const pre = document.createElement("pre")
-    pre.textContent = this.src
-    el.appendChild(pre)
-    try {
-      const lang = resolveCodeLanguage(this.lang)
-      if (!lang) {
-        el.dataset.omdHighlight = "unknown-lang"
-        return
-      }
-      const cacheKey = `${lang}:${this.src}`
-      const cached = htmlCache.get(cacheKey)
-      if (cached !== undefined) {
-        if (this.isActive(el)) {
-          el.innerHTML = cached
-          el.dataset.omdHighlight = "shiki"
-        }
-        return
-      }
-      await new Promise(r => setTimeout(r, RENDER_DEBOUNCE_MS))
-      if (!this.isActive(el)) return
-      const hl = await getCodeHighlighter()
-      if (!this.isActive(el)) return
-      if (!hl.getLoadedLanguages().includes(lang)) {
-        const grammar = await LANGUAGE_LOADERS[lang]()
-        if (!this.isActive(el)) return
-        await hl.loadLanguage(grammar.default as never)
-        if (!this.isActive(el)) return
-      }
-      const html = hl.codeToHtml(this.src, {
-        lang,
-        themes: { light: "github-light", dark: "github-dark" },
-        defaultColor: "light",
-      })
-      htmlCache.set(cacheKey, html)
-      if (this.isActive(el)) {
-        el.innerHTML = html
-        el.dataset.omdHighlight = "shiki"
-      }
-    } catch (err) {
-      // 保留纯文本兜底，但留下可观测原因（不再静默）。
-      el.dataset.omdHighlight = "error"
-      console.debug(`[omd] code highlight failed: ${err instanceof Error ? err.message : err}`)
-    }
-  }
-
-  private renderError(el: HTMLElement, err: unknown, view: EditorView) {
-    if (!this.isActive(el)) return
-    el.classList.add("omd-block-error")
-    el.replaceChildren(
-      icon("triangle-alert"),
-      document.createTextNode(` ${err instanceof Error ? err.message : err}\n\n${this.src}`),
-    )
-    view.requestMeasure()
-    if (typeof view.dispatch === "function") {
-      const pos = blockWidgetRange(this, view, this.wrap!)?.from ?? this.pos
-      view.dispatch({ effects: measureBlockWidget.of({ pos }) })
-    }
   }
 }

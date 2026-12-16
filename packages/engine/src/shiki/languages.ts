@@ -110,6 +110,10 @@ export function resolveCodeLanguage(lang: string): string | null {
   return LANGUAGE_LOADERS[canonical] ? canonical : null
 }
 
+export const SUPPORTED_LANGUAGES: readonly string[] = Object.freeze(
+  Object.keys(LANGUAGE_LOADERS).sort(),
+)
+
 export function supportedLanguages(): readonly string[] {
-  return Object.keys(LANGUAGE_LOADERS).sort()
+  return SUPPORTED_LANGUAGES
 }
