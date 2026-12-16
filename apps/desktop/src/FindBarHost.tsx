@@ -7,11 +7,19 @@ import { FindReplaceBar } from "./FindReplaceBar"
 import { collectMatches, validateFindPattern } from "./findReplace"
 import { useT } from "./i18n"
 import { startSearchCount, type SearchCount } from "./searchCountJob"
-import { setSearchHighlight } from "./searchHighlight"
+import {
+  getSearchHighlightConfig,
+  sameSearchHighlightConfig,
+  setSearchHighlight,
+  type SearchHighlightState,
+} from "./searchHighlight"
 import type { FindReplaceHandle } from "./useFindReplace"
 
 /** Small non-safe documents compute exact `N of M` ordinals synchronously on the rope. */
 export const SMALL_DOC_EXACT_COUNT_CHARS = 64 * 1024
+/** Above this size, text-only recounts debounce while typing to avoid per-keystroke rescans. */
+export const FAST_EXACT_COUNT_CHARS = 4 * 1024
+export const EXACT_COUNT_DEBOUNCE_MS = 150
 
 /** No subscription while the bar is closed. */
 const NOOP_UNSUBSCRIBE = (): void => {}
@@ -121,8 +129,41 @@ export function FindBarHost(props: {
     && !(safeMode && find.regexMode),
   )
 
+  const [debouncedCountDoc, setDebouncedCountDoc] = useState<Text | null>(null)
+  const prevCountKeyRef = useRef<string>("")
+  const countKey = `${find.open ? 1 : 0}\0${activeTabId ?? ""}\0${safeMode ? 1 : 0}\0${find.query}\0${find.caseSensitive ? 1 : 0}\0${find.regexMode ? 1 : 0}\0${find.wholeWord ? 1 : 0}\0${patternError ?? ""}`
+  const needsSyncExactCount = Boolean(
+    useExactTextCount
+    && textDoc
+    && find.query !== ""
+    && patternError === null
+    && (
+      textDoc.length <= FAST_EXACT_COUNT_CHARS
+      || countKey !== prevCountKeyRef.current
+      || debouncedCountDoc === null
+      || (find.activeMatch && find.activeMatch.doc === textDoc)
+    ),
+  )
+  const countedTextDoc = needsSyncExactCount ? textDoc : debouncedCountDoc
+
+  useEffect(() => {
+    prevCountKeyRef.current = countKey
+    if (!useExactTextCount || !textDoc || find.query === "" || patternError !== null) {
+      setDebouncedCountDoc(null)
+      return
+    }
+    if (needsSyncExactCount) {
+      setDebouncedCountDoc(textDoc)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedCountDoc(textDoc)
+    }, EXACT_COUNT_DEBOUNCE_MS)
+    return () => { window.clearTimeout(timer) }
+  }, [useExactTextCount, textDoc, countKey, needsSyncExactCount, find.query, patternError])
+
   const exactTextMatches = useMemo(() => {
-    if (!useExactTextCount || !textDoc || find.query === "" || patternError !== null) return null
+    if (!useExactTextCount || !countedTextDoc || find.query === "" || patternError !== null) return null
     const request: SearchRequest = {
       query: find.query,
       caseSensitive: find.caseSensitive,
@@ -130,7 +171,7 @@ export function FindBarHost(props: {
       wholeWord: find.wholeWord,
       revision: 0,
     }
-    const cursor = createMatchCursor(textDoc, request, 0, textDoc.length)
+    const cursor = createMatchCursor(countedTextDoc, request, 0, countedTextDoc.length)
     const out: { from: number; to: number }[] = []
     for (;;) {
       const next = cursor.next()
@@ -138,7 +179,7 @@ export function FindBarHost(props: {
       out.push({ from: next.from, to: next.to })
     }
     return out
-  }, [useExactTextCount, textDoc, find.query, find.caseSensitive, find.regexMode, find.wholeWord, patternError])
+  }, [useExactTextCount, countedTextDoc, find.query, find.caseSensitive, find.regexMode, find.wholeWord, patternError])
 
   const [asyncCount, setAsyncCount] = useState<{
     readonly doc: Text
@@ -185,13 +226,17 @@ export function FindBarHost(props: {
   useEffect(() => {
     const view = getViewRef.current?.() ?? null
     if (highlightedViewRef.current && highlightedViewRef.current !== view) {
-      dispatchHighlight(highlightedViewRef.current, null)
+      if (getSearchHighlightConfig(highlightedViewRef.current.state) !== null) {
+        dispatchHighlight(highlightedViewRef.current, null)
+      }
       highlightedViewRef.current = null
     }
     if (!view || realTextDoc(view) === null) return
     if (!find.open || find.query === "" || patternError !== null) {
       if (highlightedViewRef.current === view) {
-        dispatchHighlight(view, null)
+        if (getSearchHighlightConfig(view.state) !== null) {
+          dispatchHighlight(view, null)
+        }
         highlightedViewRef.current = null
       }
       return
@@ -199,7 +244,7 @@ export function FindBarHost(props: {
     const currentMatch = find.activeMatch && find.activeMatch.doc === view.state.doc
       ? find.activeMatch
       : null
-    dispatchHighlight(view, {
+    const desired: SearchHighlightState = {
       query: find.query,
       caseSensitive: find.caseSensitive,
       regexp: find.regexMode,
@@ -207,7 +252,10 @@ export function FindBarHost(props: {
       safeMode,
       activeFrom: currentMatch?.from ?? null,
       activeTo: currentMatch?.to ?? null,
-    })
+    }
+    if (!sameSearchHighlightConfig(getSearchHighlightConfig(view.state), desired)) {
+      dispatchHighlight(view, desired)
+    }
     highlightedViewRef.current = view
   }, [
     find.open,
@@ -253,7 +301,7 @@ export function FindBarHost(props: {
       if (exactTextMatches.length === 0) {
         statusText = t("find.status.zero")
       } else {
-        const active = find.activeMatch && find.activeMatch.doc === textDoc
+        const active = find.activeMatch && find.activeMatch.doc === countedTextDoc
           ? exactTextMatches.findIndex(m => m.from === find.activeMatch!.from && m.to === find.activeMatch!.to)
           : -1
         activeIndex = active

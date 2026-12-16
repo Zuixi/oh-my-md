@@ -127,4 +127,57 @@ describe("outline controller lifecycle", () => {
     controller.dispose()
     documentIndex.dispose()
   })
+
+  it("binary-searches resolveCurrentIndex identically to linear scan across all boundaries and collapsed headings", () => {
+    const store = createDocumentStore(createWorkspace())
+    const active = store.getActiveSession()
+    const documentIndex = createDocumentIndexClient({ coalesceMs: 0 })
+    const controller = createOutlineController({ store, documentIndex })
+
+    // Empty outline -> -1 for any head
+    expect(controller.resolveCurrentIndex(0)).toBe(-1)
+    expect(controller.resolveCurrentIndex(50)).toBe(-1)
+
+    // Preamble before first heading + 5 headings
+    const doc = "preamble\n# H0\nbody0\n## H1\nbody1\n## H2\nbody2\n# H3\nbody3\n# H4\n"
+    documentIndex.openDocument({
+      tabId: active.id,
+      documentId: active.documentId,
+      version: 0,
+      doc,
+      active: true,
+    })
+    vi.advanceTimersByTime(10)
+    const items = controller.getItems()
+    expect(items.length).toBe(5)
+
+    // Delete text between H1 and H2 so H1 and H2 map to the exact same shifted offset!
+    const h1From = items[1].from
+    const h2From = items[2].from
+    const insertAtStart = ChangeSet.of({ from: 0, insert: "PP" }, doc.length)
+    controller.mapChanges(active.id, 1, insertAtStart)
+    const collapseH1ToH2 = ChangeSet.of({ from: h1From + 2, to: h2From + 2, insert: "" }, doc.length + 2)
+    controller.mapChanges(active.id, 2, collapseH1ToH2)
+
+    const linearExpected = (head: number): number => {
+      let current = -1
+      for (let i = 0; i < items.length; i += 1) {
+        if (controller.mapOffset(items[i].from) <= head) current = i
+      }
+      return current
+    }
+
+    const maxPos = doc.length + 10
+    for (let head = -1; head <= maxPos; head += 1) {
+      expect(controller.resolveCurrentIndex(head)).toBe(linearExpected(head))
+    }
+
+    // Also verify exact collapsed boundary picks the LAST heading at that offset (H2 = index 2).
+    const collapsedOffset = controller.mapOffset(h1From)
+    expect(controller.mapOffset(h2From)).toBe(collapsedOffset)
+    expect(controller.resolveCurrentIndex(collapsedOffset)).toBe(2)
+
+    controller.dispose()
+    documentIndex.dispose()
+  })
 })

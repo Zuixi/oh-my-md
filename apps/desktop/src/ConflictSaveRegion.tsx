@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { EditorView } from "@codemirror/view"
 import {
   CONFLICT_ACTION_LABELS,
@@ -25,9 +25,11 @@ export interface ConflictSaveRegionProps {
   readonly localContents: string
   /**
    * Live reader for the tab's text. The shell no longer re-renders per
-   * materialized keystroke, so an open diff polls this instead.
+   * materialized keystroke, so an open diff reads this on store updates.
    */
   readonly getLocalContents?: () => string
+  /** Event-driven document store subscription (active only while diff is open). */
+  readonly subscribeDoc?: (listener: () => void) => () => void
   readonly diffOpenTabId: number | null
   readonly diffRefreshed: boolean
   readonly conflictFocusToken: number
@@ -43,32 +45,52 @@ export function ConflictSaveRegion(props: ConflictSaveRegionProps) {
   const showBanner = (props.bannerKind === "conflict" || props.bannerKind === "saveFailed")
     && conflictModel !== null
 
+  // Keep inline getter/text props in refs so unrelated App renders never tear
+  // down and re-arm the diff subscription or debounce timer.
+  const getLocalContentsRef = useRef(props.getLocalContents)
+  getLocalContentsRef.current = props.getLocalContents
+  const localContentsRef = useRef(props.localContents)
+  localContentsRef.current = props.localContents
+
   const readLocal = useCallback(
-    () => props.getLocalContents?.() ?? props.localContents,
-    [props.getLocalContents, props.localContents],
+    () => getLocalContentsRef.current?.() ?? localContentsRef.current,
+    [],
   )
   const [debouncedLocal, setDebouncedLocal] = useState(readLocal)
   const diffOpen = props.diffOpenTabId === props.activeTabId
+  const hasLiveReader = Boolean(props.getLocalContents)
   const disk = diskSnapshotFromDivergence(props.activeSaveState.divergence)
   const prevFingerprintRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!diffOpen) return
     setDebouncedLocal(readLocal())
-  }, [props.diffOpenTabId, props.activeTabId, readLocal])
+  }, [diffOpen, props.diffOpenTabId, props.activeTabId, readLocal])
 
   useEffect(() => {
     if (!diffOpen) return
+    if (props.subscribeDoc) {
+      let timer: number | null = null
+      const unsubscribe = props.subscribeDoc(() => {
+        if (timer !== null) window.clearTimeout(timer)
+        timer = window.setTimeout(() => {
+          timer = null
+          setDebouncedLocal(readLocal())
+        }, DIFF_RECOMPUTE_MS)
+      })
+      return () => {
+        if (timer !== null) window.clearTimeout(timer)
+        unsubscribe()
+      }
+    }
     const timer = window.setTimeout(() => setDebouncedLocal(readLocal()), DIFF_RECOMPUTE_MS)
-    // Without a live reader the parent's re-renders carry new contents; with one
-    // the panel polls, so the diff follows typing without a shell re-render.
-    if (!props.getLocalContents) return () => window.clearTimeout(timer)
+    if (!hasLiveReader) return () => window.clearTimeout(timer)
     const interval = window.setInterval(() => setDebouncedLocal(readLocal()), DIFF_RECOMPUTE_MS)
     return () => {
       window.clearTimeout(timer)
       window.clearInterval(interval)
     }
-  }, [props.localContents, diffOpen, readLocal, props.getLocalContents])
+  }, [diffOpen, props.subscribeDoc, hasLiveReader, props.localContents, readLocal])
 
   useEffect(() => {
     if (!diffOpen || !disk) {
@@ -82,9 +104,15 @@ export function ConflictSaveRegion(props: ConflictSaveRegionProps) {
     prevFingerprintRef.current = fingerprint
   }, [disk?.version.fingerprint, diffOpen, props.onDiskFingerprintChange])
 
-  const diffPanel = diffOpen && disk ? (
+  const diskContents = disk?.contents ?? null
+  const diffHunks = useMemo(
+    () => (diffOpen && diskContents !== null ? unifiedDiff(debouncedLocal, diskContents) : null),
+    [diffOpen, debouncedLocal, diskContents],
+  )
+
+  const diffPanel = diffHunks !== null ? (
     <DocumentDiffPanel
-      hunks={unifiedDiff(debouncedLocal, disk.contents)}
+      hunks={diffHunks}
       deleted={false}
       refreshed={props.diffRefreshed}
       onJump={line => {

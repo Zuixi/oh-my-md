@@ -69,6 +69,7 @@ export function AppCanvas(props: {
         saveErrorCode={props.saveErrorCode}
         localContents=""
         getLocalContents={props.getLocalContents}
+        subscribeDoc={store.subscribe}
         diffOpenTabId={props.conflict.diffOpenTabId}
         diffRefreshed={props.conflict.diffRefreshed}
         conflictFocusToken={props.conflict.conflictFocusToken}

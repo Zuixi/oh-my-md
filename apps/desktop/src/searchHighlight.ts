@@ -1,4 +1,4 @@
-import { StateEffect, StateField, type Extension, type Range } from "@codemirror/state"
+import { StateEffect, StateField, type EditorState, type Extension, type Range } from "@codemirror/state"
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view"
 import { collectViewportMatches, type SearchMatch, type SearchRequest } from "./currentDocumentSearch"
 
@@ -43,6 +43,12 @@ const searchHighlightConfig = StateField.define<SearchHighlightState | null>({
   },
 })
 
+/** Reads the current search highlight state without exposing the internal StateField. */
+export function getSearchHighlightConfig(state: EditorState | null | undefined): SearchHighlightState | null {
+  if (!state || typeof state.field !== "function") return null
+  return state.field(searchHighlightConfig, false) ?? null
+}
+
 function sameQuery(a: SearchHighlightState | null, b: SearchHighlightState | null): boolean {
   if (!a || !b) return a === b
   return a.query === b.query
@@ -52,7 +58,10 @@ function sameQuery(a: SearchHighlightState | null, b: SearchHighlightState | nul
     && a.safeMode === b.safeMode
 }
 
-function sameConfig(a: SearchHighlightState | null, b: SearchHighlightState | null): boolean {
+export function sameSearchHighlightConfig(
+  a: SearchHighlightState | null,
+  b: SearchHighlightState | null,
+): boolean {
   if (!sameQuery(a, b)) return false
   if (!a || !b) return true
   return a.activeFrom === b.activeFrom && a.activeTo === b.activeTo
@@ -189,7 +198,7 @@ const searchHighlightPlugin = ViewPlugin.fromClass(
         return
       }
       const queryChanged = !sameQuery(prev, next)
-      const configChanged = !sameConfig(prev, next)
+      const configChanged = !sameSearchHighlightConfig(prev, next)
       if (!queryChanged && !configChanged && !update.docChanged && !update.viewportChanged) {
         // Pure selectionSet / focus / unrelated transactions never rescan or rebuild.
         return

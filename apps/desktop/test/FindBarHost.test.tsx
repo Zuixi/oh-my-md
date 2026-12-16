@@ -7,6 +7,7 @@ import { FindBarHost } from "../src/FindBarHost"
 import { createDocumentStore, type DocumentStore } from "../src/documentStore"
 import * as findReplaceModule from "../src/findReplace"
 import { initLocale, setLocale } from "../src/i18n"
+import { searchHighlightExtension } from "../src/searchHighlight"
 import type { FindReplaceHandle } from "../src/useFindReplace"
 
 /** The Find bar's own state lives in `useFindReplace`; only what it renders matters here. */
@@ -235,6 +236,92 @@ describe("FindBarHost document subscription", () => {
       expect(screen.getByRole("alert").textContent).toContain("Invalid regex")
       expect(screen.queryByText("0 matches")).toBeNull()
     } finally {
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("skips redundant highlight dispatches on edits when searchHighlightConfig already matches, yet restores after setState", () => {
+    setLocale("en")
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({ doc: "alpha beta alpha", extensions: [searchHighlightExtension] }),
+      parent,
+    })
+    const store = storeWith("alpha beta alpha")
+    try {
+      render(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, query: "alpha", activeMatch: null })}
+          isSafeMode={() => false}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      expect(view.dom.querySelectorAll(".omd-search-match").length).toBe(2)
+
+      const dispatchSpy = vi.spyOn(view, "dispatch")
+      // Simulate typing: CM6 updates view.state.doc and searchHighlightPlugin updates on update.docChanged.
+      act(() => {
+        view.dispatch({ changes: { from: view.state.doc.length, insert: " gamma" } })
+        store.bumpDocVersion(1)
+      })
+      // Only our own typing transaction ran; FindBarHost did NOT dispatch a second redundant setSearchHighlight.
+      expect(dispatchSpy).toHaveBeenCalledTimes(1)
+
+      dispatchSpy.mockClear()
+      // Simulate resetTabDocument replacing EditorState on the same EditorView.
+      act(() => {
+        view.setState(EditorState.create({ doc: "alpha delta alpha alpha", extensions: [searchHighlightExtension] }))
+        store.bumpDocVersion(1)
+      })
+      // Fresh EditorState has null searchHighlightConfig, so FindBarHost restores highlights once.
+      expect(dispatchSpy).toHaveBeenCalledTimes(1)
+      expect(view.dom.querySelectorAll(".omd-search-match").length).toBe(3)
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("counts synchronously on initial open for >4KiB docs and debounces textDoc-only recounts while typing", () => {
+    setLocale("en")
+    vi.useFakeTimers()
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const initialDoc = `alpha ${"x".repeat(5_000)}`
+    const view = new EditorView({
+      state: EditorState.create({ doc: initialDoc, extensions: [searchHighlightExtension] }),
+      parent,
+    })
+    const store = storeWith(initialDoc)
+    try {
+      render(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, query: "alpha", activeMatch: null })}
+          isSafeMode={() => false}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      expect(screen.getByText("0 of 1")).toBeTruthy()
+
+      act(() => {
+        view.dispatch({ changes: { from: view.state.doc.length, insert: " alpha" } })
+        store.bumpDocVersion(1)
+      })
+      // Not recounted synchronously on every keystroke for >4KiB docs.
+      expect(screen.getByText("0 of 1")).toBeTruthy()
+
+      act(() => {
+        vi.advanceTimersByTime(200)
+      })
+      expect(screen.getByText("0 of 2")).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
       view.destroy()
       parent.remove()
     }
