@@ -26,8 +26,11 @@ import { formatCommandEntries } from "./formatCommandEntries"
 import { shortcutFor } from "./shortcuts"
 import { toggleTheme, type AppTheme } from "./theme"
 
-/** 命令表工厂的宿主访问器（plan P5）。字段名与 App 现有闭包变量一一对应；
- * 命令数组本就每次渲染重建，ctx 也随渲染重建即可，不要用 ref 冻结。 */
+/**
+ * Host accessors for the command-table factory. `commands` is memoized across
+ * renders, so changing shell state must be read through getters or ref proxies
+ * rather than captured as render-time snapshots.
+ */
 export interface AppCommandsContext {
   readonly services: DesktopServices
   readonly t: (key: string, params?: Record<string, string | number>) => string

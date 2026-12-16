@@ -37,6 +37,8 @@ export interface ConflictSaveRegionProps {
   readonly diffRefreshed: boolean
   readonly conflictFocusToken: number
   readonly activeView: EditorView | null
+  /** Live active-view reader so post-revive/lazy-load jumps never read a stale render prop. */
+  readonly getActiveView?: () => EditorView | null
   readonly onConflictAction: (action: ConflictActionId) => void
   readonly onDiffClose: () => void
   readonly onDiskFingerprintChange: (fingerprint: string) => void
@@ -54,6 +56,10 @@ export function ConflictSaveRegion(props: ConflictSaveRegionProps) {
   getLocalContentsRef.current = props.getLocalContents
   const localContentsRef = useRef(props.localContents)
   localContentsRef.current = props.localContents
+  const getActiveViewRef = useRef(props.getActiveView)
+  getActiveViewRef.current = props.getActiveView
+  const activeViewRef = useRef(props.activeView)
+  activeViewRef.current = props.activeView
 
   const readLocal = useCallback(
     () => getLocalContentsRef.current?.() ?? localContentsRef.current,
@@ -120,7 +126,7 @@ export function ConflictSaveRegion(props: ConflictSaveRegionProps) {
         deleted={false}
         refreshed={props.diffRefreshed}
         onJump={line => {
-          const view = props.activeView
+          const view = getActiveViewRef.current ? getActiveViewRef.current() : activeViewRef.current
           if (!view) return
           try {
             const lineInfo = view.state.doc.line(line)

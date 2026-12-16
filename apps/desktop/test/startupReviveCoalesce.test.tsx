@@ -12,10 +12,12 @@ import { createEditorStatusStore } from "../src/editorStatusStore"
 import { createRecoveryWriter } from "../src/recoveryWriter"
 import { DEFAULT_SETTINGS, type UserSettings } from "../src/settings"
 import { createTabLifecycle } from "../src/appTabs"
-import { createSession } from "../src/session"
+import { restoreSavedSession } from "../src/appSessionInit"
+import { createSession, sessionPath } from "../src/session"
+import type { SavedSessionState } from "../src/sessionRestore"
 import { createWorkspace } from "../src/workspace"
 import { useShellEffects } from "../src/useShellEffects"
-import type { DesktopServices } from "../src/desktopServices"
+import type { DesktopServices, DiskSnapshot } from "../src/desktopServices"
 
 const viewsToDestroy: EditorView[] = []
 
@@ -235,5 +237,114 @@ describe("deferred reviveEvicted ordering", () => {
 
     jumpSpy.mockRestore()
     focusSpy.mockRestore()
+  })
+
+  it("keeps registry.getActiveView() non-null when activating a clean lazy Hot Exit tab after activeIndex > 0 restore", async () => {
+    const store = createDocumentStore(createWorkspace())
+    const { registry, scaleRegistry, docViews } = makeDocViews({
+      getSettings: () => DEFAULT_SETTINGS,
+      store,
+    })
+
+    // Mount the pre-restore scratch tab view on id=1 just like App does on mount.
+    const host1 = document.createElement("div")
+    document.body.append(host1)
+    registry.bindHost(1, host1)
+    docViews.ensureViews()
+    const scratchView = registry.getView(1)
+    expect(scratchView).toBeDefined()
+    viewsToDestroy.push(scratchView!)
+
+    const readDocument = vi.fn(async (path: string): Promise<DiskSnapshot> => ({
+      kind: "existing",
+      requestedPath: path,
+      contents: `contents of ${path}`,
+      version: { resolvedPath: path, fingerprint: `fp-${path}` },
+    }))
+    const services = {
+      reportError: vi.fn(),
+      allowDocumentAssets: vi.fn(async () => undefined),
+      readDocument,
+      getSessionState: vi.fn(async (): Promise<SavedSessionState> => ({
+        folder: null,
+        openPaths: ["/notes/a.md", "/notes/b.md"],
+        activePath: "/notes/b.md",
+        activeTabIndex: 1,
+        hotExitTabs: [
+          { kind: "file", path: "/notes/a.md", recoveryKey: null },
+          { kind: "file", path: "/notes/b.md", recoveryKey: null },
+        ],
+      })),
+    } as unknown as DesktopServices
+
+    await restoreSavedSession({
+      services,
+      documentScaleRegistry: scaleRegistry,
+      isMounted: () => true,
+      applySpellcheck: () => undefined,
+      applyAutoPair: () => undefined,
+      getSettingsState: () => DEFAULT_SETTINGS,
+      commitSettings: () => undefined,
+      commitTheme: () => undefined,
+      getWorkspace: () => store.getWorkspace(),
+      commitWorkspace: next => store.setWorkspace(next),
+      getContents: tabId => store.getTabDoc(tabId),
+      setContents: (tabId, contents) => store.setTabDoc(tabId, contents),
+      resetTabDocument: (session, contents) => docViews.resetTabDocument(session, contents),
+      ensureDraftTarget: async () => undefined,
+      adoptRecovery: () => null,
+      syncDoc: docViews.syncDoc,
+    })
+
+    const restoredTabs = store.getWorkspace().tabs
+    const tabA = restoredTabs.find(tab => sessionPath(tab) === "/notes/a.md")!
+    const tabB = restoredTabs.find(tab => sessionPath(tab) === "/notes/b.md")!
+    expect(registry.getView(tabA.id)).toBeUndefined()
+    expect(registry.getActiveView()).toBe(registry.getView(tabB.id))
+
+    const hostA = document.createElement("div")
+    document.body.append(hostA)
+    registry.bindHost(tabA.id, hostA)
+
+    let requestCounter = 0
+    const openCoordinator = {
+      get currentRequest() { return requestCounter },
+      nextRequest: () => ++requestCounter,
+      resolveOpenTier: async () => "normal" as const,
+      readSnapshotForOpen: (path: string) => readDocument(path),
+    }
+    const lifecycle = createTabLifecycle({
+      services,
+      store,
+      registry,
+      views: docViews,
+      documentScaleRegistry: scaleRegistry,
+      documentIndex: createDocumentIndexClient({ coalesceMs: 0 }),
+      recoveryWriter: createRecoveryWriter(),
+      tabSaveQueues: new Map(),
+      getOpenCoordinator: () => openCoordinator as never,
+      commitWorkspace: next => store.setWorkspace(next),
+      commitNormalization: next => store.setNormalizationByTab(next),
+      commitSaveState: next => store.setSaveStateByTab(next),
+      invalidateOutline: () => undefined,
+      applyScalePolicy: () => undefined,
+      reportError: () => undefined,
+      setOpeningLabel: () => undefined,
+      setOpeningProgress: () => undefined,
+      revealFolder: () => undefined,
+      rememberRecent: () => undefined,
+      cancelAutosave: () => undefined,
+    })
+
+    lifecycle.activateTab(tabA.id)
+    await vi.waitFor(() => expect(readDocument).toHaveBeenCalledWith("/notes/a.md"))
+    await Promise.resolve()
+    docViews.ensureViews()
+
+    const viewA = registry.getView(tabA.id)
+    expect(viewA).toBeDefined()
+    viewsToDestroy.push(viewA!)
+    expect(registry.getActiveView()).toBe(viewA)
+    expect(viewA!.state.doc.toString()).toBe("contents of /notes/a.md")
   })
 })

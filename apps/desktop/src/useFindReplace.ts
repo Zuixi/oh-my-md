@@ -171,6 +171,8 @@ export function useFindReplace(options: FindReplaceHost): FindReplaceHandle {
   function closeFind() {
     closeEpochRef.current += 1
     workerClientRef.current?.releaseDoc()
+    clearActiveState()
+    setFindIndex(-1)
     setFindOpen(false)
     setReplaceOpen(false)
     setWorkerError(null)

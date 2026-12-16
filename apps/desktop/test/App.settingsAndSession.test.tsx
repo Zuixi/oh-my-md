@@ -331,3 +331,97 @@ it("waits for the settings save before restarting to apply logging", async () =>
   await vi.waitFor(() => expect(harness.services.restartApp!).toHaveBeenCalledOnce())
   expect(harness.services.prepareUpdateRestart).toHaveBeenCalledOnce()
 })
+
+describe("startup pending-open failure resilience", () => {
+  it("completes themeSyncReady, locale init, session restore, and draft check when takePendingOpenFiles rejects", async () => {
+    const harness = createAppHarness(editor)
+    harness.services.takePendingOpenFiles = vi.fn(async () => {
+      throw new Error("ipc pending-open failed")
+    })
+    harness.services.setWindowTheme = vi.fn(async () => undefined)
+    harness.services.setMenuLocale = vi.fn(async () => undefined)
+    harness.services.listRecoveries = vi.fn(async () => [])
+    vi.mocked(harness.services.getSessionState!).mockResolvedValue({
+      folder: null,
+      openPaths: ["/notes/recovered.md"],
+      activePath: "/notes/recovered.md",
+    })
+    harness.seedFile("/notes/recovered.md", "Still restored")
+
+    harness.renderApp()
+
+    await waitFor(() => {
+      expect(harness.services.setWindowTheme).toHaveBeenCalled()
+      expect(harness.services.setMenuLocale).toHaveBeenCalled()
+      expect(harness.services.getSessionState).toHaveBeenCalled()
+      expect(harness.services.listRecoveries).toHaveBeenCalled()
+      expect(screen.getAllByText("recovered.md").length).toBeGreaterThan(0)
+    })
+  })
+
+  it("completes startup when takePendingOpenFiles throws synchronously", async () => {
+    const harness = createAppHarness(editor)
+    harness.services.takePendingOpenFiles = vi.fn(() => {
+      throw new Error("sync pending-open crash")
+    })
+    harness.services.setWindowTheme = vi.fn(async () => undefined)
+    vi.mocked(harness.services.getSessionState!).mockResolvedValue({
+      folder: null,
+      openPaths: ["/notes/sync-fallback.md"],
+      activePath: "/notes/sync-fallback.md",
+    })
+    harness.seedFile("/notes/sync-fallback.md", "Sync fallback ok")
+
+    harness.renderApp()
+
+    await waitFor(() => {
+      expect(harness.services.setWindowTheme).toHaveBeenCalled()
+      expect(harness.services.getSessionState).toHaveBeenCalled()
+      expect(screen.getAllByText("sync-fallback.md").length).toBeGreaterThan(0)
+    })
+  })
+})
+
+describe("SettingsModal system font cache resilience", () => {
+  it("retries after a transient listSystemFonts failure and deduplicates concurrent in-flight loads", async () => {
+    const harness = createAppHarness(editor)
+    let callCount = 0
+    let resolveSecond!: (fonts: string[] | null) => void
+    const listSystemFonts = vi.fn(() => {
+      callCount += 1
+      if (callCount === 1) return Promise.reject(new Error("transient font scan error"))
+      return new Promise<string[] | null>(resolve => { resolveSecond = resolve })
+    })
+    harness.services.listSystemFonts = listSystemFonts
+
+    harness.renderApp()
+    await act(async () => { await Promise.resolve() })
+
+    // Open Settings -> Editor -> open Font picker (first call fails transiently).
+    fireEvent.keyDown(window, { key: ",", metaKey: true })
+    fireEvent.click(await screen.findByRole("tab", { name: "Editor" }))
+    const pickerButton = screen.getByRole("button", { name: "Font Family" })
+    fireEvent.click(pickerButton)
+    await waitFor(() => expect(listSystemFonts).toHaveBeenCalledTimes(1))
+    // Close picker popover and Settings modal.
+    fireEvent.click(pickerButton)
+    fireEvent.click(screen.getByRole("button", { name: "Done" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+
+    // Reopen Settings -> Editor -> opening the picker retries instead of pinning the null failure.
+    fireEvent.keyDown(window, { key: ",", metaKey: true })
+    fireEvent.click(await screen.findByRole("tab", { name: "Editor" }))
+    const retryButton = screen.getByRole("button", { name: "Font Family" })
+    fireEvent.click(retryButton)
+    // Close and immediately reopen while the second load is still in flight -> must deduplicate.
+    fireEvent.click(retryButton)
+    fireEvent.click(retryButton)
+    expect(listSystemFonts).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      resolveSecond(["Inter", "JetBrains Mono"])
+      await Promise.resolve()
+    })
+    expect(await screen.findByRole("option", { name: "JetBrains Mono" })).toBeTruthy()
+  })
+})

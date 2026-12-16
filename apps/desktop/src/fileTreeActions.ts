@@ -175,6 +175,7 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
       let changed = false
       for (const listing of listings) {
         if (!listing) continue
+        if (listing.path !== folder && !next.expanded.has(listing.path)) continue
         clearTreeError(listing.path)
         // Skip re-rendering the whole tree when a directory is unchanged.
         if (sameEntries(next.childrenByPath[listing.path], listing.entries)) continue

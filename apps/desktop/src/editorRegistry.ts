@@ -54,6 +54,8 @@ export interface EditorRegistry {
   readonly setActiveView: (tabId: number) => void
   /** Clears active view tracking (e.g. while switching to an unloaded lazy tab). */
   readonly clearActiveView: () => void
+  /** Subscribes to active-view identity transitions (set/clear/revive/destroy). */
+  readonly subscribeActiveView: (listener: () => void) => () => void
   /** Captures a tab's scrollTop before its host is hidden (`display: none` zeroes scrollTop). */
   readonly saveScrollTop: (tabId: number) => void
   /** Re-applies the tab's saved scrollTop after React clears `hidden` on its host. */
@@ -107,8 +109,17 @@ export function createEditorRegistry(): EditorRegistry {
   const scrollTops = new Map<number, number>()
   const evicted = new Map<number, EvictedViewState>()
   const pendingRevives = new Map<number, () => (() => void) | undefined>()
+  const activeViewListeners = new Set<() => void>()
   let activationClock = 0
   let activeViewId: number | null = null
+
+  const currentActiveView = (): EditorView | null =>
+    activeViewId === null ? null : views.get(activeViewId) ?? null
+
+  const notifyIfActiveViewChanged = (before: EditorView | null): void => {
+    if (currentActiveView() === before) return
+    for (const listener of [...activeViewListeners]) listener()
+  }
 
   const touch = (tabId: number): void => {
     lastActivatedAt.set(tabId, ++activationClock)
@@ -154,25 +165,36 @@ export function createEditorRegistry(): EditorRegistry {
     },
     getHost: tabId => hosts.get(tabId),
     getView: tabId => views.get(tabId),
-    getActiveView: () => activeViewId === null ? null : views.get(activeViewId) ?? null,
+    getActiveView: currentActiveView,
     setActiveView: tabId => {
+      const before = currentActiveView()
       activeViewId = tabId
       touch(tabId)
+      notifyIfActiveViewChanged(before)
     },
     clearActiveView: () => {
+      const before = currentActiveView()
       activeViewId = null
+      notifyIfActiveViewChanged(before)
+    },
+    subscribeActiveView: listener => {
+      activeViewListeners.add(listener)
+      return () => { activeViewListeners.delete(listener) }
     },
     saveScrollTop,
     restoreScrollTop,
     views: () => views,
     add: (tabId, view) => {
+      const before = currentActiveView()
       pendingRevives.delete(tabId)
       views.set(tabId, view)
       touch(tabId)
+      notifyIfActiveViewChanged(before)
     },
     revive: (tabId, create, onReusedState) => {
       const host = hosts.get(tabId)
       if (!host) return null
+      const before = currentActiveView()
       const state = evicted.get(tabId)
       evicted.delete(tabId)
       pendingRevives.delete(tabId)
@@ -189,12 +211,14 @@ export function createEditorRegistry(): EditorRegistry {
         touch(tabId)
         if (view.scrollDOM) view.scrollDOM.scrollTop = state.scrollTop
         onReusedState?.(view)
+        notifyIfActiveViewChanged(before)
         return view
       }
       const view = create(host, state?.detachedDoc)
       views.set(tabId, view)
       touch(tabId)
       if (state) restore(view, state)
+      notifyIfActiveViewChanged(before)
       return view
     },
     scheduleRevive: (tabId, run) => {
@@ -207,8 +231,10 @@ export function createEditorRegistry(): EditorRegistry {
         afterScroll?.()
         return "ran"
       }
+      const before = currentActiveView()
       pendingRevives.set(tabId, run)
       activeViewId = null
+      notifyIfActiveViewChanged(before)
       return "deferred"
     },
     flushPendingRevive: tabId => {
@@ -226,6 +252,7 @@ export function createEditorRegistry(): EditorRegistry {
       scrollTops.delete(tabId)
     },
     destroy: tabId => {
+      const before = currentActiveView()
       if (activeViewId === tabId) activeViewId = null
       pendingRevives.delete(tabId)
       const view = views.get(tabId)
@@ -234,8 +261,10 @@ export function createEditorRegistry(): EditorRegistry {
       lastActivatedAt.delete(tabId)
       scrollTops.delete(tabId)
       evicted.delete(tabId)
+      notifyIfActiveViewChanged(before)
     },
     destroyAll: () => {
+      const before = currentActiveView()
       for (const view of views.values()) view.destroy()
       views.clear()
       lastActivatedAt.clear()
@@ -243,15 +272,17 @@ export function createEditorRegistry(): EditorRegistry {
       evicted.clear()
       pendingRevives.clear()
       activeViewId = null
+      notifyIfActiveViewChanged(before)
     },
     evictOverBudget: ({ activeTabId, isEvictable, needsFlush, flush, maxLiveViews }) => {
       const budget = maxLiveViews ?? MAX_LIVE_EDITOR_VIEWS
       if (views.size <= budget) return
+      const before = currentActiveView()
       const candidates = [...views.keys()]
         .filter(tabId => tabId !== activeTabId && isEvictable(tabId))
         .sort((a, b) => (lastActivatedAt.get(a) ?? 0) - (lastActivatedAt.get(b) ?? 0))
       for (const tabId of candidates) {
-        if (views.size <= budget) return
+        if (views.size <= budget) break
         const view = views.get(tabId)
         if (!view) continue
         if (!needsFlush || needsFlush(tabId)) {
@@ -262,6 +293,7 @@ export function createEditorRegistry(): EditorRegistry {
         views.delete(tabId)
         lastActivatedAt.delete(tabId)
       }
+      notifyIfActiveViewChanged(before)
     },
   }
 }

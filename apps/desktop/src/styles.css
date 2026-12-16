@@ -2001,10 +2001,9 @@ html[data-theme="dark"] .tab-slot:hover .tab {
 .sidebar-resizer:focus-visible::after {
   background: var(--omd-link);
 }
-/* While dragging: no width transition (it lags the pointer), no accidental
-   text selection; the col-resize cursor follows even outside the handle. */
+/* While dragging: no accidental text selection; the col-resize cursor follows
+   even outside the handle. */
 body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
-body.omd-resizing-sidebar .sidebar-primary { transition: none; }
 .sidebar-primary .filetree,
 .sidebar-primary .search-panel {
   transition: opacity 0.1s ease 0.1s;

@@ -8,7 +8,7 @@ import type { DesktopServices, DiskSnapshot } from "../src/desktopServices"
 import { createDocumentScaleRegistry } from "../src/documentScaleRegistry"
 import type { EditorSettingsUpdate } from "../src/Editor"
 import type { TreeEntry } from "../src/fileTreeState"
-import { createSession, sessionPath } from "../src/session"
+import { createSession, sessionContentLoaded, sessionPath } from "../src/session"
 import type { SavedSessionState } from "../src/sessionRestore"
 import { DEFAULT_SETTINGS, type UserSettings } from "../src/settings"
 import { createWorkspace, type Workspace } from "../src/workspace"
@@ -291,5 +291,80 @@ describe("restoreSavedSession", () => {
 
     expect(claimed.size).toBe(0)
     expect(createSession(1).id).toBe(1)
+  })
+
+  it("never reuses firstTabId or calls resetTabDocument on a lazy Hot Exit entry when activeTabIndex > 0", async () => {
+    const readDocument = vi.fn(async (path: string): Promise<DiskSnapshot> => ({
+      kind: "existing",
+      requestedPath: path,
+      contents: `body of ${path}`,
+      version: { resolvedPath: path, fingerprint: `fp-${path}` },
+    }))
+    const { host, getWorkspace, getContents } = makeHost({
+      getSessionState: vi.fn(async (): Promise<SavedSessionState> => ({
+        folder: null,
+        openPaths: ["/notes/a.md", "/notes/b.md"],
+        activePath: "/notes/b.md",
+        activeTabIndex: 1,
+        hotExitTabs: [
+          { kind: "file", path: "/notes/a.md", recoveryKey: null },
+          { kind: "file", path: "/notes/b.md", recoveryKey: null },
+        ],
+      })),
+      readDocument,
+    })
+
+    await restoreSavedSession(host)
+
+    const ws = getWorkspace()
+    expect(ws.tabs.map(tab => sessionPath(tab))).toEqual(["/notes/a.md", "/notes/b.md"])
+    // Active tab b.md reuses scratch firstTabId=1; lazy tab a.md gets a fresh id.
+    expect(ws.tabs[1].id).toBe(1)
+    expect(ws.tabs[0].id).not.toBe(1)
+    expect(ws.activeId).toBe(ws.tabs[1].id)
+    expect(sessionContentLoaded(ws.tabs[0])).toBe(false)
+    expect(sessionContentLoaded(ws.tabs[1])).toBe(true)
+    expect(getContents(ws.tabs[1].id)).toBe("body of /notes/b.md")
+    // resetTabDocument must only run for loaded entries, never for lazy a.md.
+    expect(host.resetTabDocument).toHaveBeenCalledTimes(1)
+    expect(host.resetTabDocument).toHaveBeenCalledWith(ws.tabs[1], "body of /notes/b.md")
+    expect(readDocument).toHaveBeenCalledTimes(1)
+    expect(readDocument).toHaveBeenCalledWith("/notes/b.md")
+  })
+
+  it("eagerly promotes the fallback active lazy entry when entries[activeTabIndex] was deleted on disk", async () => {
+    const readDocument = vi.fn(async (path: string): Promise<DiskSnapshot> => {
+      if (path === "/notes/deleted.md") {
+        return { kind: "missing", requestedPath: path }
+      }
+      return {
+        kind: "existing",
+        requestedPath: path,
+        contents: `body of ${path}`,
+        version: { resolvedPath: path, fingerprint: `fp-${path}` },
+      }
+    })
+    const { host, getWorkspace, getContents } = makeHost({
+      getSessionState: vi.fn(async (): Promise<SavedSessionState> => ({
+        folder: null,
+        openPaths: ["/notes/a.md", "/notes/deleted.md"],
+        activePath: "/notes/deleted.md",
+        activeTabIndex: 1,
+        hotExitTabs: [
+          { kind: "file", path: "/notes/a.md", recoveryKey: null },
+          { kind: "file", path: "/notes/deleted.md", recoveryKey: null },
+        ],
+      })),
+      readDocument,
+    })
+
+    await restoreSavedSession(host)
+
+    const ws = getWorkspace()
+    expect(ws.tabs.map(tab => sessionPath(tab))).toEqual(["/notes/a.md"])
+    expect(ws.activeId).toBe(ws.tabs[0].id)
+    expect(sessionContentLoaded(ws.tabs[0])).toBe(true)
+    expect(getContents(ws.tabs[0].id)).toBe("body of /notes/a.md")
+    expect(host.resetTabDocument).toHaveBeenCalledWith(ws.tabs[0], "body of /notes/a.md")
   })
 })

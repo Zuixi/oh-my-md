@@ -1,6 +1,7 @@
-import { lazy, Suspense } from "react"
+import { lazy } from "react"
 import type { MediaInspectTarget } from "@omd/engine"
 import { CommandPalette } from "./CommandPalette"
+import { LazyDialogBoundary } from "./Dialog"
 import type { AppCommand } from "./commands"
 import type { DesktopServices } from "./desktopServices"
 import type { DocumentOpen, QuickOpenState } from "./documentOpen"
@@ -76,7 +77,7 @@ export function AppOverlays(props: {
         />
       ) : null}
       {history.state.open ? (
-        <Suspense fallback={null}>
+        <LazyDialogBoundary onClose={history.close}>
           <VersionHistoryModal
             path={history.state.path}
             entries={history.state.entries}
@@ -86,10 +87,10 @@ export function AppOverlays(props: {
             onClear={history.clear}
             onClose={history.close}
           />
-        </Suspense>
+        </LazyDialogBoundary>
       ) : null}
       {props.settingsOpen ? (
-        <Suspense fallback={null}>
+        <LazyDialogBoundary onClose={props.onCloseSettings}>
           <SettingsModal
             isOpen={props.settingsOpen}
             settings={props.settings}
@@ -103,16 +104,16 @@ export function AppOverlays(props: {
             updateStatus={props.updateStatus}
             onCheckForUpdates={props.onCheckForUpdates}
           />
-        </Suspense>
+        </LazyDialogBoundary>
       ) : null}
       {props.aboutOpen ? (
-        <Suspense fallback={null}>
+        <LazyDialogBoundary onClose={props.onCloseAbout}>
           <AboutDialog
             isOpen={props.aboutOpen}
             services={props.services}
             onClose={props.onCloseAbout}
           />
-        </Suspense>
+        </LazyDialogBoundary>
       ) : null}
       {props.lightboxTarget !== null ? (
         <MediaLightbox target={props.lightboxTarget} onClose={props.onCloseLightbox} />

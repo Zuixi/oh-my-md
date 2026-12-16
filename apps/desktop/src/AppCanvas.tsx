@@ -99,6 +99,7 @@ export function AppCanvas(props: {
         diffRefreshed={props.conflict.diffRefreshed}
         conflictFocusToken={props.conflict.conflictFocusToken}
         activeView={props.activeView}
+        getActiveView={() => props.registry.getActiveView()}
         onConflictAction={props.conflict.onConflictAction}
         onDiffClose={props.conflict.onDiffClose}
         onDiskFingerprintChange={props.conflict.onDiskFingerprintChange}
@@ -143,6 +144,7 @@ export function AppCanvas(props: {
         find={props.find}
         isSafeMode={props.isSafeMode}
         getView={() => props.registry.getActiveView()}
+        subscribeActiveView={props.registry.subscribeActiveView}
         activeTabId={props.activeTabId}
         readOnly={Boolean(props.activeView?.state?.readOnly)}
       />

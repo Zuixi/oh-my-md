@@ -21,6 +21,7 @@ function makeWatcherFixture(paths: readonly string[]) {
     createFileSession(index + 1, path, "baseline", versionFor(path, "baseline")),
   )
   let workspace: Workspace = { ...createWorkspace(), tabs }
+  const contentsByTab = new Map<number, string>(tabs.map(tab => [tab.id, "baseline"]))
   let states: SaveStateByTab = Object.fromEntries(tabs.map(tab => [tab.id, initialSaveState()]))
   const setSaveStates = vi.fn((next: SaveStateByTab) => {
     states = next
@@ -41,7 +42,7 @@ function makeWatcherFixture(paths: readonly string[]) {
 
   const poll = createFileTabWatcher({
     getWorkspace: () => workspace,
-    getContents: () => "baseline",
+    getContents: tabId => contentsByTab.get(tabId) ?? "baseline",
     getSaveStates: () => states,
     setSaveStates,
     readDocumentVersion,
@@ -55,6 +56,7 @@ function makeWatcherFixture(paths: readonly string[]) {
     tabs,
     getWorkspace: () => workspace,
     setWorkspace: (next: Workspace) => { workspace = next },
+    setContents: (tabId: number, value: string) => { contentsByTab.set(tabId, value) },
     getStates: () => states,
     setStates: (next: SaveStateByTab) => { states = next },
     setSaveStates,
@@ -178,5 +180,43 @@ describe("createFileTabWatcher", () => {
     expect(fx.getStates()[2]?.divergence.kind).toBe("externalChanged")
     expect(fx.getStates()[3]?.divergence.kind).toBe("externalChanged")
     expect(fx.setSaveStates).toHaveBeenCalledTimes(1)
+  })
+
+  it("classifies edits made while a slow sibling tab probes as contentConflict with the latest localSnapshot", async () => {
+    const fx = makeWatcherFixture(["/notes/fast.md", "/notes/slow.md"])
+    fx.readDocumentVersion.mockImplementation(async path => ({
+      kind: "existing",
+      version: versionFor(path, "external"),
+    }))
+    const slowGate = deferred<DiskSnapshot>()
+    fx.readDocument.mockImplementation(path => {
+      if (path === "/notes/slow.md") return slowGate.promise
+      return Promise.resolve({
+        kind: "existing",
+        requestedPath: path,
+        contents: "external fast",
+        version: versionFor(path, "external fast"),
+      })
+    })
+
+    const polling = fx.poll()
+    await vi.waitFor(() => expect(fx.readDocument).toHaveBeenCalledWith("/notes/slow.md"))
+    // fast.md already finished readDocument while clean, and now the user edits it
+    // before slow.md resolves.
+    fx.setContents(1, "user edit in flight")
+
+    slowGate.resolve({
+      kind: "existing",
+      requestedPath: "/notes/slow.md",
+      contents: "external slow",
+      version: versionFor("/notes/slow.md", "external slow"),
+    })
+    await polling
+
+    const fastDivergence = fx.getStates()[1]?.divergence
+    expect(fastDivergence?.kind).toBe("contentConflict")
+    if (fastDivergence?.kind === "contentConflict") {
+      expect(fastDivergence.localSnapshot).toBe("user edit in flight")
+    }
   })
 })

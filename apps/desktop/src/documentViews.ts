@@ -334,6 +334,9 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     // Reloaded content is authoritative: drop pending so an older view text
     // cannot overwrite it (Spec 05a).
     materializer.discard(nextSession.id)
+    if (sessionContentLoaded(nextSession) && nextSession.id === store.getWorkspace().activeId) {
+      registry.setActiveView(nextSession.id)
+    }
     syncDoc(contents, nextSession.id)
     syncIndexOpen(nextSession.id, nextSession.documentId, readTabDoc(nextSession.id) ?? contents)
     return true

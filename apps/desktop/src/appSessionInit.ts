@@ -13,7 +13,7 @@
  */
 import type { AutoPairOptions } from "@omd/engine"
 import {
-  createSession, lazyFileSession, openSession, recoveryKey, sessionPath,
+  createSession, lazyFileSession, openSession, recoveryKey, sessionContentLoaded, sessionPath,
   type EditorSession,
 } from "./session"
 import type { RecoveryDraft } from "./recoveryAdoption"
@@ -246,9 +246,19 @@ async function restoreHotExitTabs(
     return prepareHotExitEntry(host.services, entry, draft, index === activeIndex)
   }))
 
+  // Ensure the active restored tab is always eagerly loaded. When the saved
+  // active entry disappeared on disk, promote the first surviving lazy entry
+  // before building tabs so the active editor is never left blank.
+  const activePreparedIndex = await resolveActivePreparedIndex(
+    host.services, entries, drafts, prepared, activeIndex,
+  )
+  if (activePreparedIndex === null) return
+
   const workspace = host.getWorkspace()
-  // Reuse the pristine scratch tab's id for the first entry so the mounted view
-  // keeps its host element; the remaining entries take fresh ids.
+  // Reuse the pristine scratch tab's id ONLY for the first eager (non-lazy)
+  // entry so its pre-mounted EditorView never attaches to an unloaded lazy tab
+  // while preserving left-to-right view creation order.
+  const firstEagerIndex = prepared.findIndex(item => item !== null && item.kind !== "lazy")
   const firstTabId = workspace.tabs[0]?.id ?? 1
   let nextTabId = Math.max(workspace.nextId, firstTabId + 1)
   const restored: RestoredHotExitTab[] = []
@@ -257,15 +267,18 @@ async function restoreHotExitTabs(
   for (let index = 0; index < prepared.length; index++) {
     const item = prepared[index]
     if (!item) continue
-    const tabId = restored.length === 0 ? firstTabId : nextTabId++
+    const tabId = index === firstEagerIndex ? firstTabId : nextTabId++
     const tab = buildHotExitTab(host, item, tabId)
     restored.push(tab)
-    if (index === activeIndex) activeTabId = tab.tab.id
+    if (index === activePreparedIndex) activeTabId = tab.tab.id
   }
   if (restored.length === 0) return
 
   host.commitWorkspace(replaceTabs(workspace, restored.map(item => item.tab), activeTabId))
   for (const item of restored) {
+    // Lazy entries have no loaded content and must never own a mounted view or
+    // materialized doc entry until `loadLazyTab` activates them.
+    if (!sessionContentLoaded(item.tab)) continue
     host.setContents(item.tab.id, item.contents)
     // A reused tab id keeps the view created before the restore: it still holds
     // the pre-restore document identity and must be rebuilt from the restored
@@ -281,6 +294,29 @@ async function restoreHotExitTabs(
       .filter(item => item.draftKey !== null)
       .map(item => claimHotExitDraft(host, item, claimedRecoveryKeys)),
   )
+}
+
+async function resolveActivePreparedIndex(
+  services: DesktopServices,
+  entries: readonly HotExitTabEntry[],
+  drafts: ReadonlyMap<string, { contents: string }>,
+  prepared: (PreparedHotExitEntry | null)[],
+  activeIndex: number,
+): Promise<number | null> {
+  if (activeIndex >= 0 && activeIndex < prepared.length && prepared[activeIndex] !== null) {
+    return activeIndex
+  }
+  for (let index = 0; index < prepared.length; index++) {
+    const item = prepared[index]
+    if (!item) continue
+    if (item.kind !== "lazy") return index
+    const entry = entries[index]
+    const draft = entry.recoveryKey !== null ? drafts.get(entry.recoveryKey) ?? null : null
+    const promoted = await prepareHotExitEntry(services, entry, draft, true)
+    prepared[index] = promoted
+    if (promoted !== null) return index
+  }
+  return null
 }
 
 function buildHotExitTab(

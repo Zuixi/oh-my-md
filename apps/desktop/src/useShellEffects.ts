@@ -7,7 +7,7 @@
  * All of them are "state in, side effect out" with no orchestration, so they
  * live together instead of padding the composition root.
  */
-import { useEffect, useLayoutEffect } from "react"
+import { useEffect, useLayoutEffect, useRef } from "react"
 import { setMermaidFontKey } from "@omd/engine"
 import { applyTheme, type AppTheme } from "./theme"
 import type { DesktopServices } from "./desktopServices"
@@ -101,14 +101,21 @@ export function useShellEffects(host: ShellEffectsHost): void {
     afterScroll?.()
   }, [activeTabId, registry])
 
+  const setSourceModeRef = useRef(host.setSourceMode)
+  setSourceModeRef.current = host.setSourceMode
+
   // Mirror the active tab's editor mode into React so the native View menu can
-  // reflect it. The active view is read, not tracked per tab.
+  // reflect it. Re-sync on active-view transitions too (lazy load, deferred revive).
   useEffect(() => {
-    const status = editorStatus(registry.getActiveView())
-    host.setSourceMode(status.mode === "source")
-    // Activating a tab does not fire the editor's update listener, so the store
-    // must be re-published here to reflect the newly active view.
-    statusStore.publish(status)
+    const syncActiveViewStatus = () => {
+      const status = editorStatus(registry.getActiveView())
+      setSourceModeRef.current(status.mode === "source")
+      // Activating a tab does not fire the editor's update listener, so the store
+      // must be re-published here to reflect the newly active view.
+      statusStore.publish(status)
+    }
+    syncActiveViewStatus()
+    return registry.subscribeActiveView?.(syncActiveViewStatus)
   }, [activeTabId, statusStore, registry])
 
   useEffect(() => {
