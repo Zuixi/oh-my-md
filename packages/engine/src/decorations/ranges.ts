@@ -1,4 +1,4 @@
-import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
+import { syntaxTree } from "@codemirror/language"
 import type { EditorState } from "@codemirror/state"
 import type { SyntaxNode } from "@lezer/common"
 
@@ -150,8 +150,14 @@ export function expandRange(
   const endLine = state.doc.lineAt(end)
   let safeFrom = startLine.from
   let safeTo = Math.min(length, endLine.to + 1)
-  if (!syntaxTreeAvailable(state, safeTo)) return { from: safeFrom, to: safeTo }
   const tree = syntaxTree(state)
+  // `expandRange` only walks outer Markdown structure via `tree.resolve()` (which
+  // does not enter nested language mounts). Gating on `syntaxTreeAvailable()`
+  // fails whenever a lazy nested code language (e.g. JS/Python inside a fence)
+  // has an unparsed fragment hole even though the enclosing Markdown `FencedCode`
+  // is already parsed — dropping `CodeChromeWidget` when clicking into a fence
+  // right after fast Shiki renders.
+  if (tree.length < safeTo) return { from: safeFrom, to: safeTo }
 
   const endpoints = start === end ? [start] : [start, end]
   for (const pos of endpoints) {
@@ -160,7 +166,7 @@ export function expandRange(
       if (blocks) {
         for (; node; node = node.parent) {
           if (blocks.has(node.name)) {
-            safeFrom = Math.min(safeFrom, node.from)
+            safeFrom = Math.min(safeFrom, state.doc.lineAt(node.from).from)
             safeTo = Math.max(safeTo, node.to)
             break
           }
