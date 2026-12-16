@@ -1,11 +1,5 @@
 import { EditorView, WidgetType } from "@codemirror/view"
-import {
-  Annotation,
-  Compartment,
-  EditorState,
-  type EditorSelection,
-  type Text,
-} from "@codemirror/state"
+import { Annotation, type EditorSelection, type Text } from "@codemirror/state"
 import { syntaxTree } from "@codemirror/language"
 import { historyField, isolateHistory, undo } from "@codemirror/commands"
 import type { SyntaxNode } from "@lezer/common"
@@ -13,16 +7,12 @@ import { BlockWidget, applyBlockEmbed } from "../blockWidget"
 import { blockWidgetRange, registerBlockWidget, unregisterBlockWidget } from "../blockSelectionOverlay"
 import { withinRenderBudget } from "../renderBudget"
 import { mathEditorTexOf, mathTexOf, rebuildMathSrc } from "../../semantic/math"
+import { clickRatioOffset, createMathPopupEditor, isolatePopupEvents } from "../../math/popupEditor"
 import {
-  attachStexWhenReady,
-  clickRatioOffset,
-  createLatexPopupExtensions,
   enqueueColdInlineMath,
   estimateMathBlockHeightPx,
   getCachedMathHtmlForDom,
   isKatexDomReady,
-  isolatePopupEvents,
-  recordMathWrapHeight,
   renderCachedMathWithKatex,
   renderMathForDom,
   renderMathForDomSync,
@@ -33,6 +23,11 @@ export { mathEditorTexOf, mathTexOf, rebuildMathSrc }
 
 const mathPopupOuterSync = Annotation.define<boolean>()
 const mathPopupExternalSync = Annotation.define<boolean>()
+
+// Live owner lookup for reused wrap DOM across pass-1 `updateDOM` rotations so
+// long-lived DOM listeners (wrap click, edit button, popup editor updates) always
+// target the active `MathBlockWidget` instance rather than the initial instance.
+const mathDomOwner = new WeakMap<HTMLElement, MathBlockWidget>()
 
 interface MathPopupSession {
   baselineSrc: string
@@ -87,7 +82,9 @@ export class MathBlockWidget extends BlockWidget {
 
   override toDOM(view: EditorView) {
     this.currentView = view
-    return super.toDOM(view)
+    const wrap = super.toDOM(view)
+    mathDomOwner.set(wrap, this)
+    return wrap
   }
 
   updateDOM(dom: HTMLElement, view: EditorView, from: MathBlockWidget): boolean {
@@ -95,6 +92,7 @@ export class MathBlockWidget extends BlockWidget {
     if (!body) return false
     this.activateDom(dom)
     this.currentView = view
+    mathDomOwner.set(dom, this)
     if (from && from !== this) unregisterBlockWidget(from)
     registerBlockWidget(this, dom, view)
     // Sync embed classes/depth onto the reused DOM before updating source content.
@@ -131,6 +129,9 @@ export class MathBlockWidget extends BlockWidget {
     // A discarded wrap (e.g. the caret entering the block) never runs close(), so the
     // popup's listeners, observer, inner editor, and queued preview frame must be released here.
     const host = (dom ?? this.currentDom) as (HTMLElement & { __omdMathRaf?: number }) | undefined
+    if (host && mathDomOwner.get(host) === this) {
+      mathDomOwner.delete(host)
+    }
     if (host?.__omdMathRaf) {
       cancelAnimationFrame(host.__omdMathRaf)
       host.__omdMathRaf = 0
@@ -159,7 +160,9 @@ export class MathBlockWidget extends BlockWidget {
       })
         .then(valid => {
           if (!this.isActive(body) || !body.isConnected) return
-          if (valid) recordMathWrapHeight(dom, trimmed)
+          if (valid) {
+            scheduleMathHeightCapture(dom, trimmed, view, () => this.isActive(body))
+          }
           view.requestMeasure()
         })
         .catch(() => { /* Keep previous preview while editing invalid TeX */ })
@@ -167,6 +170,18 @@ export class MathBlockWidget extends BlockWidget {
   }
 
   protected enterSourceOnClick() { return false }
+
+  protected override clickPos(view: EditorView, _event: MouseEvent, wrap: HTMLElement): number {
+    const owner = mathDomOwner.get(wrap) ?? this
+    const activeView = owner.currentView ?? view
+    const range = owner.liveRange(activeView, wrap) ?? blockWidgetRange(owner, activeView, wrap)
+    if (range) return range.from
+    if (activeView && typeof activeView.posAtDOM === "function"
+      && (!activeView.dom || activeView.dom.contains(wrap))) {
+      try { return activeView.posAtDOM(wrap) } catch { /* detached */ }
+    }
+    return owner.pos
+  }
 
   protected nativePointerInteraction(event: MouseEvent) {
     return event.target instanceof Element
@@ -187,6 +202,11 @@ export class MathBlockWidget extends BlockWidget {
   }
 
   protected onWrapClick(view: EditorView, wrap: HTMLElement, event?: MouseEvent) {
+    const owner = mathDomOwner.get(wrap) ?? this
+    owner.openPopup(owner.currentView ?? view, wrap, event)
+  }
+
+  private openPopup(view: EditorView, wrap: HTMLElement, event?: MouseEvent) {
     if (view.state.readOnly) { view.focus(); return }
     const body = wrap.querySelector<HTMLElement>(".omd-block-body")
     const existing = popupEditorOf(wrap)
@@ -197,6 +217,8 @@ export class MathBlockWidget extends BlockWidget {
       existing.focus()
       return
     }
+    const resolveOwner = () => mathDomOwner.get(wrap) ?? this
+    const resolveView = () => resolveOwner().currentView ?? view
     const range = this.liveRange(view, wrap) ?? blockWidgetRange(this, view, wrap)
     const baselineSrc = range ? view.state.sliceDoc(range.from, range.to) : this.src
     const initialTex = mathEditorTexOf(baselineSrc)
@@ -208,7 +230,6 @@ export class MathBlockWidget extends BlockWidget {
     host.className = "omd-math-editor"
     popup.appendChild(host)
     wrap.appendChild(popup)
-    const stexCompartment = new Compartment()
     let inner: EditorView
     let closed = false
     let pointerInPopup = false
@@ -233,28 +254,29 @@ export class MathBlockWidget extends BlockWidget {
       disconnectPopupResizeObserver(popup)
       inner.destroy()
       popup.remove()
+      const activeView = resolveView()
       if (
         isolateOuter
         && session.sessionEntryOnTop
-        && view.dom.isConnected
-        && view.state.field(historyField, false) !== undefined
+        && activeView.dom?.isConnected
+        && activeView.state.field(historyField, false) !== undefined
       ) {
-        view.dispatch({ annotations: [isolateHistory.of("before"), mathPopupOuterSync.of(true)] })
+        activeView.dispatch({ annotations: [isolateHistory.of("before"), mathPopupOuterSync.of(true)] })
       }
     }
-    inner = new EditorView({
+    inner = createMathPopupEditor({
       parent: host,
-      state: EditorState.create({
-        doc: initialTex,
-        extensions: [
-          stexCompartment.of([]),
-          createLatexPopupExtensions(() => close(true), () => view.focus()),
-          EditorView.updateListener.of(u => {
-            if (!u.docChanged || u.transactions.every(tr => tr.annotation(mathPopupExternalSync))) return
-            this.applyDraft(view, wrap, u.state.doc.toString(), session)
-          }),
-        ],
-      }),
+      popup,
+      initialTex,
+      onClose: () => close(true),
+      onRefocusOuter: () => resolveView().focus(),
+      onUpdate: u => {
+        if (!u.docChanged || u.transactions.every(tr => tr.annotation(mathPopupExternalSync))) return
+        const activeOwner = resolveOwner()
+        activeOwner.applyDraft(activeOwner.currentView ?? view, wrap, u.state.doc.toString(), session)
+      },
+      isClosed: () => closed,
+      isComposing: () => popupComposing,
     })
     popup.__omdMathPopupView = inner
     popup.__omdMathSession = session
@@ -275,7 +297,7 @@ export class MathBlockWidget extends BlockWidget {
     })
     // Guarded: minimal DOM hosts (headless tests) may not implement ResizeObserver.
     if (typeof ResizeObserver !== "undefined") {
-      const obs = new ResizeObserver(() => view.requestMeasure())
+      const obs = new ResizeObserver(() => resolveView().requestMeasure())
       popup.__omdMathResizeObs = obs
       obs.observe(popup)
     }
@@ -283,13 +305,11 @@ export class MathBlockWidget extends BlockWidget {
     if (initialAnchor > 0) {
       inner.dispatch({ selection: { anchor: initialAnchor } })
     }
-    // Load stex syntax highlighting asynchronously so the popup mounts & focuses immediately.
-    attachStexWhenReady(inner, stexCompartment, popup, () => closed, () => popupComposing)
     view.requestMeasure()
   }
 
   private applyDraft(view: EditorView, wrap: HTMLElement, tex: string, session: MathPopupSession) {
-    if (view.state.readOnly) return
+    if (!view?.state || view.state.readOnly) return
     const range = this.liveRange(view, wrap) ?? blockWidgetRange(this, view, wrap)
     if (!range) return
     const src = view.state.sliceDoc(range.from, range.to)
@@ -333,6 +353,8 @@ export class MathBlockWidget extends BlockWidget {
   }
 
   private liveRange(view: EditorView, wrap: HTMLElement): { from: number; to: number } | null {
+    if (!view?.state || typeof view.posAtDOM !== "function") return null
+    if (view.dom && !view.dom.contains(wrap)) return null
     let pos: number
     try { pos = view.posAtDOM(wrap) } catch { return null }
     let node: SyntaxNode | null = syntaxTree(view.state).resolve(pos, 1)
@@ -351,7 +373,7 @@ export class MathBlockWidget extends BlockWidget {
     if (cached !== null) {
       el.innerHTML = cached
       el.dataset.omdRender = "katex"
-      scheduleMathHeightCapture(wrap, tex, view)
+      scheduleMathHeightCapture(wrap, tex, view, () => this.isActive(el))
       return true
     }
     // Uncached KaTeX renders must respect the block render budget so offscreen
@@ -362,7 +384,7 @@ export class MathBlockWidget extends BlockWidget {
         if (html !== null) {
           el.innerHTML = html
           el.dataset.omdRender = "katex"
-          scheduleMathHeightCapture(wrap, tex, view)
+          scheduleMathHeightCapture(wrap, tex, view, () => this.isActive(el))
           return true
         }
       } catch { /* invalid TeX: renderInto reports it through the error fallback */ }
@@ -380,11 +402,14 @@ export class MathBlockWidget extends BlockWidget {
     if (el.dataset.omdRender === "katex") return undefined
     const tex = mathTexOf(this.src)
     return renderMathForDom(el, tex, true, () => this.isActive(el))
-      .then(() => {
+      .then(rendered => {
+        if (!rendered || !this.isActive(el)) return false
         el.dataset.omdRender = "katex"
-        scheduleMathHeightCapture(this.currentDom, tex, this.currentView)
+        scheduleMathHeightCapture(this.currentDom, tex, this.currentView, () => this.isActive(el))
+        return true
       })
       .catch(err => {
+        if (!this.isActive(el)) return false
         el.dataset.omdRender = "error"
         console.debug(`[omd] math render failed: ${err instanceof Error ? err.message : err}`)
         throw err

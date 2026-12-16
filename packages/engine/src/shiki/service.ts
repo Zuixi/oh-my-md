@@ -7,7 +7,7 @@ import {
   type RenderPriority,
   type ScheduledRenderJob,
 } from "../shared/renderScheduler"
-import { LANGUAGE_LOADERS, resolveCodeLanguage } from "./languages"
+import { getLanguageLoader, resolveCodeLanguage } from "./languages"
 
 export interface RenderCodeOptions {
   readonly priority?: RenderPriority
@@ -105,14 +105,18 @@ export function warmupShiki(): void {
   cancelWarmupIdle = () => clearTimeout(handle)
 }
 
-function ensureLanguageLoaded(hl: HighlighterCore, canonicalLang: string): Promise<void> {
+function ensureLanguageLoaded(hl: HighlighterCore, lang: string): Promise<void> {
+  const canonicalLang = resolveCodeLanguage(lang)
+  if (!canonicalLang) {
+    return Promise.reject(new Error(`Unsupported code language: ${lang}`))
+  }
   if (hl.getLoadedLanguages().includes(canonicalLang)) {
     return Promise.resolve()
   }
   const existing = languageLoads.get(canonicalLang)
   if (existing) return existing
 
-  const loader = LANGUAGE_LOADERS[canonicalLang]
+  const loader = getLanguageLoader(canonicalLang)
   if (!loader) {
     return Promise.reject(new Error(`Unsupported code language: ${canonicalLang}`))
   }
@@ -134,12 +138,12 @@ function ensureLanguageLoaded(hl: HighlighterCore, canonicalLang: string): Promi
 
 /**
  * Acquire the shared `HighlighterCore` with `lang` loaded via the single-flight
- * grammar loader.
+ * grammar loader. Unknown or prototype-property names are ignored safely.
  */
 export async function getHighlighterForLanguage(lang: string): Promise<HighlighterCore> {
   const hl = await getCodeHighlighter()
-  const canonical = resolveCodeLanguage(lang) ?? lang
-  if (LANGUAGE_LOADERS[canonical]) {
+  const canonical = resolveCodeLanguage(lang)
+  if (canonical) {
     await ensureLanguageLoaded(hl, canonical)
   }
   return hl
@@ -243,10 +247,11 @@ export async function renderCodeHtml(
 
 /**
  * Highlight code for export using the shared bounded HTML cache, single
- * `HighlighterCore`, and single-flight grammar loader at interactive priority.
+ * `HighlighterCore`, and single-flight grammar loader at visible priority so
+ * large rich exports yield cleanly between frames.
  */
 export function highlightCodeForExport(src: string, canonicalLang: string): Promise<string> {
-  return renderCodeHtml(canonicalLang, src, { priority: "interactive" })
+  return renderCodeHtml(canonicalLang, src, { priority: "visible" })
 }
 
 /**

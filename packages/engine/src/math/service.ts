@@ -1,49 +1,19 @@
-import type { Compartment, Extension } from "@codemirror/state"
-import { EditorView, keymap } from "@codemirror/view"
-import { Prec } from "@codemirror/state"
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language"
-import { tags } from "@lezer/highlight"
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands"
 import { BoundedLru } from "../cache/boundedLru"
-import { createMathHtmlCache } from "../export/mathHtmlCache"
+import { createMathHtmlCache } from "./htmlCache"
 
 type KatexModule = typeof import("katex")["default"]
+
+/** Minimal structural host for scheduling batched CodeMirror layout reads. */
+export interface MathMeasureHost {
+  requestMeasure(request?: { readonly read: () => void }): void
+}
 
 export const MATH_BLOCK_ESTIMATE_PX = 58
 export const MATH_BLOCK_ROW_PX = 28
 export const MATH_HEIGHT_CACHE_MAX_ENTRIES = 512
 
-const POPUP_TAB_SPACES = "  "
 const TRAILING_LATEX_BREAK_RE = /(?:\\\\(?:\s*\[[^\]]*\])?)\s*$/
 const INLINE_LATEX_BREAK_RE = /\\\\(?:\s*\[[^\]]*\])?/g
-
-const LATEX_HIGHLIGHT = HighlightStyle.define([
-  { tag: [tags.tagName, tags.keyword], color: "var(--omd-syn-keyword)" },
-  { tag: tags.comment, color: "var(--omd-syn-comment)", fontStyle: "italic" },
-  { tag: tags.bracket, color: "var(--omd-syn-punctuation)" },
-  { tag: tags.string, color: "var(--omd-syn-string)" },
-  { tag: tags.atom, color: "var(--omd-syn-number)" },
-])
-
-const POPUP_STOP_EVENTS = [
-  "mousedown",
-  "mouseup",
-  "click",
-  "dblclick",
-  "contextmenu",
-  "keydown",
-  "keyup",
-  "keypress",
-  "input",
-  "beforeinput",
-  "paste",
-  "copy",
-  "cut",
-  "drop",
-  "compositionstart",
-  "compositionupdate",
-  "compositionend",
-] as const
 
 const mathHtmlCache = createMathHtmlCache()
 const mathHeightCache = new BoundedLru<string, number>({
@@ -56,11 +26,9 @@ let katexInstance: KatexModule | null = null
 let katexLoadPromise: Promise<KatexModule> | null = null
 let katexCssLoaded = false
 let katexCssPromise: Promise<void> | null = null
-let stexExtension: Extension | null = null
-let stexLoadPromise: Promise<Extension> | null = null
 
 interface PendingInlineMath {
-  readonly view: EditorView | null | undefined
+  readonly view: MathMeasureHost | null | undefined
   readonly onReady: (katex: KatexModule | null) => boolean
 }
 
@@ -97,18 +65,24 @@ export function recordMathWrapHeight(wrap: HTMLElement | undefined, tex: string)
   return height
 }
 
-/** Captures block height immediately or on the host EditorView's next layout read phase. */
+/**
+ * Schedules block height capture inside the host view's batched layout read phase
+ * (never forcing a synchronous reflow right after a DOM write). Skips work when the
+ * height is already cached or when no measure host is available.
+ */
 export function scheduleMathHeightCapture(
   wrap: HTMLElement | undefined,
   tex: string,
-  view: EditorView | undefined,
+  view: MathMeasureHost | undefined,
+  isActive?: () => boolean,
 ): void {
-  if (recordMathWrapHeight(wrap, tex) > 0) return
-  if (!wrap || !(view instanceof EditorView) || mathHeightCache.peek(tex) !== undefined) return
+  if (!wrap || mathHeightCache.peek(tex) !== undefined) return
+  if (!view || typeof view.requestMeasure !== "function") return
   view.requestMeasure({
     read: () => {
+      if (isActive && !isActive()) return
+      if (mathHeightCache.peek(tex) !== undefined) return
       recordMathWrapHeight(wrap, tex)
-      return undefined
     },
   })
 }
@@ -196,9 +170,10 @@ export function renderMathForDomSync(tex: string, displayMode: boolean): string 
 
 /**
  * Async DOM math renderer waiting for both KaTeX and KaTeX CSS before mutating `el`.
- * When `allowErrorFallback` is true (popup live preview), tries `throwOnError: true` first to
- * warm the canonical cache key and falls back to uncached `throwOnError: false` on syntax error.
- * Returns `true` for a valid render and `false` for an uncached error fallback.
+ * Checks `isActive()` before rendering and before writing `innerHTML` so stale tiles
+ * never trigger wasted KaTeX work or mutate recycled DOM.
+ * Returns `true` when valid markup was committed to active DOM, and `false` when skipped
+ * because inactive or when an uncached error fallback was written (`allowErrorFallback`).
  */
 export async function renderMathForDom(
   el: HTMLElement,
@@ -207,7 +182,9 @@ export async function renderMathForDom(
   isActive: () => boolean,
   options?: { readonly allowErrorFallback?: boolean },
 ): Promise<boolean> {
+  if (!isActive()) return false
   const katex = await loadKatexForDom()
+  if (!isActive()) return false
   let html: string
   let valid = true
   try {
@@ -217,7 +194,7 @@ export async function renderMathForDom(
     html = katex.renderToString(tex, { displayMode, throwOnError: false })
     valid = false
   }
-  if (!isActive()) return valid
+  if (!isActive()) return false
   el.innerHTML = html
   return valid
 }
@@ -237,9 +214,16 @@ function flushColdInlineMath(katex: KatexModule | null): void {
   inlineFlushScheduled = false
   const batch = pendingInlineQueue
   pendingInlineQueue = []
-  const viewsToMeasure = new Set<EditorView>()
+  const viewsToMeasure = new Set<MathMeasureHost>()
   for (const entry of batch) {
-    const needsMeasure = entry.onReady(katex)
+    let needsMeasure = false
+    try {
+      needsMeasure = entry.onReady(katex)
+    } catch (err) {
+      console.debug(
+        `[omd] inline math flush failed: ${err instanceof Error ? err.message : err}`,
+      )
+    }
     if (needsMeasure && entry.view && typeof entry.view.requestMeasure === "function") {
       viewsToMeasure.add(entry.view)
     }
@@ -254,7 +238,7 @@ function flushColdInlineMath(katex: KatexModule | null): void {
  * coalescing `view.requestMeasure()` to once per view per flush.
  */
 export function enqueueColdInlineMath(
-  view: EditorView | null | undefined,
+  view: MathMeasureHost | null | undefined,
   onReady: (katex: KatexModule | null) => boolean,
 ): void {
   pendingInlineQueue.push({ view, onReady })
@@ -264,117 +248,6 @@ export function enqueueColdInlineMath(
     katex => { flushColdInlineMath(katex) },
     () => { flushColdInlineMath(null) },
   )
-}
-
-/** Single-flight lazy loader for the popup LaTeX StreamLanguage extension. */
-export function loadStexLanguage(): Promise<Extension> {
-  if (stexExtension) return Promise.resolve(stexExtension)
-  stexLoadPromise ??= Promise.all([
-    import("@codemirror/language"),
-    import("@codemirror/legacy-modes/mode/stex"),
-  ]).then(
-    ([{ StreamLanguage }, { stex }]) => {
-      stexExtension = StreamLanguage.define(stex)
-      return stexExtension
-    },
-    err => {
-      stexLoadPromise = null
-      throw err
-    },
-  )
-  return stexLoadPromise
-}
-
-/**
- * Loads `stex` lazily and reconfigures `compartment` on `inner` once resolved,
- * skipping if closed and deferring across active IME composition so dispatching
- * never aborts in-flight composition.
- */
-export function attachStexWhenReady(
-  inner: EditorView,
-  compartment: Compartment,
-  popup: HTMLElement,
-  isClosed: () => boolean,
-  isComposing: () => boolean,
-): void {
-  loadStexLanguage()
-    .then(ext => {
-      if (isClosed()) return
-      if (isComposing() || inner.composing) {
-        popup.addEventListener("compositionend", () => {
-          queueMicrotask(() => {
-            if (!isClosed() && !isComposing() && !inner.composing) {
-              inner.dispatch({ effects: compartment.reconfigure(ext) })
-            }
-          })
-        }, { once: true })
-        return
-      }
-      inner.dispatch({ effects: compartment.reconfigure(ext) })
-    })
-    .catch(() => { /* Keep plain-text popup editing if language chunk fails */ })
-}
-
-/** Base extensions mounted synchronously in the math popup before `stex` resolves. */
-export function createLatexPopupExtensions(close: () => void, refocusOuter: () => void): Extension[] {
-  return [
-    syntaxHighlighting(LATEX_HIGHLIGHT, { fallback: true }),
-    EditorView.lineWrapping,
-    history(),
-    keymap.of([...defaultKeymap, ...historyKeymap]),
-    Prec.highest(keymap.of([
-      {
-        key: "Escape",
-        run: () => { close(); refocusOuter(); return true },
-      },
-      {
-        key: "Mod-Enter",
-        run: () => { close(); refocusOuter(); return true },
-      },
-      {
-        key: "Shift-Enter",
-        run: () => { close(); refocusOuter(); return true },
-      },
-      {
-        key: "Tab",
-        run: v => { v.dispatch(v.state.replaceSelection(POPUP_TAB_SPACES)); return true },
-      },
-    ])),
-  ]
-}
-
-export function isolatePopupEvents(popup: HTMLElement): void {
-  const stop = (e: Event) => { e.stopPropagation() }
-  for (const type of POPUP_STOP_EVENTS) {
-    popup.addEventListener(type, stop)
-  }
-}
-
-/**
- * Maps a click coordinate inside the rendered math preview to a TeX offset.
- * Falls back to `tex.length` when layout geometry is unavailable (`rect.width <= 0`)
- * so users can immediately append or backspace.
- */
-export function clickRatioOffset(
-  tex: string,
-  container: Element | null,
-  event?: MouseEvent,
-): number {
-  if (!event || !container) return tex.length
-  const inner = container.querySelector(".katex-html, .katex")
-  const innerRect = inner?.getBoundingClientRect()
-  const rect = innerRect && innerRect.width > 0 ? innerRect : container.getBoundingClientRect()
-  if (rect.width <= 0) return tex.length
-  const rx = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-  const lines = tex.split("\n")
-  if (lines.length <= 1 || rect.height <= 0) {
-    return Math.round(rx * tex.length)
-  }
-  const ry = Math.min(0.999, Math.max(0, (event.clientY - rect.top) / rect.height))
-  const lineIdx = Math.min(lines.length - 1, Math.floor(ry * lines.length))
-  let offset = 0
-  for (let i = 0; i < lineIdx; i++) offset += lines[i].length + 1
-  return offset + Math.round(rx * lines[lineIdx].length)
 }
 
 export function clearMathCachesForTest(): void {

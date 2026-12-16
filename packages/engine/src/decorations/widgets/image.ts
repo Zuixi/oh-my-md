@@ -9,11 +9,27 @@ export interface ImageDimensions {
 }
 
 const IMAGE_DIMS_CACHE_MAX_ENTRIES = 512
-const imageDimensionsCache = new BoundedLru<string, ImageDimensions>({
+export const MAX_IMAGE_CACHE_KEY_CHARS = 2048
+const IMAGE_DIMS_CACHE_MAX_BYTES = 256 * 1024
+const IMAGE_ENTRY_FIXED_BYTES = 64
+const DATA_URI_RE = /^\s*data:/i
+
+interface CachedImageDimensionsEntry {
+  readonly dims: ImageDimensions
+  readonly bytes: number
+}
+
+const imageDimensionsCache = new BoundedLru<string, CachedImageDimensionsEntry>({
   maxEntries: IMAGE_DIMS_CACHE_MAX_ENTRIES,
-  maxSize: IMAGE_DIMS_CACHE_MAX_ENTRIES,
-  sizeOf: () => 1,
+  maxSize: IMAGE_DIMS_CACHE_MAX_BYTES,
+  sizeOf: entry => entry.bytes,
 })
+
+function isCacheableImageKey(resolvedSrc: string): boolean {
+  return resolvedSrc.length > 0
+    && resolvedSrc.length <= MAX_IMAGE_CACHE_KEY_CHARS
+    && !DATA_URI_RE.test(resolvedSrc)
+}
 
 export function clearImageDimensionsCacheForTest(): void {
   imageDimensionsCache.clear()
@@ -21,7 +37,8 @@ export function clearImageDimensionsCacheForTest(): void {
 
 /** Return cached natural dimensions for `resolvedSrc` without changing LRU order. */
 export function peekCachedImageDimensions(resolvedSrc: string): ImageDimensions | undefined {
-  return imageDimensionsCache.peek(resolvedSrc)
+  if (!isCacheableImageKey(resolvedSrc)) return undefined
+  return imageDimensionsCache.peek(resolvedSrc)?.dims
 }
 
 /**
@@ -37,17 +54,22 @@ export function applyCachedImageAttributes(
 ): void {
   img.decoding = "async"
   img.loading = "lazy"
-  const cachedDims = imageDimensionsCache.get(resolvedSrc)
+  const cacheable = isCacheableImageKey(resolvedSrc)
+  const cachedDims = cacheable ? imageDimensionsCache.get(resolvedSrc)?.dims : undefined
   if (cachedDims) {
     img.width = cachedDims.width
     img.height = cachedDims.height
   }
   img.onload = () => {
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-      imageDimensionsCache.set(resolvedSrc, {
-        width: img.naturalWidth,
-        height: img.naturalHeight,
-      })
+      if (img.width !== img.naturalWidth) img.width = img.naturalWidth
+      if (img.height !== img.naturalHeight) img.height = img.naturalHeight
+      if (cacheable) {
+        imageDimensionsCache.set(resolvedSrc, {
+          dims: { width: img.naturalWidth, height: img.naturalHeight },
+          bytes: resolvedSrc.length * 2 + IMAGE_ENTRY_FIXED_BYTES,
+        })
+      }
     }
     onLoad?.()
   }

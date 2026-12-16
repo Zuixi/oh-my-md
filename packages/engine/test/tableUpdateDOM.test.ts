@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest"
 import { makeState } from "./helpers"
 import { drainPendingLiveBuild } from "../src/decorations/build"
 import { TableWidget, activeTableInputControllerCountForTest } from "../src/decorations/widgets/table"
+import * as overlay from "../src/decorations/blockSelectionOverlay"
 import { applyBlockEmbed } from "../src/decorations/blockWidget"
 import { editorExtensions } from "../src/index"
 import { tableCellInputSpec } from "../src/tables/directEdit"
@@ -196,6 +197,76 @@ describe("table widget in-place updateDOM", () => {
       alignSpy.mockRestore()
       qsaSpy.mockRestore()
     }
+  })
+
+  it("unregisters prev before registering this on updateDOM and keeps mounted registration intact", async () => {
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const doc = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\ntail"
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: 0 },
+        extensions: [editorExtensions()],
+      }),
+      parent,
+    })
+    const order: string[] = []
+    try {
+      forceParsing(view, doc.length, 10_000)
+      drainPendingLiveBuild(view)
+      const dom = view.dom.querySelector<HTMLElement>(".omd-table")!
+      expect(dom).toBeTruthy()
+      const initialMounted = overlay.mountedBlockWidgets(view)
+      expect(initialMounted).toHaveLength(1)
+      const firstWidget = initialMounted[0].widget
+
+      const origUnreg = overlay.unregisterBlockWidget
+      const origReg = overlay.registerBlockWidget
+      const s1 = vi.spyOn(overlay, "unregisterBlockWidget").mockImplementation(w => {
+        order.push("unregister")
+        return origUnreg(w)
+      })
+      const s2 = vi.spyOn(overlay, "registerBlockWidget").mockImplementation((w, d, v) => {
+        order.push("register")
+        return origReg(w, d, v)
+      })
+      try {
+        const posOfOne = view.state.doc.toString().indexOf("| 1 |") + 2
+        view.dispatch({ changes: { from: posOfOne, to: posOfOne + 1, insert: "9" } })
+        expect(view.dom.querySelector(".omd-table")).toBe(dom)
+        expect(order).toEqual(["unregister", "register"])
+      } finally {
+        s1.mockRestore()
+        s2.mockRestore()
+      }
+
+      const afterMounted = overlay.mountedBlockWidgets(view)
+      expect(afterMounted).toHaveLength(1)
+      expect(afterMounted[0].dom).toBe(dom)
+      expect(afterMounted[0].widget).not.toBe(firstWidget)
+      expect(overlay.blockWidgetRange(afterMounted[0].widget, view, dom)).toEqual({
+        from: 7,
+        to: 7 + "| A | B |\n| --- | --- |\n| 9 | 2 |".length,
+      })
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("catches a throwing resolveSrc in synchronous renderPlaceholder and degrades to .omd-block-error", () => {
+    const src = "| Img |\n| --- |\n| ![pic](./a.png) |"
+    const { view } = fakeView(src)
+    const widget = new TableWidget(src, 0, tableData(src), undefined, () => {
+      throw new Error("resolver exploded")
+    })
+    const dom = widget.toDOM(view as never)
+    const body = dom.querySelector<HTMLElement>(".omd-block-body")!
+    expect(body.classList.contains("omd-block-error")).toBe(true)
+    expect(body.textContent).toContain("resolver exploded")
+    expect(body.textContent).toContain(src)
+    widget.destroy(dom)
   })
 
 })

@@ -296,4 +296,18 @@ describe("ComplexTableWidget", () => {
       widget.destroy(dom)
     }
   })
+
+  it("catches a throwing resolveSrc in synchronous renderPlaceholder and degrades to .omd-block-error", () => {
+    const src = '<table>\n<tbody>\n<tr>\n<td><img src="./boom.png" alt="a"></td>\n</tr>\n</tbody>\n</table>'
+    const model = parseComplexTableBlock(src)!
+    const widget = new ComplexTableWidget(src, 0, model, undefined, () => {
+      throw new Error("complex resolver boom")
+    })
+    const dom = widget.toDOM({ requestMeasure: () => {}, state: { readOnly: false } } as never)
+    const body = dom.querySelector<HTMLElement>(".omd-block-body")!
+    expect(body.classList.contains("omd-block-error")).toBe(true)
+    expect(body.textContent).toContain("complex resolver boom")
+    expect(body.textContent).toContain(src)
+    widget.destroy(dom)
+  })
 })

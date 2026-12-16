@@ -31,6 +31,7 @@ interface YieldGlobal {
 }
 
 const FRAME_YIELD_BUDGET_MS = 16
+const INTERACTIVE_YIELD_CEILING_MS = 50
 const DEFAULT_ABORT_MESSAGE = "Render aborted"
 
 export function createAbortError(message = DEFAULT_ABORT_MESSAGE): Error {
@@ -228,14 +229,15 @@ export function createRenderScheduler<TKeyData, TResult>(
         if (metrics.didRender) {
           sliceWorkMs += metrics.renderMs
         }
-        if (
-          metrics.didRender
-          && pendingJobs.length > 0
-          && sliceWorkMs >= FRAME_YIELD_BUDGET_MS
-          && !pendingJobs.some(job => job.waiters.size > 0 && effectiveJobRank(job) === 0)
-        ) {
-          await yieldToBrowser()
-          sliceWorkMs = 0
+        if (metrics.didRender && pendingJobs.length > 0) {
+          const hasInteractive = pendingJobs.some(
+            job => job.waiters.size > 0 && effectiveJobRank(job) === 0,
+          )
+          const budgetMs = hasInteractive ? INTERACTIVE_YIELD_CEILING_MS : FRAME_YIELD_BUDGET_MS
+          if (sliceWorkMs >= budgetMs) {
+            await yieldToBrowser()
+            sliceWorkMs = 0
+          }
         }
       }
     } finally {

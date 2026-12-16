@@ -6,6 +6,7 @@ import {
   type ComplexTableModel,
 } from "../../parse/complexTable"
 import { BlockWidget, type BlockEmbed } from "../blockWidget"
+import { icon } from "../icons"
 import { withinRenderBudget } from "../renderBudget"
 import { estimateComplexTableHeightPx } from "../widgetHeights"
 import { applyCachedImageAttributes } from "./image"
@@ -61,7 +62,15 @@ export class ComplexTableWidget extends BlockWidget {
 
   protected override renderPlaceholder(el: HTMLElement, view: EditorView): boolean {
     if (view && !withinRenderBudget(view, this.pos)) return false
-    this.renderInto(el)
+    try {
+      this.renderInto(el)
+    } catch (err) {
+      el.classList.add("omd-block-error")
+      el.replaceChildren(
+        icon("triangle-alert"),
+        document.createTextNode(` ${err instanceof Error ? err.message : err}\n\n${this.src}`),
+      )
+    }
     return true
   }
 

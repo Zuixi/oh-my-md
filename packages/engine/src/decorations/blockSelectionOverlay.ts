@@ -217,10 +217,19 @@ function resolveMountedWidgets(
   return mounted
 }
 
-function sweepDisconnected(wraps: Map<BlockWidget, HTMLElement> | undefined): void {
+function sweepDisconnected(
+  wraps: Map<BlockWidget, HTMLElement> | undefined,
+  view?: EditorView,
+): void {
   if (!wraps || wraps.size === 0) return
+  // Skip eviction while a view is temporarily detached/offscreen; every child DOM
+  // reports `!dom.isConnected` until the view re-attaches.
+  if (view && hasViewDom(view) && !view.dom.isConnected) return
   for (const [widget, dom] of wraps) {
-    if (!dom.isConnected) {
+    const detached = view && hasViewDom(view)
+      ? (!dom.isConnected || !view.dom.contains(dom))
+      : !dom.isConnected
+    if (detached) {
       wraps.delete(widget)
       liveRanges.delete(dom)
       widgetOwners.delete(widget)
@@ -242,16 +251,18 @@ function refresh(view: EditorView, docChanged: boolean) {
     coveredViews.delete(view)
     return
   }
+  // Never evict registrations or clear covered state while the host view is detached.
+  if (hasViewDom(view) && !view.dom.isConnected) return
   // Sweep first, in both paths: a collapsed caret in an uncovered view has no state to
   // toggle, so cursor moves, blinks and typing skip spec resolution entirely.
   if (sel.empty && !coveredViews.has(view)) {
     if (docChanged) {
-      sweepDisconnected(wraps)
+      sweepDisconnected(wraps, view)
       sweepDisconnected(fallbackWraps)
     }
     return
   }
-  sweepDisconnected(wraps)
+  sweepDisconnected(wraps, view)
   sweepDisconnected(fallbackWraps)
   if ((!wraps || wraps.size === 0) && fallbackWraps.size === 0) {
     coveredViews.delete(view)
@@ -268,15 +279,23 @@ function refresh(view: EditorView, docChanged: boolean) {
   else coveredViews.delete(view)
 }
 
+function blockSpecsChanged(u: ViewUpdate): boolean {
+  if (!u.startState || !u.state) return false
+  return u.startState.field(livePreviewField, false)?.blockSpecs
+    !== u.state.field(livePreviewField, false)?.blockSpecs
+}
+
 /**
- * 选区变化时给“被完整包含”的存活块 widget 切换 omd-block-covered 选中态覆盖。
- * 纯 DOM 操作、不产 decoration（块装饰只能来自 StateField 的约束不受影响）。
+ * Toggles `.omd-block-covered` on live block widgets fully covered by the
+ * selection. Pure DOM updates only, never emitting block decorations from a plugin.
  */
 export const blockSelectionOverlay = ViewPlugin.fromClass(
   class {
     constructor(view: EditorView) { refresh(view, false) }
     update(u: ViewUpdate) {
-      if (u.selectionSet || u.docChanged || u.viewportChanged) refresh(u.view, u.docChanged)
+      if (u.selectionSet || u.docChanged || u.viewportChanged || blockSpecsChanged(u)) {
+        refresh(u.view, u.docChanged)
+      }
     }
   },
 )

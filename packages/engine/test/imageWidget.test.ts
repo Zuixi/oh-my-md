@@ -9,6 +9,7 @@ import {
   applyCachedImageAttributes,
   clearImageDimensionsCacheForTest,
   ImageWidget,
+  MAX_IMAGE_CACHE_KEY_CHARS,
   peekCachedImageDimensions,
 } from "../src/decorations/widgets/image"
 
@@ -181,6 +182,49 @@ describe("ImageWidget DOM", () => {
     expect(wrap.className).toBe("omd-image-wrap")
     expect(img.decoding).toBe("async")
     expect(img.loading).toBe("lazy")
+  })
+
+  it("never caches data: URIs or oversized keys in imageDimensionsCache", () => {
+    clearImageDimensionsCacheForTest()
+    const dataUri = `data:image/png;base64,${"A".repeat(256)}`
+    const longKey = `asset://local/${"x".repeat(MAX_IMAGE_CACHE_KEY_CHARS + 10)}`
+
+    for (const src of [dataUri, longKey]) {
+      const img = document.createElement("img")
+      Object.defineProperty(img, "naturalWidth", { value: 320, configurable: true })
+      Object.defineProperty(img, "naturalHeight", { value: 180, configurable: true })
+      applyCachedImageAttributes(img, src)
+      img.onload?.(new Event("load"))
+      expect(peekCachedImageDimensions(src)).toBeUndefined()
+      // Live img still gets natural dimensions on load without pinning the URI in cache.
+      expect(img.width).toBe(320)
+      expect(img.height).toBe(180)
+    }
+  })
+
+  it("updates live img width/height and cache when an overwritten image changes dimensions", () => {
+    clearImageDimensionsCacheForTest()
+    const src = "resolved://overwritten.png"
+
+    const first = document.createElement("img")
+    Object.defineProperty(first, "naturalWidth", { value: 640, configurable: true })
+    Object.defineProperty(first, "naturalHeight", { value: 360, configurable: true })
+    applyCachedImageAttributes(first, src)
+    first.onload?.(new Event("load"))
+    expect(peekCachedImageDimensions(src)).toEqual({ width: 640, height: 360 })
+
+    // Second mount seeds 640x360 from cache, then the overwritten asset decodes at 1024x768.
+    const second = document.createElement("img")
+    Object.defineProperty(second, "naturalWidth", { value: 1024, configurable: true })
+    Object.defineProperty(second, "naturalHeight", { value: 768, configurable: true })
+    applyCachedImageAttributes(second, src)
+    expect(second.width).toBe(640)
+    expect(second.height).toBe(360)
+
+    second.onload?.(new Event("load"))
+    expect(second.width).toBe(1024)
+    expect(second.height).toBe(768)
+    expect(peekCachedImageDimensions(src)).toEqual({ width: 1024, height: 768 })
   })
 })
 

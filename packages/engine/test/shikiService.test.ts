@@ -300,4 +300,156 @@ describe("shiki service & code widget pipeline", () => {
       parent.remove()
     }
   })
+
+  it("rejects Object.prototype property names safely without invoking prototype methods", async () => {
+    const hl = makeMockHighlighter()
+    createHighlighterCore.mockResolvedValue(hl)
+
+    const { resolveCodeLanguage, getLanguageLoader } = await import("../src/shiki/languages")
+    const {
+      getHighlighterForLanguage,
+      peekCodeHtml,
+      renderCodeHtml,
+    } = await import("../src/shiki/service")
+
+    for (const protoKey of ["constructor", "toString", "__proto__", "valueOf", "hasOwnProperty"]) {
+      expect(resolveCodeLanguage(protoKey)).toBeNull()
+      expect(getLanguageLoader(protoKey)).toBeUndefined()
+      expect(peekCodeHtml(protoKey, "x = 1")).toBeUndefined()
+      await expect(renderCodeHtml(protoKey, "x = 1")).rejects.toThrow(/Unsupported code language/)
+      const returned = await getHighlighterForLanguage(protoKey)
+      expect(returned).toBe(hl)
+    }
+    expect(hl.loadLanguage).not.toHaveBeenCalled()
+    expect(hl.codeToHtml).not.toHaveBeenCalled()
+  })
+
+  it("runs highlightCodeForExport at visible priority and enforces a hard yield ceiling for interactive bursts", async () => {
+    const executed: string[] = []
+    const hl = makeMockHighlighter(src => {
+      executed.push(src)
+      return `<pre class="shiki"><code><span class="line">${src}</span></code></pre>`
+    })
+    createHighlighterCore.mockResolvedValue(hl)
+    const languages = await import("../src/shiki/languages")
+    vi.spyOn(languages.LANGUAGE_LOADERS, "javascript").mockResolvedValue({
+      default: { name: "javascript" },
+    })
+
+    const { clearCodeHtmlCache, highlightCodeForExport, renderCodeHtml } = await import("../src/shiki/service")
+    clearCodeHtmlCache()
+
+    // Export tasks (visible) must yield to interactive editor renders rather than preempting them.
+    const pExport = highlightCodeForExport("export-job", "javascript")
+    const pInteractive = renderCodeHtml("javascript", "interactive-job", { priority: "interactive" })
+    await Promise.all([pExport, pInteractive])
+    expect(executed).toEqual(["interactive-job", "export-job"])
+
+    // Even a burst of interactive jobs must yield once cumulative work crosses the hard ceiling.
+    const { createRenderScheduler } = await import("../src/shared/renderScheduler")
+    let yields = 0
+    const origScheduler = (globalThis as { scheduler?: unknown }).scheduler
+    Object.defineProperty(globalThis, "scheduler", {
+      configurable: true,
+      value: {
+        yield: async () => {
+          yields++
+          await Promise.resolve()
+        },
+      },
+    })
+    try {
+      const sched = createRenderScheduler<number, number>(async job => {
+        for (const w of sched.takeWaiters(job)) w.resolve(job.payload)
+        return { didRender: true, renderMs: 30 }
+      })
+      await Promise.all([
+        sched.schedule({ key: "a", coalesce: false, payload: 1, targetId: "1", priority: "interactive" }),
+        sched.schedule({ key: "b", coalesce: false, payload: 2, targetId: "2", priority: "interactive" }),
+        sched.schedule({ key: "c", coalesce: false, payload: 3, targetId: "3", priority: "interactive" }),
+      ])
+      expect(yields).toBeGreaterThanOrEqual(1)
+    } finally {
+      Object.defineProperty(globalThis, "scheduler", {
+        configurable: true,
+        value: origScheduler,
+      })
+    }
+  })
+
+  it("skips visibility observer for unknown languages, disconnects after Shiki completes, and guards copy() after destroy", async () => {
+    const hl = makeMockHighlighter()
+    createHighlighterCore.mockResolvedValue(hl)
+    const languages = await import("../src/shiki/languages")
+    vi.spyOn(languages.LANGUAGE_LOADERS, "javascript").mockResolvedValue({
+      default: { name: "javascript" },
+    })
+
+    let observeCount = 0
+    let unobserveCount = 0
+    let disconnectCount = 0
+    class MockIntersectionObserver {
+      observe() { observeCount++ }
+      unobserve() { unobserveCount++ }
+      disconnect() { disconnectCount++ }
+    }
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver)
+
+    await import("../src/decorations/build")
+    const { CodeWidget } = await import("../src/decorations/widgets/code")
+    const { clearCodeHtmlCache } = await import("../src/shiki/service")
+    clearCodeHtmlCache()
+
+    const scroller = document.createElement("div")
+    document.body.appendChild(scroller)
+    const view = { scrollDOM: scroller, requestMeasure: () => {} } as unknown as EditorView
+
+    try {
+      // 1. Unknown/prototype language must NOT attach an IntersectionObserver.
+      const unknownWidget = new CodeWidget({ src: "plain", pos: 0, lang: "constructor", title: "" })
+      const unknownDom = unknownWidget.toDOM(view)
+      expect(observeCount).toBe(0)
+      await vi.waitFor(() => {
+        expect(unknownDom.querySelector<HTMLElement>(".omd-code-body")?.dataset.omdHighlight).toBe("unknown-lang")
+      })
+      expect(observeCount).toBe(0)
+      unknownWidget.destroy(unknownDom)
+
+      // 2. Known language attaches once and unobserves/disconnects as soon as one-shot Shiki completes.
+      const jsWidget = new CodeWidget({ src: "const once = 1", pos: 0, lang: "js", title: "" })
+      const jsDom = jsWidget.toDOM(view)
+      scroller.appendChild(jsDom)
+      expect(observeCount).toBe(1)
+      await vi.waitFor(() => {
+        expect(jsDom.querySelector<HTMLElement>(".omd-code-body")?.dataset.omdHighlight).toBe("shiki")
+      })
+      expect(unobserveCount).toBe(1)
+      expect(disconnectCount).toBe(1)
+
+      // 3. copy() resolving after destroy must NOT mutate the detached copy button or arm a timer.
+      let resolveCopy!: () => void
+      const origClipboard = navigator.clipboard
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: () => new Promise<void>(r => { resolveCopy = r }) },
+      })
+      try {
+        const copyBtn = jsDom.querySelector<HTMLButtonElement>(".omd-code-copy")!
+        copyBtn.click()
+        jsWidget.destroy(jsDom)
+        jsDom.remove()
+        resolveCopy()
+        await new Promise(resolve => setTimeout(resolve, 10))
+        expect(copyBtn.classList.contains("omd-code-copied")).toBe(false)
+      } finally {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: origClipboard,
+        })
+      }
+    } finally {
+      scroller.remove()
+      vi.unstubAllGlobals()
+    }
+  })
 })

@@ -3,6 +3,7 @@ import { BlockWidget } from "../blockWidget"
 import { blockWidgetRange } from "../blockSelectionOverlay"
 import { withinRenderBudget } from "../renderBudget"
 import { estimateMermaidHeightPx } from "../widgetHeights"
+import { resolveViewportPriority, trackScrollerVisibility } from "../../shared/renderScheduler"
 import {
   clearMermaidSvgCache,
   hasMermaidPersistentCache,
@@ -61,78 +62,22 @@ function syncMermaidChromeClasses(wrap: HTMLElement | null | undefined): void {
   )
 }
 
-interface ScrollerVisibilityTracker {
-  readonly observer: IntersectionObserver
-  readonly visible: WeakMap<Element, boolean>
-  count: number
-}
-
-const scrollerTrackers = new WeakMap<HTMLElement, ScrollerVisibilityTracker>()
-
-function trackWidgetVisibility(
-  scroller: HTMLElement | undefined,
-  wrap: HTMLElement,
-): () => void {
-  if (!scroller || typeof IntersectionObserver !== "function") return () => {}
-  let tracker = scrollerTrackers.get(scroller)
-  if (!tracker) {
-    const visible = new WeakMap<Element, boolean>()
-    const observer = new IntersectionObserver(
-      entries => {
-        for (const entry of entries) {
-          visible.set(entry.target, entry.isIntersecting)
-        }
-      },
-      { root: scroller },
-    )
-    tracker = { observer, visible, count: 0 }
-    scrollerTrackers.set(scroller, tracker)
-  }
-  const activeTracker = tracker
-  activeTracker.count += 1
-  activeTracker.observer.observe(wrap)
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    activeTracker.observer.unobserve(wrap)
-    activeTracker.visible.delete(wrap)
-    activeTracker.count -= 1
-    if (activeTracker.count <= 0) {
-      activeTracker.observer.disconnect()
-      if (scrollerTrackers.get(scroller) === activeTracker) {
-        scrollerTrackers.delete(scroller)
-      }
-    }
-  }
-}
-
 /**
  * Zero-reflow priority check evaluated when the Mermaid scheduler picks the
- * next job. Never calls `getBoundingClientRect()` (which would force layout
- * right after DOM mutations); instead combines DOM-hidden tab detection,
- * async IntersectionObserver state, and CodeMirror's cached `visibleRanges`.
+ * next job via the shared per-scroller `IntersectionObserver` tracker.
  */
 function resolveWidgetPriority(
   widget: MermaidWidget,
   view: EditorView | undefined,
   wrap: HTMLElement | undefined,
 ): MermaidRenderPriority {
-  if (!wrap || !wrap.isConnected) return "background"
-  const scroller = view?.scrollDOM
-  if (!scroller || !scroller.isConnected) return "visible"
-  // Hidden background tabs carry `hidden={true}` (`display: none`).
-  if (scroller.closest("[hidden]") !== null) return "background"
-  const observed = scrollerTrackers.get(scroller)?.visible.get(wrap)
-  if (observed !== undefined) return observed ? "visible" : "background"
-  const visibleRanges = view?.visibleRanges
-  if (Array.isArray(visibleRanges) && visibleRanges.length > 0) {
+  return resolveViewportPriority(view?.scrollDOM, wrap, () => {
+    if (!view || !wrap) return undefined
+    const visibleRanges = view.visibleRanges
+    if (!Array.isArray(visibleRanges) || visibleRanges.length === 0) return undefined
     const pos = blockWidgetRange(widget, view, wrap)?.from ?? widget.pos
     return visibleRanges.some(range => pos >= range.from && pos <= range.to)
-      ? "visible"
-      : "background"
-  }
-  return "visible"
+  })
 }
 
 export function clearMermaidSvgCacheForTest(): void {
@@ -266,7 +211,7 @@ export class MermaidWidget extends BlockWidget {
       return wrap
     }
     syncMermaidChromeClasses(wrap)
-    this.untrackVisibility = trackWidgetVisibility(view.scrollDOM, wrap)
+    this.untrackVisibility = trackScrollerVisibility(view.scrollDOM, wrap)
     if (body?.dataset.omdRender === "loading" && !hasMermaidPersistentCache()) {
       warmupMermaid({ immediate: withinRenderBudget(view, this.pos) })
     }

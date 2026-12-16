@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { describe, expect, it, vi, beforeEach } from "vitest"
 import { EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
@@ -303,10 +305,14 @@ describe("math/service shared cache & popup preview", () => {
     }
   })
 
-  it("MathBlockWidget records measured height and updates estimatedHeight for remounts", async () => {
+  it("MathBlockWidget records measured height via batched requestMeasure without synchronous reflows", async () => {
     await import("../src/index")
     const { MathBlockWidget } = await import("../src/decorations/widgets/math")
-    const { estimateMathBlockHeightPx, loadKatexForDom } = await import("../src/math/service")
+    const {
+      estimateMathBlockHeightPx,
+      loadKatexForDom,
+      scheduleMathHeightCapture,
+    } = await import("../src/math/service")
     await loadKatexForDom()
 
     const src = "$$\n\\begin{aligned}\na &= 1 \\\\\nb &= 2\n\\end{aligned}\n$$"
@@ -315,30 +321,107 @@ describe("math/service shared cache & popup preview", () => {
     const coldEstimate = widget.estimatedHeight
     expect(coldEstimate).toBe(estimateMathBlockHeightPx(tex))
 
-    // Render and simulate layout height on the mounted wrap.
-    const view = { requestMeasure() {} } as unknown as EditorView
+    const pendingReads: Array<() => void> = []
+    let measureCalls = 0
+    const view = {
+      requestMeasure(req?: { read?: () => void }) {
+        measureCalls++
+        if (req?.read) pendingReads.push(req.read)
+      },
+    } as unknown as EditorView
+
     const dom = widget.toDOM(view)
     document.body.appendChild(dom)
-    try {
-      vi.spyOn(dom, "getBoundingClientRect").mockReturnValue({
-        height: 164,
-        width: 400,
-        top: 0,
-        left: 0,
-        right: 400,
-        bottom: 164,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      } as DOMRect)
+    const rectSpy = vi.spyOn(dom, "getBoundingClientRect").mockReturnValue({
+      height: 164,
+      width: 400,
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 164,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect)
 
-      // Trigger updateDOM / schedulePreview so layout capture runs after render.
-      widget.updateDOM(dom, view, widget)
-      await until(() => new MathBlockWidget(src, 0).estimatedHeight === 164)
+    try {
+      // Synchronous renderPlaceholder must NEVER read getBoundingClientRect synchronously.
+      expect(rectSpy).not.toHaveBeenCalled()
+      expect(pendingReads.length).toBeGreaterThanOrEqual(1)
+
+      // Flushing CM's batched read phase captures the height once.
+      for (const read of pendingReads.splice(0)) read()
       expect(new MathBlockWidget(src, 0).estimatedHeight).toBe(164)
+      expect(rectSpy).toHaveBeenCalledTimes(1)
+
+      // Once cached, subsequent scheduleMathHeightCapture calls skip requestMeasure completely.
+      const callsBefore = measureCalls
+      scheduleMathHeightCapture(dom, tex, view)
+      expect(measureCalls).toBe(callsBefore)
+
+      // Headless call with no view skips height capture safely without forcing reflow.
+      scheduleMathHeightCapture(dom, "uncached_headless", undefined)
+      expect(rectSpy).toHaveBeenCalledTimes(1)
     } finally {
       widget.destroy(dom)
       dom.remove()
     }
+  })
+
+  it("renderMathForDom skips KaTeX rendering and returns false when inactive before load settles", async () => {
+    const cssGate = deferred<Record<string, never>>()
+    vi.doMock("katex/dist/katex.min.css", () => cssGate.promise)
+    const katex = (await import("katex")).default
+    const renderSpy = vi.spyOn(katex, "renderToString")
+    const { renderMathForDom } = await import("../src/math/service")
+
+    const el = document.createElement("div")
+    let active = true
+    const pending = renderMathForDom(el, "stale_{skip}", true, () => active)
+    active = false
+    cssGate.resolve({})
+    try {
+      const rendered = await pending
+      expect(rendered).toBe(false)
+      expect(renderSpy).not.toHaveBeenCalled()
+      expect(el.innerHTML).toBe("")
+    } finally {
+      vi.doUnmock("katex/dist/katex.min.css")
+    }
+  })
+
+  it("flushColdInlineMath isolates throwing entries so subsequent widgets still flush and measure", async () => {
+    const cssGate = deferred<Record<string, never>>()
+    vi.doMock("katex/dist/katex.min.css", () => cssGate.promise)
+    const { enqueueColdInlineMath } = await import("../src/math/service")
+
+    let measureCount = 0
+    const view = { requestMeasure: () => { measureCount++ } }
+    let secondRan = false
+    enqueueColdInlineMath(view, () => {
+      throw new Error("corrupt inline entry")
+    })
+    enqueueColdInlineMath(view, katex => {
+      secondRan = katex !== null
+      return true
+    })
+
+    cssGate.resolve({})
+    try {
+      await until(() => secondRan && measureCount === 1)
+      expect(secondRan).toBe(true)
+      expect(measureCount).toBe(1)
+    } finally {
+      vi.doUnmock("katex/dist/katex.min.css")
+    }
+  })
+
+  it("keeps math/service free of CodeMirror UI packages and export/ imports", () => {
+    const src = readFileSync(resolve(process.cwd(), "src/math/service.ts"), "utf8")
+    expect(src).not.toContain("@codemirror/view")
+    expect(src).not.toContain("@codemirror/commands")
+    expect(src).not.toContain("@codemirror/language")
+    expect(src).not.toContain("@lezer/highlight")
+    expect(src).not.toContain("../export/")
   })
 })

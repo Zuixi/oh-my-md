@@ -152,4 +152,104 @@ describe("blockSelectionOverlay O(M) lookup and blockWidgetRange", () => {
       viewDom.remove()
     }
   })
+
+  it("preserves registered widgets while view.dom is temporarily detached and evicts only widgets missing from a connected view", () => {
+    const viewDom = document.createElement("div")
+    document.body.appendChild(viewDom)
+    const widget = new StubBlock("block-a", 0)
+    const widgetDom = document.createElement("div")
+    widgetDom.dataset.pos = "0"
+    viewDom.appendChild(widgetDom)
+
+    const specs = [{ from: 0, to: 10, tag: "widget:block:hr", widget }]
+    const view = makeStubView(specs, { anchor: 0, head: 20 }, viewDom)
+    registerBlockWidget(widget, widgetDom, view)
+
+    const pluginSpec = (blockSelectionOverlay as unknown as {
+      create: (view: EditorView) => { update: (u: unknown) => void }
+    }).create(view)
+
+    try {
+      // 1. Temporarily detach view.dom (e.g. hidden/offscreen tab unmount) and trigger refresh.
+      viewDom.remove()
+      expect(viewDom.isConnected).toBe(false)
+      pluginSpec.update({ view, selectionSet: true, docChanged: true, viewportChanged: false })
+
+      // 2. Re-attach view.dom: widget registration must survive and still receive covered overlay.
+      document.body.appendChild(viewDom)
+      expect(mountedBlockWidgets(view)).toHaveLength(1)
+      pluginSpec.update({ view, selectionSet: true, docChanged: false, viewportChanged: false })
+      expect(widgetDom.classList.contains("omd-block-covered")).toBe(true)
+
+      // 3. Reparent widgetDom outside connected viewDom: sweep must evict it cleanly.
+      const foreignHost = document.createElement("div")
+      document.body.appendChild(foreignHost)
+      foreignHost.appendChild(widgetDom)
+      pluginSpec.update({ view, selectionSet: true, docChanged: false, viewportChanged: false })
+      expect(mountedBlockWidgets(view)).toHaveLength(0)
+      foreignHost.remove()
+    } finally {
+      unregisterBlockWidget(widget)
+      widgetDom.remove()
+      viewDom.remove()
+    }
+  })
+
+  it("refreshes covered overlays when livePreviewField.blockSpecs identity changes without selection or viewport changes", () => {
+    const viewDom = document.createElement("div")
+    document.body.appendChild(viewDom)
+    const widget = new StubBlock("chunked-block", 10)
+    const widgetDom = document.createElement("div")
+    widgetDom.dataset.pos = "10"
+    viewDom.appendChild(widgetDom)
+
+    const beforeField = { specs: [], blockSpecs: [] }
+    const afterSpecs = [{
+      from: 10,
+      to: 20,
+      tag: "widget:block:hr",
+      deco: Decoration.replace({ widget, block: true }),
+    }]
+    const afterField = { specs: afterSpecs, blockSpecs: afterSpecs }
+
+    const baseState = EditorState.create({ doc: "x".repeat(40), selection: { anchor: 0, head: 40 } })
+    const startState = {
+      ...baseState,
+      selection: baseState.selection,
+      field: (f: unknown) => (f === livePreviewField ? beforeField : undefined),
+    }
+    const nextState = {
+      ...baseState,
+      selection: baseState.selection,
+      field: (f: unknown) => (f === livePreviewField ? afterField : undefined),
+    }
+    const view = {
+      state: nextState,
+      dom: viewDom,
+      posAtDOM: (el: Node) => Number((el as HTMLElement).dataset.pos ?? 0),
+    } as unknown as EditorView
+
+    registerBlockWidget(widget, widgetDom, view)
+    const pluginSpec = (blockSelectionOverlay as unknown as {
+      create: (view: EditorView) => { update: (u: unknown) => void }
+    }).create({ ...view, state: startState } as unknown as EditorView)
+
+    try {
+      expect(widgetDom.classList.contains("omd-block-covered")).toBe(false)
+      // Simulate liveBuildChunk completing under Cmd+A: selectionSet/docChanged/viewportChanged are all false.
+      pluginSpec.update({
+        view,
+        startState,
+        state: nextState,
+        selectionSet: false,
+        docChanged: false,
+        viewportChanged: false,
+      })
+      expect(widgetDom.classList.contains("omd-block-covered")).toBe(true)
+    } finally {
+      unregisterBlockWidget(widget)
+      widgetDom.remove()
+      viewDom.remove()
+    }
+  })
 })

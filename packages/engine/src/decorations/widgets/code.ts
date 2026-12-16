@@ -49,13 +49,12 @@ function resolveCodePriority(
 export interface CodeChromeOptions {
   readonly title: string
   readonly lang: string
-  /** 提交 fence info（title/lang）；header 元素随行传出供调用方反查文档范围。 */
+  /** Commits fence info (title/lang); passes `header` so callers can resolve the live range. */
   readonly onCommitInfo: (title: string, lang: string | null, header: HTMLElement) => void
   readonly onPickerDestroy?: (destroy: () => void) => void
 }
 
-/** 标题输入 + 语言选择器（CodeWidget 的渲染态 header 与编辑态 CodeChromeWidget
- * 共用）。不含 Copy —— 编辑态内容是原生 CM 文本，可直接选择复制。 */
+/** Shared title input and language picker for `CodeWidget` and editing `CodeChromeWidget`. */
 export function buildCodeChromeControls(view: EditorView, opts: CodeChromeOptions): HTMLElement {
   const header = document.createElement("div")
   header.className = "omd-code-header"
@@ -89,9 +88,7 @@ export function buildCodeChromeControls(view: EditorView, opts: CodeChromeOption
   return header
 }
 
-/** 编辑态（光标在块内）常驻在开头围栏行上的 chrome widget：标题/语言仍可提交
- * （fence info 写入走 posAtDOM 解析出的当前 FencedCode 范围），代码内容是原生
- * CM 行 —— 与 b9dec44 拆掉的 widget 内 contenteditable 完全无关。 */
+/** Header chrome mounted on the opening fence line while editing code source. */
 export class CodeChromeWidget extends WidgetType {
   private pickerDestroy: (() => void) | null = null
   private currentDom: HTMLElement | null = null
@@ -99,7 +96,6 @@ export class CodeChromeWidget extends WidgetType {
   constructor(
     readonly lang: string,
     readonly title: string,
-    /** Embed context: chrome replaces the opening fence line, so it draws quote/list bars itself. */
     private readonly embed: BlockEmbed = EMPTY_EMBED,
   ) { super() }
 
@@ -141,8 +137,7 @@ export class CodeChromeWidget extends WidgetType {
   }
 }
 
-/** fence info 提交：从 header DOM 反查当前 FencedCode 节点范围（posAtDOM 实时
- * 定位，前缀插入后不漂移），replaceFenceInfo 产出事务由调用方 dispatch。 */
+/** Resolves the live `FencedCode` range from `header` and dispatches `replaceFenceInfo`. */
 function commitChromeInfo(view: EditorView, header: HTMLElement, title: string, lang: string | null, currentLang: string) {
   if (view.state.readOnly) return
   let pos: number
@@ -195,11 +190,8 @@ export class CodeWidget extends BlockWidget {
   get lang() { return this.opts.lang }
   get title() { return this.opts.title }
 
-  // 滚动性能：代码块高度随内容行数线性增长，缺省一行行高估算会让视口换算
-  // 过绘（见 widgetHeights.ts 头注）。行数在构造时数一次，getter 保持 O(1)。
-  override get estimatedHeight() {
-    return estimateCodeBlockHeightPx(this.srcLines)
-  }
+  // Precomputed line count keeps O(1) height estimation aligned with `widgetHeights.ts`.
+  override get estimatedHeight() { return estimateCodeBlockHeightPx(this.srcLines) }
 
   eq(other: BlockWidget) {
     if (!(other instanceof CodeWidget)) return false
@@ -211,8 +203,8 @@ export class CodeWidget extends BlockWidget {
 
   override toDOM(view: EditorView) {
     this.cancelActiveRender()
-    this.untrackVisibility?.()
-    this.untrackVisibility = null
+    this.clearCopyReset()
+    this.releaseVisibilityObserver()
     this.langPickerDestroy?.()
     this.langPickerDestroy = null
     this.view = view
@@ -220,14 +212,11 @@ export class CodeWidget extends BlockWidget {
     this.wrap = wrap
     wrap.className = `omd-block ${this.cssClass}`
     applyBlockEmbed(wrap, this.embed)
-
     wrap.appendChild(this.buildHeader(view))
     const body = document.createElement("div")
     body.className = "omd-block-body omd-code-body omd-code-lines"
     wrap.appendChild(body)
-
     this.bindPointerHandlers(view, wrap, body)
-
     this.activateDom(wrap)
     if (this.codePending) {
       dropPendingBlockRender(this.codePending)
@@ -237,7 +226,9 @@ export class CodeWidget extends BlockWidget {
       registerBlockWidget(this, wrap, view)
       return wrap
     }
-    this.untrackVisibility = trackScrollerVisibility(view.scrollDOM, wrap)
+    if (resolveCodeLanguage(this.lang)) {
+      this.untrackVisibility = trackScrollerVisibility(view.scrollDOM, wrap)
+    }
     const start = () => Promise.resolve()
       .then(() => {
         if (!this.isActive(body)) return false
@@ -375,10 +366,8 @@ export class CodeWidget extends BlockWidget {
     // recycled tile keeps this instance active.
     if (!this.isActive()) {
       this.cancelActiveRender()
-      this.untrackVisibility?.()
-      this.untrackVisibility = null
-      if (this.copyReset) clearTimeout(this.copyReset)
-      this.copyReset = null
+      this.releaseVisibilityObserver()
+      this.clearCopyReset()
       this.langPickerDestroy?.()
       this.langPickerDestroy = null
       if (this.codePending) {
@@ -411,6 +400,7 @@ export class CodeWidget extends BlockWidget {
     const lang = resolveCodeLanguage(this.lang)
     if (!lang) {
       el.dataset.omdHighlight = "unknown-lang"
+      if (this.isActive(el)) this.releaseVisibilityObserver()
       return false
     }
     const cached = peekCodeHtml(lang, this.src)
@@ -418,6 +408,7 @@ export class CodeWidget extends BlockWidget {
       if (!this.isActive(el)) return false
       el.innerHTML = cached
       el.dataset.omdHighlight = "shiki"
+      this.releaseVisibilityObserver()
       return true
     }
     const signal = this.nextRenderSignal()
@@ -429,13 +420,27 @@ export class CodeWidget extends BlockWidget {
       if (!this.isActive(el) || signal.aborted) return false
       el.innerHTML = html
       el.dataset.omdHighlight = "shiki"
+      this.releaseVisibilityObserver()
       return true
     } catch (err) {
       if (!this.isActive(el) || signal.aborted || isAbortError(err)) return false
       // Preserve the plain-text <pre> fallback while keeping failure observable.
       el.dataset.omdHighlight = "error"
+      this.releaseVisibilityObserver()
       console.debug(`[omd] code highlight failed: ${err instanceof Error ? err.message : err}`)
       return false
+    }
+  }
+
+  private releaseVisibilityObserver(): void {
+    this.untrackVisibility?.()
+    this.untrackVisibility = null
+  }
+
+  private clearCopyReset(): void {
+    if (this.copyReset !== null) {
+      clearTimeout(this.copyReset)
+      this.copyReset = null
     }
   }
 
@@ -473,9 +478,14 @@ export class CodeWidget extends BlockWidget {
       btn.replaceChildren(icon(ok ? "check" : "copy"))
     }
     const mark = (ok: boolean) => {
+      if (!this.isActive(btn) || !btn.isConnected) return
       apply(ok)
-      if (this.copyReset) clearTimeout(this.copyReset)
-      this.copyReset = setTimeout(() => apply(false), COPY_RESET_MS)
+      this.clearCopyReset()
+      this.copyReset = setTimeout(() => {
+        this.copyReset = null
+        if (!this.isActive(btn) || !btn.isConnected) return
+        apply(false)
+      }, COPY_RESET_MS)
     }
     const write = navigator.clipboard?.writeText(this.src)
     if (!write) {

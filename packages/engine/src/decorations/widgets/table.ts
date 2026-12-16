@@ -6,6 +6,7 @@ import { tableAt } from "../../tables/navigate"
 import { revealTableSource } from "../../tables/sourceReveal"
 import { BlockWidget, applyBlockEmbed, type BlockEmbed, type BlockSourceRange } from "../blockWidget"
 import { registerBlockWidget, unregisterBlockWidget } from "../blockSelectionOverlay"
+import { icon } from "../icons"
 import { withinRenderBudget } from "../renderBudget"
 import { estimateTableHeightPx } from "../widgetHeights"
 import {
@@ -118,7 +119,15 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
 
   protected override renderPlaceholder(el: HTMLElement, view: EditorView): boolean {
     if (view && !withinRenderBudget(view, this.pos)) return false
-    this.renderInto(el)
+    try {
+      this.renderInto(el)
+    } catch (err) {
+      el.classList.add("omd-block-error")
+      el.replaceChildren(
+        icon("triangle-alert"),
+        document.createTextNode(` ${err instanceof Error ? err.message : err}\n\n${this.src}`),
+      )
+    }
     return true
   }
 
@@ -234,8 +243,8 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     if (toolbar) syncTableToolbar(toolbar, this)
     syncTableEditingClass(dom, body)
 
+    if (prev && prev !== this) unregisterBlockWidget(prev)
     registerBlockWidget(this, dom, view)
-    if (prev !== this) unregisterBlockWidget(prev)
     return true
   }
 
@@ -480,30 +489,8 @@ function findToolbar(root: HTMLElement): HTMLElement | null {
   return root.querySelector<HTMLElement>(".omd-table-toolbar")
 }
 
-bindRenderedTableCellOpener((
-  view,
-  host,
-  row,
-  column,
-  table,
-  clientX,
-  clientY,
-  cellCaret,
-  clickDetail,
-  options,
-) => {
-  const controller = activateTableCellInput(
-    view,
-    host,
-    row,
-    column,
-    table,
-    clientX,
-    clientY,
-    cellCaret,
-    clickDetail,
-    options,
-  )
+bindRenderedTableCellOpener((view, host, ...rest) => {
+  const controller = activateTableCellInput(view, host, ...rest)
   syncTableEditingClass(host.closest<HTMLElement>(".omd-table"), host)
   return controller
 })
