@@ -483,3 +483,187 @@ fn sweeps_stale_staging_files_from_cache_root_and_entries_dir() {
     assert!(!entry_tmp.exists());
     assert!(live_entry.exists());
 }
+
+#[test]
+fn steady_state_overflow_evicts_deterministically_and_prunes_dimensions_via_memory_index() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // Fill to exact entry cap using write_entry_to directly.
+    for i in 1..=MERMAID_DISK_CACHE_MAX_ENTRIES {
+        let key = format!("{i:064x}");
+        write_entry_to(dir.path(), &key, sample_entry(&format!("e{i}"))).unwrap();
+    }
+
+    // Overwriting an existing key must keep entry count at cap and total_bytes exact.
+    let updated_key = format!("{:064x}", 2usize);
+    write_entry_to(
+        dir.path(),
+        &updated_key,
+        sample_entry(&"updated-".repeat(20)),
+    )
+    .unwrap();
+    {
+        let map = cache_write_lock().lock().unwrap();
+        let state = map.get(&canonical_root(dir.path())).expect("hydrated root");
+        assert_eq!(state.entries.len(), MERMAID_DISK_CACHE_MAX_ENTRIES);
+        let disk_sum: u64 = state
+            .entries
+            .keys()
+            .map(|k| fs::metadata(entry_path(dir.path(), k)).unwrap().len())
+            .sum();
+        assert_eq!(state.total_bytes, disk_sum);
+        assert_eq!(
+            state.entries.get(&updated_key).unwrap().size_bytes,
+            fs::metadata(entry_path(dir.path(), &updated_key))
+                .unwrap()
+                .len()
+        );
+    }
+
+    // Writing one new entry overflows MAX_ENTRIES and evicts key 1 (oldest, since key 2 was overwritten).
+    let oldest_key = format!("{:064x}", 1usize);
+    let overflow_key = format!("{:064x}", MERMAID_DISK_CACHE_MAX_ENTRIES + 1);
+    write_entry_to(dir.path(), &overflow_key, sample_entry("overflow")).unwrap();
+
+    assert!(!entry_path(dir.path(), &oldest_key).exists());
+    assert!(entry_path(dir.path(), &updated_key).exists());
+    assert!(entry_path(dir.path(), &overflow_key).exists());
+    assert!(!read_dimensions_from(dir.path())
+        .unwrap()
+        .contains_key(&oldest_key));
+
+    // Steady-state byte-cap overflow via write_entry_to (~900 KiB valid SVGs).
+    clear_cache_dir(dir.path()).unwrap();
+    let payload = "x".repeat(900 * 1024);
+    let large_svg = format!("<svg><text>{payload}</text></svg>");
+    for i in 1..=37usize {
+        let key = format!("{i:064x}");
+        write_entry_to(
+            dir.path(),
+            &key,
+            MermaidCacheEntry {
+                id: "omd-large".into(),
+                svg: large_svg.clone(),
+                dimensions: Some(MermaidCachedDimensions {
+                    width: 800.0,
+                    height: 400.0,
+                }),
+            },
+        )
+        .unwrap();
+    }
+    {
+        let map = cache_write_lock().lock().unwrap();
+        let state = map.get(&canonical_root(dir.path())).expect("hydrated root");
+        assert!(state.total_bytes <= MERMAID_DISK_CACHE_MAX_TOTAL_BYTES);
+    }
+    let first_large = format!("{:064x}", 1usize);
+    let last_large = format!("{:064x}", 37usize);
+    assert!(!entry_path(dir.path(), &first_large).exists());
+    assert!(entry_path(dir.path(), &last_large).exists());
+    assert!(!read_dimensions_from(dir.path())
+        .unwrap()
+        .contains_key(&first_large));
+}
+
+#[test]
+fn clear_cache_dir_invalidates_in_memory_state_for_fresh_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let k1 = sample_key('1');
+    let k2 = sample_key('2');
+
+    write_entry_to(dir.path(), &k1, sample_entry("first")).unwrap();
+    {
+        let map = cache_write_lock().lock().unwrap();
+        let state = map.get(&canonical_root(dir.path())).expect("hydrated root");
+        assert_eq!(state.entries.len(), 1);
+        assert!(state.dimensions.contains_key(&k1));
+    }
+
+    clear_cache_dir(dir.path()).unwrap();
+    {
+        let map = cache_write_lock().lock().unwrap();
+        assert!(!map.contains_key(&canonical_root(dir.path())));
+    }
+    assert!(read_dimensions_from(dir.path()).unwrap().is_empty());
+
+    write_entry_to(dir.path(), &k2, sample_entry("fresh")).unwrap();
+    {
+        let map = cache_write_lock().lock().unwrap();
+        let state = map
+            .get(&canonical_root(dir.path()))
+            .expect("re-hydrated root");
+        assert_eq!(state.entries.len(), 1);
+        assert!(!state.entries.contains_key(&k1));
+        assert!(state.entries.contains_key(&k2));
+        assert!(!state.dimensions.contains_key(&k1));
+        assert!(state.dimensions.contains_key(&k2));
+    }
+    let dims = read_dimensions_from(dir.path()).unwrap();
+    assert_eq!(dims.len(), 1);
+    assert!(dims.contains_key(&k2));
+}
+
+#[test]
+fn external_deletion_and_corrupt_self_heal_reconcile_tracked_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let k_corrupt = format!("{:064x}", 1usize);
+    let k_deleted = format!("{:064x}", 2usize);
+    let k_live = format!("{:064x}", 3usize);
+
+    write_entry_to(dir.path(), &k_corrupt, sample_entry("corrupt")).unwrap();
+    write_entry_to(dir.path(), &k_deleted, sample_entry("deleted")).unwrap();
+    write_entry_to(dir.path(), &k_live, sample_entry("live")).unwrap();
+
+    // Corrupt k_corrupt on disk and trigger self-heal on read.
+    fs::write(entry_path(dir.path(), &k_corrupt), b"{not-json").unwrap();
+    assert_eq!(read_entry_from(dir.path(), &k_corrupt).unwrap(), None);
+    {
+        let map = cache_write_lock().lock().unwrap();
+        let state = map.get(&canonical_root(dir.path())).expect("hydrated root");
+        assert!(!state.entries.contains_key(&k_corrupt));
+        assert!(!state.dimensions.contains_key(&k_corrupt));
+        assert_eq!(state.entries.len(), 2);
+    }
+
+    // Externally delete k_deleted, then fill to cap + 1 so eviction encounters missing file.
+    fs::remove_file(entry_path(dir.path(), &k_deleted)).unwrap();
+    for i in 4..=(MERMAID_DISK_CACHE_MAX_ENTRIES + 2) {
+        let key = format!("{i:064x}");
+        write_entry_to(dir.path(), &key, sample_entry(&format!("fill-{i}"))).unwrap();
+    }
+    {
+        let map = cache_write_lock().lock().unwrap();
+        let state = map.get(&canonical_root(dir.path())).expect("hydrated root");
+        assert!(!state.entries.contains_key(&k_deleted));
+        assert!(!state.dimensions.contains_key(&k_deleted));
+        let disk_sum: u64 = state
+            .entries
+            .keys()
+            .map(|k| fs::metadata(entry_path(dir.path(), k)).unwrap().len())
+            .sum();
+        assert_eq!(state.total_bytes, disk_sum);
+    }
+}
+
+#[test]
+fn separate_tempdir_roots_are_strictly_isolated() {
+    let dir_a = tempfile::tempdir().expect("tempdir a");
+    let dir_b = tempfile::tempdir().expect("tempdir b");
+    let key_a = sample_key('a');
+    let key_b = sample_key('b');
+
+    write_entry_to(dir_a.path(), &key_a, sample_entry("root-a")).unwrap();
+    write_entry_to(dir_b.path(), &key_b, sample_entry("root-b")).unwrap();
+
+    clear_cache_dir(dir_a.path()).unwrap();
+
+    assert_eq!(read_entry_from(dir_a.path(), &key_a).unwrap(), None);
+    assert_eq!(
+        read_entry_from(dir_b.path(), &key_b).unwrap(),
+        Some(sample_entry("root-b"))
+    );
+    let dims_b = read_dimensions_from(dir_b.path()).unwrap();
+    assert!(dims_b.contains_key(&key_b));
+    assert!(!dims_b.contains_key(&key_a));
+}

@@ -9,9 +9,10 @@
 //! - Reads reject symlinks and non-regular files (using `scoped_io::open_regular_file`
 //!   so POSIX FIFOs cannot block `spawn_blocking` workers) and enforce a strict
 //!   post-read byte cap via `Read::take(max + 1)`.
-//! - Writes go through `crate::atomic_write` so concurrent windows never observe
-//!   torn JSON files; corrupt or untrusted disk entries self-heal by returning
-//!   `None`, unlinking themselves, and pruning their `dimensions.json` key.
+//! - Writes go through `crate::scoped_io::atomic_write_disposable` so
+//!   concurrent windows never observe torn JSON files without `fsync` overhead;
+//!   corrupt or untrusted disk entries self-heal by returning `None`, unlinking
+//!   themselves, and pruning their `dimensions.json` key.
 
 use std::collections::HashMap;
 use std::fs;
@@ -81,9 +82,24 @@ enum CappedRead {
     Io(std::io::Error),
 }
 
-fn cache_write_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+struct EntryMeta {
+    size_bytes: u64,
+    mtime_ms: u128,
+}
+
+struct RootCacheState {
+    dimensions: HashMap<String, StoredDimension>,
+    entries: HashMap<String, EntryMeta>,
+    total_bytes: u64,
+}
+
+fn cache_write_lock() -> &'static Mutex<HashMap<PathBuf, RootCacheState>> {
+    static LOCK: OnceLock<Mutex<HashMap<PathBuf, RootCacheState>>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn canonical_root(root: &Path) -> PathBuf {
+    fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
 fn next_monotonic_ms() -> u64 {
@@ -235,11 +251,25 @@ fn read_regular_file_capped(path: &Path, max_bytes: u64) -> CappedRead {
 }
 
 fn self_heal_entry(root: &Path, path: &Path, key: &str, unlink: bool) {
-    let _guard = cache_write_lock()
+    let mut cache_map = cache_write_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if unlink {
         let _ = fs::remove_file(path);
+    }
+    let root_key = canonical_root(root);
+    if let Some(state) = cache_map.get_mut(&root_key) {
+        if unlink {
+            if let Some(removed) = state.entries.remove(key) {
+                state.total_bytes = state.total_bytes.saturating_sub(removed.size_bytes);
+            }
+        }
+        if state.dimensions.remove(key).is_some() {
+            if let Err(error) = persist_dimensions_index_locked(root, &state.dimensions) {
+                log::warn!("failed to prune dimensions for self-healed mermaid entry: {error}");
+            }
+        }
+        return;
     }
     if let Err(error) = prune_dimensions_keys_locked(root, &[key.to_string()]) {
         log::warn!("failed to prune dimensions for self-healed mermaid entry: {error}");
@@ -297,6 +327,7 @@ pub(crate) fn write_entry_to(
     let entries_dir = root.join(ENTRIES_DIR_NAME);
     fs::create_dir_all(&entries_dir)
         .map_err(|error| format!("failed to create mermaid cache dir: {error}"))?;
+    let root_key = canonical_root(root);
 
     let envelope = DiskEnvelope {
         schema_version: ENVELOPE_SCHEMA_VERSION,
@@ -306,28 +337,39 @@ pub(crate) fn write_entry_to(
     };
     let serialized = serde_json::to_vec(&envelope)
         .map_err(|error| format!("failed to serialize mermaid cache entry: {error}"))?;
-    if (serialized.len() as u64) > MERMAID_DISK_CACHE_MAX_ENVELOPE_BYTES {
+    let entry_size = serialized.len() as u64;
+    if entry_size > MERMAID_DISK_CACHE_MAX_ENVELOPE_BYTES {
         return Err("serialized Mermaid cache entry exceeds size cap".into());
     }
 
-    let _guard = cache_write_lock()
+    let mut cache_map = cache_write_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = entry_path(root, key);
-    crate::atomic_write(&path, &serialized)?;
+    crate::scoped_io::atomic_write_disposable(&path, &serialized)?;
 
-    if let Err(error) = update_dimensions_index_locked(root, key, entry.dimensions) {
-        log::warn!("failed to update mermaid dimensions index: {error}");
+    let state = cache_map
+        .entry(root_key)
+        .or_insert_with(|| hydrate_root_state(root, &entries_dir));
+    let mtime_ms = next_monotonic_ms() as u128;
+    if let Some(prev) = state.entries.insert(
+        key.to_string(),
+        EntryMeta {
+            size_bytes: entry_size,
+            mtime_ms,
+        },
+    ) {
+        state.total_bytes = state.total_bytes.saturating_sub(prev.size_bytes);
     }
-    match enforce_quota_locked(&entries_dir, key) {
-        Ok(evicted) if !evicted.is_empty() => {
-            if let Err(error) = prune_dimensions_keys_locked(root, &evicted) {
-                log::warn!("failed to prune evicted mermaid dimensions: {error}");
-            }
-        }
-        Ok(_) => {}
-        Err(error) => {
-            log::warn!("failed to enforce mermaid cache quota: {error}");
+    state.total_bytes = state.total_bytes.saturating_add(entry_size);
+
+    let mut dimensions_dirty = update_dimensions_in_state(state, key, entry.dimensions);
+    if evict_to_quota_locked(root, state, key) {
+        dimensions_dirty = true;
+    }
+    if dimensions_dirty {
+        if let Err(error) = persist_dimensions_index_locked(root, &state.dimensions) {
+            log::warn!("failed to persist mermaid dimensions index: {error}");
         }
     }
     Ok(())
@@ -397,10 +439,14 @@ pub(crate) fn read_dimensions_from(
         DimensionsRead::Corrupt { .. } => {
             // Revalidate under the write lock before removing so a concurrent
             // atomic update cannot be unlinked by a stale reader.
-            let _guard = cache_write_lock()
+            let mut cache_map = cache_write_lock()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            read_dimensions_index_locked(root)
+            let map = read_dimensions_index_locked(root);
+            if let Some(state) = cache_map.get_mut(&canonical_root(root)) {
+                state.dimensions = map.clone();
+            }
+            map
         }
     };
     Ok(stored
@@ -423,18 +469,62 @@ fn persist_dimensions_index_locked(
 ) -> Result<(), String> {
     let bytes = serde_json::to_vec(index)
         .map_err(|error| format!("failed to serialize mermaid dimensions: {error}"))?;
-    crate::atomic_write(&dimensions_path(root), &bytes)
+    crate::scoped_io::atomic_write_disposable(&dimensions_path(root), &bytes)
 }
 
-fn update_dimensions_index_locked(
-    root: &Path,
+fn hydrate_root_state(root: &Path, entries_dir: &Path) -> RootCacheState {
+    let dimensions = read_dimensions_index_locked(root);
+    let mut entries = HashMap::new();
+    let mut total_bytes = 0u64;
+    if let Ok(read_dir) = fs::read_dir(entries_dir) {
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let Some(key) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|name| name.strip_suffix(".json"))
+                .filter(|stem| is_valid_key(stem))
+            else {
+                continue;
+            };
+            let size_bytes = meta.len();
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            total_bytes = total_bytes.saturating_add(size_bytes);
+            entries.insert(
+                key.to_string(),
+                EntryMeta {
+                    size_bytes,
+                    mtime_ms,
+                },
+            );
+        }
+    }
+    RootCacheState {
+        dimensions,
+        entries,
+        total_bytes,
+    }
+}
+
+fn update_dimensions_in_state(
+    state: &mut RootCacheState,
     key: &str,
     dim: Option<MermaidCachedDimensions>,
-) -> Result<(), String> {
-    let mut index = read_dimensions_index_locked(root);
+) -> bool {
     match dim {
         Some(dim) => {
-            index.insert(
+            state.dimensions.insert(
                 key.to_string(),
                 StoredDimension {
                     width: dim.width,
@@ -442,8 +532,9 @@ fn update_dimensions_index_locked(
                     updated_at_ms: next_monotonic_ms(),
                 },
             );
-            while index.len() > MERMAID_DISK_CACHE_MAX_DIMENSIONS {
-                let Some(victim) = index
+            while state.dimensions.len() > MERMAID_DISK_CACHE_MAX_DIMENSIONS {
+                let Some(victim) = state
+                    .dimensions
                     .iter()
                     .filter(|(k, _)| k.as_str() != key)
                     .min_by(|(ka, va), (kb, vb)| {
@@ -455,16 +546,11 @@ fn update_dimensions_index_locked(
                 else {
                     break;
                 };
-                index.remove(&victim);
+                state.dimensions.remove(&victim);
             }
-            persist_dimensions_index_locked(root, &index)
+            true
         }
-        None => {
-            if index.remove(key).is_some() {
-                persist_dimensions_index_locked(root, &index)?;
-            }
-            Ok(())
-        }
+        None => state.dimensions.remove(key).is_some(),
     }
 }
 
@@ -485,83 +571,61 @@ fn prune_dimensions_keys_locked(root: &Path, keys: &[String]) -> Result<(), Stri
     Ok(())
 }
 
-fn enforce_quota_locked(entries_dir: &Path, keep_key: &str) -> Result<Vec<String>, String> {
-    let keep_name = format!("{keep_key}.json");
-    let mut records: Vec<(PathBuf, String, u64, SystemTime, bool)> = Vec::new();
-    let mut total_bytes: u64 = 0;
-
-    let read_dir = fs::read_dir(entries_dir)
-        .map_err(|error| format!("failed to scan mermaid cache dir: {error}"))?;
-    for entry in read_dir.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.file_type().is_file() {
-            continue;
-        }
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string();
-        let size = meta.len();
-        let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
-        let is_keep = file_name == keep_name;
-        total_bytes = total_bytes.saturating_add(size);
-        records.push((path, file_name, size, mtime, is_keep));
-    }
-
-    if records.len() <= MERMAID_DISK_CACHE_MAX_ENTRIES
-        && total_bytes <= MERMAID_DISK_CACHE_MAX_TOTAL_BYTES
+/// Evicts oldest entries from `state` until within both entry and byte caps,
+/// never evicting `keep_key`. Returns `true` if `state.dimensions` was modified.
+fn evict_to_quota_locked(root: &Path, state: &mut RootCacheState, keep_key: &str) -> bool {
+    if state.entries.len() <= MERMAID_DISK_CACHE_MAX_ENTRIES
+        && state.total_bytes <= MERMAID_DISK_CACHE_MAX_TOTAL_BYTES
     {
-        return Ok(Vec::new());
+        return false;
     }
 
-    // Evict oldest-mtime files first with deterministic filename tie-breaking,
+    // Evict oldest-mtime files first with deterministic key tie-breaking,
     // while never evicting the entry just written.
-    records.sort_by(
-        |(_, name_a, _, mtime_a, keep_a), (_, name_b, _, mtime_b, keep_b)| {
-            keep_a
-                .cmp(keep_b)
-                .then_with(|| mtime_a.cmp(mtime_b))
-                .then_with(|| name_a.cmp(name_b))
-        },
-    );
+    let mut candidates: Vec<(String, u64, u128)> = state
+        .entries
+        .iter()
+        .filter(|(k, _)| k.as_str() != keep_key)
+        .map(|(k, meta)| (k.clone(), meta.size_bytes, meta.mtime_ms))
+        .collect();
+    candidates.sort_by(|(ka, _, ma), (kb, _, mb)| ma.cmp(mb).then_with(|| ka.cmp(kb)));
 
-    let mut count = records.len();
-    let mut evicted_keys = Vec::new();
-    for (path, file_name, size, _, is_keep) in records {
-        if count <= MERMAID_DISK_CACHE_MAX_ENTRIES
-            && total_bytes <= MERMAID_DISK_CACHE_MAX_TOTAL_BYTES
+    let mut dimensions_dirty = false;
+    for (victim_key, victim_size, _) in candidates {
+        if state.entries.len() <= MERMAID_DISK_CACHE_MAX_ENTRIES
+            && state.total_bytes <= MERMAID_DISK_CACHE_MAX_TOTAL_BYTES
         {
             break;
         }
-        if is_keep {
-            continue;
-        }
-        match fs::remove_file(&path) {
+        match fs::remove_file(entry_path(root, &victim_key)) {
             Ok(()) => {
-                count = count.saturating_sub(1);
-                total_bytes = total_bytes.saturating_sub(size);
-                if let Some(stem) = file_name.strip_suffix(".json") {
-                    if is_valid_key(stem) {
-                        evicted_keys.push(stem.to_string());
-                    }
+                state.entries.remove(&victim_key);
+                state.total_bytes = state.total_bytes.saturating_sub(victim_size);
+                if state.dimensions.remove(&victim_key).is_some() {
+                    dimensions_dirty = true;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                state.entries.remove(&victim_key);
+                state.total_bytes = state.total_bytes.saturating_sub(victim_size);
+                if state.dimensions.remove(&victim_key).is_some() {
+                    dimensions_dirty = true;
                 }
             }
             Err(error) => {
-                log::warn!("failed to evict mermaid cache entry {file_name}: {error}");
+                log::warn!("failed to evict mermaid cache entry {victim_key}.json: {error}");
             }
         }
     }
-    Ok(evicted_keys)
+    dimensions_dirty
 }
 
 pub(crate) fn clear_cache_dir(root: &Path) -> Result<(), String> {
-    let _guard = cache_write_lock()
+    let mut cache_map = cache_write_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache_map.remove(&canonical_root(root));
+    cache_map.remove(root);
     match fs::remove_dir_all(root) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

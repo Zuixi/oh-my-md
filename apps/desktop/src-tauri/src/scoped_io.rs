@@ -215,35 +215,68 @@ pub(crate) fn has_extension(target: &Path, allowed: &[&str]) -> bool {
         })
 }
 
-/// Writes `bytes` through a sibling tempfile and a rename, so a crash can never
-/// leave a half-written document behind. `crate::atomic_write` still resolves.
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum WriteDurability {
+    Durable,
+    Disposable,
+}
+
+fn atomic_write_impl(
+    path: &Path,
+    slices: &[&[u8]],
+    durability: WriteDurability,
+) -> Result<(), String> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|e| format!("failed to create temporary file: {e}"))?;
-    temporary
-        .write_all(bytes)
-        .map_err(|e| format!("failed to write temporary file: {e}"))?;
+    for slice in slices {
+        temporary
+            .as_file_mut()
+            .write_all(slice)
+            .map_err(|e| format!("failed to write temporary file: {e}"))?;
+    }
     temporary
         .flush()
         .map_err(|e| format!("failed to flush temporary file: {e}"))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|e| format!("failed to sync temporary file: {e}"))?;
+    if durability == WriteDurability::Durable {
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|e| format!("failed to sync temporary file: {e}"))?;
+    }
     replace_existing(temporary, path)
         .map_err(|e| format!("failed to atomically replace destination: {e}"))?;
-    // Durability (RUST-06): the rename is only durable once the parent directory
-    // entry is on disk. Best effort — a failure here must never fail a write
-    // that already landed, and Windows cannot open the directory at all.
-    #[cfg(not(windows))]
-    if let Ok(directory) = std::fs::File::open(parent) {
-        let _ = directory.sync_all();
+    if durability == WriteDurability::Durable {
+        // Durability (RUST-06): the rename is only durable once the parent directory
+        // entry is on disk. Best effort — a failure here must never fail a write
+        // that already landed, and Windows cannot open the directory at all.
+        #[cfg(not(windows))]
+        if let Ok(directory) = std::fs::File::open(parent) {
+            let _ = directory.sync_all();
+        }
     }
     Ok(())
+}
+
+/// Writes `bytes` through a sibling tempfile and a rename, so a crash can never
+/// leave a half-written document behind. `crate::atomic_write` still resolves.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write_slices(path, &[bytes])
+}
+
+/// Durable multi-slice atomic write without intermediate concatenation copies.
+pub(crate) fn atomic_write_slices(path: &Path, slices: &[&[u8]]) -> Result<(), String> {
+    atomic_write_impl(path, slices, WriteDurability::Durable)
+}
+
+/// Atomic write for disposable caches that self-heal on power loss.
+/// Guarantees non-torn cross-window reads via temp-file + rename while omitting
+/// expensive `sync_all()` barriers.
+pub(crate) fn atomic_write_disposable(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write_impl(path, &[bytes], WriteDurability::Disposable)
 }
 
 /// Returns io::Error (not a String) so callers that classify by `ErrorKind` —
@@ -515,6 +548,50 @@ mod tests {
 
         let error = read_custom_css_impl(&path_string(&fifo)).unwrap_err();
         assert!(error.contains("regular file"), "unexpected error: {error}");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn atomic_write_slices_writes_multiple_slices_and_replaces_without_temp_leftovers() {
+        let dir = tmp("slices");
+        let target = dir.join("draft.md");
+
+        atomic_write_slices(
+            &target,
+            &[
+                b"OMD-RECOVERY 1\n",
+                br#"{"path":null}"#,
+                b"\n",
+                b"hello ",
+                b"world",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "OMD-RECOVERY 1\n{\"path\":null}\nhello world"
+        );
+
+        // Overwrite with empty slice and regular slice leaves clean file and 1 dir entry.
+        atomic_write_slices(&target, &[b"".as_slice(), b"replaced".as_slice()]).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "replaced");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn atomic_write_disposable_writes_and_replaces_without_temp_leftovers() {
+        let dir = tmp("disposable");
+        let target = dir.join("entry.json");
+
+        atomic_write_disposable(&target, br#"{"v":1}"#).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"v":1}"#);
+
+        atomic_write_disposable(&target, br#"{"v":2}"#).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"v":2}"#);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
         fs::remove_dir_all(dir).ok();
     }
 }
