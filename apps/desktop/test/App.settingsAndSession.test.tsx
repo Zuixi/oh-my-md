@@ -150,7 +150,16 @@ describe("App Settings & Session Restore integration", () => {
 
     const view = harness.allEditors()[0].view
     await waitFor(() => {
-      expect(editor.setAutoPair).toHaveBeenCalledWith(view, saved.autoPair)
+      expect(view.dispatch).toHaveBeenCalledTimes(1)
+      expect(view.dispatch).toHaveBeenCalledWith({
+        effects: [
+          expect.objectContaining({
+            value: expect.objectContaining({
+              extension: expect.any(Array),
+            }),
+          }),
+        ],
+      })
     })
 
     // A tab opened later is constructed with the toggles already applied, and

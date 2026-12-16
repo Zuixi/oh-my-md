@@ -29,7 +29,7 @@ import type { UpdateCoordinator } from "./updateCoordinator"
 import type { DesktopServices } from "./desktopServices"
 import { reportSaveStateTransitions } from "./saveDiagnostics"
 import { rememberPath } from "./recents"
-import { emptyFileTree, type FileTreeModel } from "./fileTreeState"
+import { emptyFileTree, setChildren, type FileTreeModel, type TreeEntry } from "./fileTreeState"
 import type { DocumentMaterializer } from "./documentMaterializer"
 
 type LargeDocNoticeSetter = Parameters<typeof createEditorScalePolicyApplier>[0]["setNotice"]
@@ -58,6 +58,18 @@ export interface AppWorkspaceRuntimeInput {
   readonly onInspectMedia?: (target: MediaInspectTarget) => void
 }
 
+export interface RestoredFolderHandoff {
+  readonly primeRestoredFolder: (folder: string, entries: readonly TreeEntry[]) => void
+  readonly isPrimedFolder: (folder: string) => boolean
+  readonly clearPrimedFolder: () => void
+}
+
+const restoredFolderHandoffs = new WeakMap<Function, RestoredFolderHandoff>()
+
+export function restoredFolderHandoffFor(fn: Function): RestoredFolderHandoff | undefined {
+  return restoredFolderHandoffs.get(fn)
+}
+
 export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
   const {
     services,
@@ -81,8 +93,9 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     setOpeningProgress,
   } = input
 
-  const [treeModel, setTreeModel] = useState(emptyFileTree())
+  const [treeModel, setTreeModel] = useState(emptyFileTree)
   const treeModelRef = useRef(treeModel)
+  const primedFolderRef = useRef<string | null>(null)
   // Cross-render coordination state: the factory-built coordinators are rebuilt
   // per render, so de-duplication/in-flight sets must live in refs.
   const treeErrorSignaturesRef = useRef(new Map<string, string>())
@@ -119,6 +132,23 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     treeModelRef.current = next
     setTreeModel(next)
   }
+
+  const folderHandoff: RestoredFolderHandoff = {
+    primeRestoredFolder: (folder, entries) => {
+      primedFolderRef.current = folder
+      commitTree(setChildren(emptyFileTree(), folder, [...entries]))
+    },
+    isPrimedFolder: folder => {
+      if (primedFolderRef.current === folder) return true
+      primedFolderRef.current = null
+      return false
+    },
+    clearPrimedFolder: () => {
+      primedFolderRef.current = null
+    },
+  }
+  restoredFolderHandoffs.set(commitWorkspace, folderHandoff)
+  restoredFolderHandoffs.set(commitTree, folderHandoff)
 
   function commitNormalization(next: NormalizationByTab): void {
     store.setNormalizationByTab(next)

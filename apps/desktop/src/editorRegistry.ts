@@ -60,11 +60,22 @@ export interface EditorRegistry {
   readonly restoreScrollTop: (tabId: number) => void
   readonly views: () => ReadonlyMap<number, EditorView>
   readonly add: (tabId: number, view: EditorView) => void
-  /** Rebuilds an evicted tab into its mounted host, restoring caret + scroll. */
+  /** Rebuilds an evicted tab into its mounted host, restoring caret + scroll.
+   *  `onReusedState` runs only when a preserved `detachedState` is re-mounted
+   *  (fresh `create` already reads current settings). */
   readonly revive: (
     tabId: number,
     create: (host: HTMLDivElement, detachedDoc?: Text) => EditorView,
+    onReusedState?: (view: EditorView) => void,
   ) => EditorView | null
+  /** Defers revive while the target host is `hidden` so CodeMirror avoids
+   *  measuring into `display: none`; runs synchronously when already visible. */
+  readonly scheduleRevive: (
+    tabId: number,
+    run: () => (() => void) | undefined,
+  ) => "ran" | "deferred" | "skipped"
+  /** Executes a deferred revive once React clears `hidden` on `tabId`'s host. */
+  readonly flushPendingRevive: (tabId: number) => (() => void) | undefined
   /** Whether a tab's view was released and must be revived before use. */
   readonly isEvicted: (tabId: number) => boolean
   /**
@@ -95,6 +106,7 @@ export function createEditorRegistry(): EditorRegistry {
   const lastActivatedAt = new Map<number, number>()
   const scrollTops = new Map<number, number>()
   const evicted = new Map<number, EvictedViewState>()
+  const pendingRevives = new Map<number, () => (() => void) | undefined>()
   let activationClock = 0
   let activeViewId: number | null = null
 
@@ -154,14 +166,16 @@ export function createEditorRegistry(): EditorRegistry {
     restoreScrollTop,
     views: () => views,
     add: (tabId, view) => {
+      pendingRevives.delete(tabId)
       views.set(tabId, view)
       touch(tabId)
     },
-    revive: (tabId, create) => {
+    revive: (tabId, create, onReusedState) => {
       const host = hosts.get(tabId)
       if (!host) return null
       const state = evicted.get(tabId)
       evicted.delete(tabId)
+      pendingRevives.delete(tabId)
       if (state) scrollTops.set(tabId, state.scrollTop)
       if (state?.detachedState) {
         // Re-mount the preserved state directly: it already carries the tab's
@@ -174,6 +188,7 @@ export function createEditorRegistry(): EditorRegistry {
         views.set(tabId, view)
         touch(tabId)
         if (view.scrollDOM) view.scrollDOM.scrollTop = state.scrollTop
+        onReusedState?.(view)
         return view
       }
       const view = create(host, state?.detachedDoc)
@@ -181,6 +196,27 @@ export function createEditorRegistry(): EditorRegistry {
       touch(tabId)
       if (state) restore(view, state)
       return view
+    },
+    scheduleRevive: (tabId, run) => {
+      if (!evicted.has(tabId)) return "skipped"
+      const host = hosts.get(tabId)
+      if (!host) return "skipped"
+      pendingRevives.delete(tabId)
+      if (!host.hidden) {
+        const afterScroll = run()
+        afterScroll?.()
+        return "ran"
+      }
+      pendingRevives.set(tabId, run)
+      activeViewId = null
+      return "deferred"
+    },
+    flushPendingRevive: tabId => {
+      const run = pendingRevives.get(tabId)
+      if (!run) return undefined
+      pendingRevives.delete(tabId)
+      if (!hosts.get(tabId)) return undefined
+      return run()
     },
     isEvicted: tabId => evicted.has(tabId),
     discardDetachedState: tabId => {
@@ -191,6 +227,7 @@ export function createEditorRegistry(): EditorRegistry {
     },
     destroy: tabId => {
       if (activeViewId === tabId) activeViewId = null
+      pendingRevives.delete(tabId)
       const view = views.get(tabId)
       if (view) view.destroy()
       views.delete(tabId)
@@ -204,6 +241,7 @@ export function createEditorRegistry(): EditorRegistry {
       lastActivatedAt.clear()
       scrollTops.clear()
       evicted.clear()
+      pendingRevives.clear()
       activeViewId = null
     },
     evictOverBudget: ({ activeTabId, isEvictable, needsFlush, flush, maxLiveViews }) => {

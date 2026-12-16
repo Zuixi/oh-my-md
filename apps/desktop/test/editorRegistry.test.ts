@@ -404,3 +404,67 @@ describe("editor registry scrollTop persistence across tab hides and eviction", 
     expect(() => registry.restoreScrollTop(1)).not.toThrow()
   })
 })
+
+describe("editor registry settings catch-up and deferred revive", () => {
+  it("invokes onReusedState only when re-mounting detachedState, not on fresh create", () => {
+    const registry = createEditorRegistry()
+    const host1 = fakeHost()
+    const host2 = fakeHost()
+    registry.bindHost(1, host1)
+    registry.bindHost(2, host2)
+    registry.add(1, fakeView("active").view)
+    registry.add(2, realView(host2, "preserved"))
+
+    registry.evictOverBudget({
+      activeTabId: 1,
+      isEvictable: () => true,
+      flush: vi.fn(),
+      maxLiveViews: 1,
+    })
+    expect(registry.isEvicted(2)).toBe(true)
+
+    const onReused = vi.fn()
+    const revivedFromState = registry.revive(2, () => fakeView("unused").view, onReused)
+    expect(onReused).toHaveBeenCalledTimes(1)
+    expect(onReused).toHaveBeenCalledWith(revivedFromState)
+
+    // Evict again, drop detachedState, and verify onReusedState is skipped for fresh create.
+    registry.evictOverBudget({
+      activeTabId: 1,
+      isEvictable: () => true,
+      flush: vi.fn(),
+      maxLiveViews: 1,
+    })
+    registry.discardDetachedState(2)
+    const onFresh = vi.fn()
+    registry.revive(2, () => fakeView("fresh").view, onFresh)
+    expect(onFresh).not.toHaveBeenCalled()
+  })
+
+  it("defers scheduleRevive while host is hidden until flushPendingRevive runs", () => {
+    const registry = createEditorRegistry()
+    const host1 = fakeHost()
+    const host2 = fakeHost()
+    host2.hidden = true
+    registry.bindHost(1, host1)
+    registry.bindHost(2, host2)
+    registry.add(1, fakeView("one").view)
+    registry.add(2, fakeView("two").view)
+    registry.setActiveView(1)
+    registry.evictOverBudget({
+      activeTabId: 1,
+      isEvictable: () => true,
+      flush: vi.fn(),
+      maxLiveViews: 1,
+    })
+
+    const run = vi.fn(() => undefined)
+    expect(registry.scheduleRevive(2, run)).toBe("deferred")
+    expect(run).not.toHaveBeenCalled()
+    expect(registry.getActiveView()).toBeNull()
+
+    host2.hidden = false
+    registry.flushPendingRevive(2)
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+})

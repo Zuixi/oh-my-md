@@ -10,6 +10,7 @@ import type { DesktopServices } from "./desktopServices"
 import type { EditorSession } from "./session"
 import { sessionContentLoaded, sessionPath } from "./session"
 import { emptyFileTree, setChildren, type FileTreeModel, type TreeEntry } from "./fileTreeState"
+import { restoredFolderHandoffFor } from "./useAppWorkspaceRuntime"
 import { pathWithinDir } from "./workspace"
 
 export interface WorkspaceTreeActions {
@@ -50,10 +51,19 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
   // Share one authorization promise per folder so `listDir` and `watchPaths`
   // both wait for `allowWorkspaceDir` without issuing duplicate IPC calls.
   const folderAuthRef = useRef<FolderAuthEntry | null>(null)
+  const prevServicesRef = useRef(services)
 
   const ensureFolderAuthorized = (targetFolder: string): Promise<void> => {
     const cached = folderAuthRef.current
     if (cached?.folder === targetFolder) return cached.ready
+    if (
+      prevServicesRef.current === services
+      && restoredFolderHandoffFor(latest.current.commitTree)?.isPrimedFolder(targetFolder)
+    ) {
+      const entry: FolderAuthEntry = { folder: targetFolder, ready: Promise.resolve() }
+      folderAuthRef.current = entry
+      return entry.ready
+    }
     const entry: FolderAuthEntry = {
       folder: targetFolder,
       // A rejected grant must not stay cached: keeping it would both hide the
@@ -88,7 +98,22 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
   }
 
   useEffect(() => {
-    if (!folder || !services.listDir) return
+    const handoff = restoredFolderHandoffFor(latest.current.commitTree)
+    const sameServices = prevServicesRef.current === services
+    prevServicesRef.current = services
+    if (!folder) {
+      handoff?.clearPrimedFolder()
+      folderAuthRef.current = null
+      return
+    }
+    if (!services.listDir) return
+    if (sameServices && handoff?.isPrimedFolder(folder)) {
+      if (folderAuthRef.current?.folder !== folder) {
+        folderAuthRef.current = { folder, ready: Promise.resolve() }
+      }
+      latest.current.treeActions.clearTreeError(folder)
+      return
+    }
     let cancelled = false
     const listDir = services.listDir
     latest.current.commitTree(emptyFileTree())

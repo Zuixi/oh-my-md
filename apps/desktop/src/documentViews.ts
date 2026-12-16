@@ -12,7 +12,7 @@ import type { EditorView } from "@codemirror/view"
 import type { ChangeDesc, Text } from "@codemirror/state"
 import type { MediaInspectTarget } from "@omd/engine"
 import {
-  createEditor, resetEditorDocument, setEditorAutoPair, setEditorSpellcheck, setEditorTabSize,
+  applyEditorSettings, createEditor, resetEditorDocument,
   type CreateEditorOptions, type EditorDocumentUpdate,
 } from "./Editor"
 import type { EditorStatusStore } from "./editorStatusStore"
@@ -267,9 +267,11 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     const settings = deps.getSettings()
     // Fake views created by unit tests may reject these reconfigurations.
     try {
-      setEditorSpellcheck(view, settings.spellcheck)
-      setEditorAutoPair(view, settings.autoPair)
-      setEditorTabSize(view, settings.tabSize)
+      applyEditorSettings(view, {
+        spellcheck: settings.spellcheck,
+        autoPair: settings.autoPair,
+        tabSize: settings.tabSize,
+      })
     } catch {
       /* a view without the settings compartments (test doubles) */
     }

@@ -93,8 +93,12 @@ export function useShellEffects(host: ShellEffectsHost): void {
 
   // Restore the active tab's scrollTop after React clears `hidden` on its host;
   // browsers clamp scrollTop to 0 while an ancestor is `display: none`.
+  // Any deferred revive runs first so its EditorView mounts into the unhidden host,
+  // followed by scroll restoration and pending jump/focus.
   useLayoutEffect(() => {
+    const afterScroll = registry.flushPendingRevive?.(activeTabId)
     registry.restoreScrollTop(activeTabId)
+    afterScroll?.()
   }, [activeTabId, registry])
 
   // Mirror the active tab's editor mode into React so the native View menu can

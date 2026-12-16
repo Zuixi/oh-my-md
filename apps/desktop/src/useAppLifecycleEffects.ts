@@ -12,7 +12,9 @@ import { dirtyRecoveryKeysFor, installSessionFlush } from "./appSessionFlush"
 import { extractSessionState } from "./sessionRestore"
 import type { DocumentStore } from "./documentStore"
 import type { EditorRegistry } from "./editorRegistry"
-import type { DocumentViews } from "./documentViews"
+import { forEachLiveView, type DocumentViews } from "./documentViews"
+import { applyEditorSettings } from "./Editor"
+import { restoredFolderHandoffFor } from "./useAppWorkspaceRuntime"
 import type { TabLifecycle } from "./appTabs"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
 import { errorMessage, type DesktopServices } from "./desktopServices"
@@ -117,11 +119,15 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
           applySpellcheck: host.applySpellcheck,
           applyAutoPair: host.applyAutoPair,
           applyTabSize: host.applyTabSize,
+          applyEditorSettings: update => forEachLiveView(host.registry, view => applyEditorSettings(view, update)),
           getSettingsState: host.getSettings,
           commitSettings: host.commitSettings,
           commitTheme: host.commitTheme,
           getWorkspace: () => store.getWorkspace(),
           commitWorkspace: host.commitWorkspace,
+          commitRestoredFolder: (folder, entries) => {
+            restoredFolderHandoffFor(host.commitWorkspace)?.primeRestoredFolder(folder, entries)
+          },
           getContents: tabId => store.getTabDoc(tabId),
           setContents: (tabId, contents) => store.setTabDoc(tabId, contents),
           resetTabDocument: (session, contents) => views.resetTabDocument(session, contents),
@@ -130,20 +136,31 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
           syncDoc: views.syncDoc,
           onSettingsLoadFailed: () => { settingsLoadedOk = false },
         }
-        let initial: UserSettings
-        let settled = false
-        try {
-          initial = await loadInitialSettings(sessionInit)
-          settled = true
-        } finally {
-          settingsLoadedRef.current?.resolve(settled && settingsLoadedOk)
+        const loadSettings = async (): Promise<UserSettings> => {
+          let settled = false
+          try {
+            const loaded = await loadInitialSettings(sessionInit)
+            settled = true
+            return loaded
+          } finally {
+            settingsLoadedRef.current?.resolve(settled && settingsLoadedOk)
+          }
         }
+        const pendingOpenPromise = Promise.resolve(services.takePendingOpenFiles?.() ?? [])
+        const prefetchedSessionPromise = pendingOpenPromise.then(files =>
+          files.length === 0 ? (services.getSessionState?.() ?? null) : null,
+        )
+        // Guard against unhandled rejection while Promise.all still awaits settings.
+        void prefetchedSessionPromise.catch(() => undefined)
+        const [initial, pendingOpen] = await Promise.all([
+          loadSettings(),
+          pendingOpenPromise,
+        ])
         if (host.mountedRef.current) host.setThemeSyncReady()
         if (!localeInitRef.current) {
           localeInitRef.current = true
           initLocale(initial.locale, locale => { void services.setMenuLocale?.(locale) })
         }
-        const pendingOpen = await services.takePendingOpenFiles?.() ?? []
         // A launch request supersedes the shard, so nothing is claimed and any
         // leftover Hot Exit drafts fall through to the crash-recovery prompt.
         let claimedRecoveryKeys: ReadonlySet<string> = new Set()
@@ -152,7 +169,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
         } else {
           // Session shards are per-window (get_session_state resolves the
           // calling webview), so EVERY window consults its own shard here.
-          claimedRecoveryKeys = await restoreSavedSession(sessionInit)
+          claimedRecoveryKeys = await restoreSavedSession(sessionInit, prefetchedSessionPromise)
         }
         // Draft recovery is app-global and main-gated: every unclaimed record is
         // offered after the shard/open requests have settled.
