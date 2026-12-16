@@ -7,7 +7,7 @@ export type ResolveSrc = (src: string) => string
 function renderCellContainer(
   parent: HTMLElement,
   tag: string,
-  children: CellNode[],
+  children: readonly CellNode[],
   resolveSrc?: ResolveSrc,
 ): void {
   const el = document.createElement(tag)

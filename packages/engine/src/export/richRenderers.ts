@@ -44,11 +44,12 @@ export async function renderMermaidHtml(
 }
 
 export async function renderCodeHtml(src: string, lang: string, title = ""): Promise<string> {
-  const { resolveCodeLanguage, highlightCodeForExport } = await import("./shikiExport")
+  const { resolveCodeLanguage } = await import("../shiki/languages")
   const canonical = resolveCodeLanguage(lang)
   let pre = `<pre><code>${escapeHtml(src)}</code></pre>`
   if (canonical) {
     try {
+      const { highlightCodeForExport } = await import("../shiki/service")
       pre = await highlightCodeForExport(src, canonical)
     } catch {
       pre = `<pre><code>${escapeHtml(src)}</code></pre>`

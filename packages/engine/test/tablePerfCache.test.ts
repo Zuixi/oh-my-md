@@ -7,7 +7,12 @@ import { editorExtensions, setBlockRenderBudget } from "../src/index"
 import { measureBlockWidget } from "../src/decorations/widgetMeasure"
 import { TableWidget } from "../src/decorations/widgets/table"
 import { renderTableCellContent, tableCellAt } from "../src/decorations/widgets/tableCell"
-import { cellLanguage, parseCell } from "../src/parse/cell"
+import { cellLanguage, MAX_CACHED_CELL_CHARS, parseCell } from "../src/parse/cell"
+import {
+  MAX_CACHED_COMPLEX_TABLE_CHARS,
+  MAX_CACHED_COMPLEX_TABLE_REJECT_CHARS,
+  parseComplexTableBlock,
+} from "../src/parse/complexTable"
 import { tableDataFromNode } from "../src/tables/model"
 import { syntaxTree } from "@codemirror/language"
 
@@ -81,6 +86,80 @@ describe("parseCell bounded LRU cache", () => {
       const a2 = parseCell(src, { resolveReference: resolverA })
       expect(a2).toBe(a1)
       expect(parseSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      parseSpy.mockRestore()
+    }
+  })
+
+  it("skips caching oversized cells without evicting normal cached cells and bounds retained chars", () => {
+    const parseSpy = vi.spyOn(cellLanguage().parser, "parse")
+    const resolver = () => null
+    const small = "**small_cache_survivor**"
+    const oversized = "x".repeat(MAX_CACHED_CELL_CHARS + 1)
+    try {
+      const smallFirst = parseCell(small, { resolveReference: resolver })
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+
+      // Oversized cell parses on demand both times and never evicts `small`.
+      const big1 = parseCell(oversized, { resolveReference: resolver })
+      const big2 = parseCell(oversized, { resolveReference: resolver })
+      expect(big2).not.toBe(big1)
+      expect(parseSpy).toHaveBeenCalledTimes(3)
+
+      const smallSecond = parseCell(small, { resolveReference: resolver })
+      expect(smallSecond).toBe(smallFirst)
+      expect(parseSpy).toHaveBeenCalledTimes(3)
+
+      // Character-weighted budget evicts early large-but-cacheable cells well before 1024 entries.
+      const chunkLen = MAX_CACHED_CELL_CHARS - 20
+      const firstLarge = `first_${"a".repeat(chunkLen)}`
+      parseCell(firstLarge, { resolveReference: resolver })
+      const callsAfterFirstLarge = parseSpy.mock.calls.length
+      for (let i = 0; i < 80; i++) {
+        parseCell(`bulk_${i}_${"b".repeat(chunkLen)}`, { resolveReference: resolver })
+      }
+      const callsBeforeProbe = parseSpy.mock.calls.length
+      parseCell(firstLarge, { resolveReference: resolver })
+      expect(parseSpy.mock.calls.length).toBe(callsBeforeProbe + 1)
+      expect(callsBeforeProbe - callsAfterFirstLarge).toBe(80)
+    } finally {
+      parseSpy.mockRestore()
+    }
+  })
+})
+
+describe("parseComplexTableBlock char-weighted cache and prototype safety", () => {
+  it("caches normal valid tables, skips caching oversized rejections, and rejects prototype tags", () => {
+    const parseSpy = vi.spyOn(DOMParser.prototype, "parseFromString")
+    const valid = "<table>\n<tbody>\n<tr><td>cache_valid_probe</td></tr>\n</tbody>\n</table>"
+    const oversizedReject = `<table>\n<tbody>\n<tr><td onclick="x">${"r".repeat(MAX_CACHED_COMPLEX_TABLE_REJECT_CHARS + 1)}</td></tr>\n</tbody>\n</table>`
+    const oversizedValid = `<table>\n<tbody>\n<tr><td>${"v".repeat(MAX_CACHED_COMPLEX_TABLE_CHARS + 1)}</td></tr>\n</tbody>\n</table>`
+    const protoTag = "<table>\n<tbody>\n<tr><td><constructor>x</constructor></td></tr>\n</tbody>\n</table>"
+    try {
+      const m1 = parseComplexTableBlock(valid)
+      const m2 = parseComplexTableBlock(valid)
+      expect(m1).not.toBeNull()
+      expect(m2).toBe(m1)
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+
+      // Oversized rejected table is never cached and does not evict `valid`.
+      expect(parseComplexTableBlock(oversizedReject)).toBeNull()
+      expect(parseComplexTableBlock(oversizedReject)).toBeNull()
+      expect(parseSpy).toHaveBeenCalledTimes(3)
+
+      // Oversized valid table is parsed on demand without being cached.
+      const big1 = parseComplexTableBlock(oversizedValid)
+      const big2 = parseComplexTableBlock(oversizedValid)
+      expect(big1).not.toBeNull()
+      expect(big2).not.toBe(big1)
+      expect(parseSpy).toHaveBeenCalledTimes(5)
+
+      // `valid` is still cached.
+      expect(parseComplexTableBlock(valid)).toBe(m1)
+      expect(parseSpy).toHaveBeenCalledTimes(5)
+
+      // Prototype property name tags fail closed.
+      expect(parseComplexTableBlock(protoTag)).toBeNull()
     } finally {
       parseSpy.mockRestore()
     }

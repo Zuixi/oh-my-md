@@ -18,30 +18,29 @@ export interface CellParseOptions {
   pipeEscapes?: "markdown" | "gfm-table"
 }
 
-// 表格 cell 内容的渲染 AST：由引擎自有的 markdown parser 解析单个 cell（单行）
-// 得到，DOM 渲染（decorations/widgets/table.ts）和 HTML 导出（export/html.ts）
-// 都只消费这份 AST，保证预览与导出语义一致，且不重复实现 Markdown 语法识别。
+// Table cell rendering AST parsed by the engine's Markdown parser and shared by
+// live preview (decorations/widgets/tableCell.ts) and HTML export (export/tableHtml.ts).
 export type CellNode =
-  | { type: "text"; text: string }
-  | { type: "code"; text: string }
-  | { type: "math"; text: string }
-  | { type: "em"; children: CellNode[] }
-  | { type: "strong"; children: CellNode[] }
-  | { type: "del"; children: CellNode[] }
-  | { type: "mark"; children: CellNode[] }
-  | { type: "underline"; children: CellNode[] }
-  | { type: "kbd"; children: CellNode[] }
-  | { type: "sub"; children: CellNode[] }
-  | { type: "sup"; children: CellNode[] }
-  | { type: "link"; href: string; title: string | null; children: CellNode[] }
-  | { type: "image"; src: string; alt: string; title: string | null }
-  | { type: "br" }
-  | { type: "hr" }
-  | { type: "ul"; children: CellNode[] }
-  | { type: "ol"; children: CellNode[] }
-  | { type: "li"; children: CellNode[] }
-  | { type: "blockquote"; children: CellNode[] }
-  | { type: "pre"; text: string }
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "code"; readonly text: string }
+  | { readonly type: "math"; readonly text: string }
+  | { readonly type: "em"; readonly children: readonly CellNode[] }
+  | { readonly type: "strong"; readonly children: readonly CellNode[] }
+  | { readonly type: "del"; readonly children: readonly CellNode[] }
+  | { readonly type: "mark"; readonly children: readonly CellNode[] }
+  | { readonly type: "underline"; readonly children: readonly CellNode[] }
+  | { readonly type: "kbd"; readonly children: readonly CellNode[] }
+  | { readonly type: "sub"; readonly children: readonly CellNode[] }
+  | { readonly type: "sup"; readonly children: readonly CellNode[] }
+  | { readonly type: "link"; readonly href: string; readonly title: string | null; readonly children: readonly CellNode[] }
+  | { readonly type: "image"; readonly src: string; readonly alt: string; readonly title: string | null }
+  | { readonly type: "br" }
+  | { readonly type: "hr" }
+  | { readonly type: "ul"; readonly children: readonly CellNode[] }
+  | { readonly type: "ol"; readonly children: readonly CellNode[] }
+  | { readonly type: "li"; readonly children: readonly CellNode[] }
+  | { readonly type: "blockquote"; readonly children: readonly CellNode[] }
+  | { readonly type: "pre"; readonly text: string }
 
 let language: Language | null = null
 
@@ -98,10 +97,18 @@ function betweenMarks(node: SyntaxNode, src: string, markName: string): string {
 }
 
 function trimOuterText(nodes: CellNode[]): CellNode[] {
+  if (nodes.length === 0) return nodes
   const first = nodes[0]
-  if (first?.type === "text") first.text = first.text.replace(/^[ \t]+/, "")
-  const last = nodes[nodes.length - 1]
-  if (last?.type === "text" && last !== first) last.text = last.text.replace(/[ \t]+$/, "")
+  if (first.type === "text") {
+    nodes[0] = { type: "text", text: first.text.replace(/^[ \t]+/, "") }
+  }
+  if (nodes.length > 1) {
+    const lastIdx = nodes.length - 1
+    const last = nodes[lastIdx]
+    if (last.type === "text") {
+      nodes[lastIdx] = { type: "text", text: last.text.replace(/[ \t]+$/, "") }
+    }
+  }
   return nodes
 }
 
@@ -211,10 +218,17 @@ function cellChildren(
 }
 
 const CELL_CACHE_MAX_ENTRIES = 1024
-const CELL_CACHE_MAX_NODES = 16_384
+const CELL_CACHE_MAX_CHARS = 262_144
+export const MAX_CACHED_CELL_CHARS = 4_096
+const EMPTY_CELL_NODES: readonly CellNode[] = Object.freeze([])
+
+interface CachedCellEntry {
+  readonly nodes: readonly CellNode[]
+  readonly weight: number
+}
 
 type ResolveReference = NonNullable<CellParseOptions["resolveReference"]>
-type CellParseCache = BoundedLru<string, CellNode[]>
+type CellParseCache = BoundedLru<string, CachedCellEntry>
 
 function countCellNodes(nodes: readonly CellNode[]): number {
   let count = 0
@@ -228,8 +242,8 @@ function countCellNodes(nodes: readonly CellNode[]): number {
 function createCellCache(): CellParseCache {
   return new BoundedLru({
     maxEntries: CELL_CACHE_MAX_ENTRIES,
-    maxSize: CELL_CACHE_MAX_NODES,
-    sizeOf: nodes => Math.max(1, countCellNodes(nodes)),
+    maxSize: CELL_CACHE_MAX_CHARS,
+    sizeOf: entry => entry.weight,
   })
 }
 
@@ -246,17 +260,23 @@ function cellCacheFor(resolveReference?: ResolveReference): CellParseCache {
   return cache
 }
 
-export function parseCell(source: string, options?: CellParseOptions): CellNode[] {
-  if (!source) return []
-  const cache = cellCacheFor(options?.resolveReference)
-  const key = `${options?.pipeEscapes ?? "markdown"}\0${source}`
-  const cached = cache.get(key)
-  if (cached !== undefined) return cached
+export function parseCell(source: string, options?: CellParseOptions): readonly CellNode[] {
+  if (!source) return EMPTY_CELL_NODES
+  const cacheable = source.length <= MAX_CACHED_CELL_CHARS
+  const cache = cacheable ? cellCacheFor(options?.resolveReference) : null
+  const key = cacheable ? `${options?.pipeEscapes ?? "markdown"}\0${source}` : ""
+  if (cache) {
+    const cached = cache.get(key)
+    if (cached !== undefined) return cached.nodes
+  }
   const nodes = cellChildren(
     cellLanguage().parser.parse(source).topNode,
     source,
     cellContext(source, options),
   )
-  cache.set(key, nodes)
+  if (cache) {
+    const weight = Math.max(1, source.length, countCellNodes(nodes))
+    cache.set(key, { nodes, weight })
+  }
   return nodes
 }
