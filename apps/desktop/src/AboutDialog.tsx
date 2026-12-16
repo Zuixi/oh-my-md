@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react"
 import appIcon from "./assets/app-icon.png"
-import { PROJECT_URL, REPO_SLUG } from "./constants"
+import {
+  AUTHOR_NAME,
+  AUTHOR_URL,
+  COPYRIGHT_NOTICE,
+  LICENSE_NAME,
+  LICENSE_URL,
+  PROJECT_URL,
+  REPO_SLUG,
+} from "./constants"
 import { currentPlatform } from "./platform"
 import { useT } from "./i18n"
 import { Dialog } from "./Dialog"
@@ -9,7 +17,9 @@ import type { DesktopServices } from "./desktopServices"
 /**
  * About dialog for the in-app Help menu (macOS uses the native app menu, which
  * receives the same icon/version/build metadata from Rust). Version and build
- * date come from Tauri commands so the dialog cannot drift from the binary.
+ * date come from Tauri commands so the dialog cannot drift from the binary;
+ * author, copyright and license come from `constants.ts`, drift-guarded against
+ * `build_info.rs` and `tauri.conf.json`.
  *
  * Focus trap, fixed positioning and Escape belong to `Dialog`; this component
  * only renders the content.
@@ -59,9 +69,24 @@ export function AboutDialog(props: {
         <button
           type="button"
           className="about-link"
+          onClick={() => { void props.services.openExternal?.(AUTHOR_URL) }}
+        >
+          {t("about.author", { author: AUTHOR_NAME })}
+        </button>
+        <button
+          type="button"
+          className="about-link"
           onClick={() => { void props.services.openExternal?.(PROJECT_URL) }}
         >
           github.com/{REPO_SLUG}
+        </button>
+        <p className="about-copyright">{COPYRIGHT_NOTICE}</p>
+        <button
+          type="button"
+          className="about-link"
+          onClick={() => { void props.services.openExternal?.(LICENSE_URL) }}
+        >
+          {t("about.license", { license: LICENSE_NAME })}
         </button>
       </div>
       <div className="about-actions">

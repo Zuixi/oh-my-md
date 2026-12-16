@@ -434,6 +434,7 @@ Live Preview 打开含跳号有序列表（如 `1.` / `3.` / `7.`）时会改写
 ## 可访问性与键盘（A11Y / UX-01，2026-11）
 
 - [ ] **对话框焦点**：依次打开 Settings / About / 版本历史 / 命令面板（⌘⇧P）/ Quick Open（⌘P）→ 焦点落在对话框内第一个可操作控件；Tab 与 Shift+Tab 只在对话框内循环（命令面板/Quick Open 的 Tab 停在输入框，不逐行走 200 项）。
+- [ ] **About author metadata**: the About dialog shows the author (en "Made by Qing Zee" / zh "作者：Qing Zee"), the copyright line and "Licensed under Apache-2.0" below version/platform; the author, repository and license links open the profile, the repository and `LICENSE` respectively.
 - [ ] **焦点归还**：Esc 关闭对话框后焦点回到打开它的控件（顶栏齿轮、菜单触发的对话框回到原焦点；面板回到编辑器）。
 - [ ] **背景 inert**：对话框打开时点击/用 VoiceOver 浏览顶栏与侧边栏无反应（元素带 `inert`）；关闭后立即恢复。
 - [ ] **Escape 优先级**：设置里打开字体选择器时按 Esc 只收下拉（对话框不关）；再按 Esc 才关对话框。

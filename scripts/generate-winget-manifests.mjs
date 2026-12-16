@@ -79,8 +79,11 @@ export function buildWingetManifests({
     "- Windows.Desktop",
     "InstallerType: nullsoft",
     "Scope: user",
-    "InstallerSwitches:",
-    "  SilentWithProgress: /P",
+    // Do not override SilentWithProgress to /P: Tauri's NSIS template calls
+    // MUI_LANGDLL_DISPLAY unconditionally in .onInit when displayLanguageSelector
+    // is enabled, which blocks /P on a clean machine waiting for language input.
+    // Omitting InstallerSwitches lets WinGet use nullsoft's default /S for both
+    // Silent and SilentWithProgress (which also activates our exit-1603 MSI guard).
     "ExpectedReturnCodes:",
     "- InstallerReturnCode: 1603",
     "  ReturnResponse: custom",

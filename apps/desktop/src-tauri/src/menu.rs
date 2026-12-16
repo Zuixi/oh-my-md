@@ -348,18 +348,16 @@ fn app_submenu<R: Runtime, M: Manager<R>>(app: &M, l: &MenuLabels) -> tauri::Res
     // is the full-resolution bundle icon. `default_window_icon()` would be the
     // first PNG in `bundle.icon` (32x32) and visibly soft.
     let package = app.package_info();
-    let build_year = crate::build_info::BUILD_DATE
-        .split('-')
-        .next()
-        .unwrap_or("2026");
     let metadata = AboutMetadata {
         name: Some(package.name.clone()),
         version: Some(package.version.to_string()),
-        copyright: Some(format!("© {build_year} oh-my-md Contributors")),
+        copyright: Some(crate::build_info::copyright_line()),
         credits: Some(format!(
-            "{} {}\n{PROJECT_URL}",
+            "{} {}\n{}\n{PROJECT_URL}\n{}",
             l.build,
-            crate::build_info::BUILD_DATE
+            crate::build_info::BUILD_DATE,
+            crate::build_info::AUTHOR_NAME,
+            crate::build_info::LICENSE_NAME
         )),
         ..Default::default()
     };

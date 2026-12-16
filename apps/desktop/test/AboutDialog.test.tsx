@@ -1,7 +1,15 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { AboutDialog } from "../src/AboutDialog"
-import { PROJECT_URL, REPO_SLUG } from "../src/constants"
+import {
+  AUTHOR_NAME,
+  AUTHOR_URL,
+  COPYRIGHT_NOTICE,
+  LICENSE_NAME,
+  LICENSE_URL,
+  PROJECT_URL,
+  REPO_SLUG,
+} from "../src/constants"
 import type { DesktopServices } from "../src/desktopServices"
 import { initLocale } from "../src/i18n"
 
@@ -27,7 +35,26 @@ describe("AboutDialog", () => {
     expect(await screen.findByText("Version 0.1.5")).toBeTruthy()
     expect(await screen.findByText("Built 2026-11-24")).toBeTruthy()
     expect(screen.getByRole("button", { name: `github.com/${REPO_SLUG}` })).toBeTruthy()
+    expect(screen.getByRole("button", { name: `Made by ${AUTHOR_NAME}` })).toBeTruthy()
+    expect(screen.getByText(COPYRIGHT_NOTICE)).toBeTruthy()
+    expect(screen.getByRole("button", { name: `Licensed under ${LICENSE_NAME}` })).toBeTruthy()
     expect(screen.getByRole("button", { name: "Close" })).toBe(document.activeElement)
+  })
+
+  it("opens the author profile and the license", () => {
+    const openExternal = vi.fn(async () => {})
+    render(
+      <AboutDialog
+        isOpen={true}
+        services={makeServices({ openExternal })}
+        onClose={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: `Made by ${AUTHOR_NAME}` }))
+    expect(openExternal).toHaveBeenCalledWith(AUTHOR_URL)
+    fireEvent.click(screen.getByRole("button", { name: `Licensed under ${LICENSE_NAME}` }))
+    expect(openExternal).toHaveBeenCalledWith(LICENSE_URL)
   })
 
   it("opens the project page through the external opener", () => {

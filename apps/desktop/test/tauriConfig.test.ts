@@ -167,13 +167,29 @@ describe("Tauri frontend security configuration", () => {
 
   it("ships bundle metadata every installer format needs", () => {
     // `publisher` and `shortDescription` land in the NSIS/MSI/deb/rpm metadata;
+    // `copyright` becomes the Windows exe LegalCopyright and the macOS bundle
+    // copyright; `homepage`/`license` feed the AppImage and desktop entries;
     // `category` is the macOS App Store category and the freedesktop section.
     // `tauri::generate_context!()` rejects an unknown category at build time.
     const config = readJson("../src-tauri/tauri.conf.json") as {
-      bundle: { publisher?: string; category?: string; shortDescription?: string }
+      bundle: {
+        publisher?: string
+        copyright?: string
+        homepage?: string
+        license?: string
+        longDescription?: string
+        category?: string
+        shortDescription?: string
+      }
     }
 
-    expect(config.bundle.publisher).toBe("oh-my-md Contributors")
+    expect(config.bundle.publisher).toBe("Qing Zee")
+    expect(config.bundle.copyright).toBe(
+      "Copyright © 2026 Qing Zee and the oh-my-md contributors",
+    )
+    expect(config.bundle.homepage).toBe("https://github.com/Zuixi/oh-my-md")
+    expect(config.bundle.license).toBe("Apache-2.0")
+    expect(config.bundle.longDescription).toContain("Markdown editor")
     expect(config.bundle.category).toBe("DeveloperTool")
     expect(config.bundle.shortDescription).toBe("Fast, source-faithful Markdown editor")
   })

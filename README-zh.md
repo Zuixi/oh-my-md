@@ -201,4 +201,4 @@ pnpm dev        # 启动应用
 
 ## 许可证
 
-[Apache-2.0](./LICENSE)
+[Apache-2.0](./LICENSE) © 2026 [Qing Zee](https://github.com/Zuixi) 与 oh-my-md 贡献者

@@ -263,6 +263,8 @@ export const en: Record<string, string> = {
   "about.platform.macos": "macOS",
   "about.platform.windows": "Windows",
   "about.platform.linux": "Linux",
+  "about.author": "Made by {author}",
+  "about.license": "Licensed under {license}",
   "about.close": "Close",
 
   "sidebar.files": "Files",

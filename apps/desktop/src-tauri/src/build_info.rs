@@ -2,9 +2,30 @@
 //!
 //! `build.rs` emits `OMD_BUILD_DATE`; every reader goes through this module so
 //! the in-app dialog and the native macOS panel cannot disagree.
+//!
+//! The author/copyright constants mirror `apps/desktop/src/constants.ts` and
+//! `tauri.conf.json`; `test/crossLayerConstants.test.ts` fails when they drift.
 
 /// UTC date (`YYYY-MM-DD`) of the build that produced this binary.
 pub const BUILD_DATE: &str = env!("OMD_BUILD_DATE");
+
+/// Project author, shown by the native macOS About panel.
+pub const AUTHOR_NAME: &str = "Qing Zee";
+
+/// Copyright holder written into the About panels and the bundle metadata.
+pub const COPYRIGHT_HOLDER: &str = "Qing Zee and the oh-my-md contributors";
+
+/// SPDX identifier of the shipped license.
+pub const LICENSE_NAME: &str = "Apache-2.0";
+
+/// Returns `© <build year> <holder>`.
+///
+/// The year follows the build date, so a release cut in a new year does not
+/// keep describing itself with the previous year's copyright.
+pub fn copyright_line() -> String {
+    let year = BUILD_DATE.split('-').next().unwrap_or("2026");
+    format!("© {year} {COPYRIGHT_HOLDER}")
+}
 
 /// Returns the build date to the About dialog.
 #[tauri::command]
@@ -30,5 +51,19 @@ mod tests {
             "month out of range: {BUILD_DATE}"
         );
         assert!((1..=31).contains(&day), "day out of range: {BUILD_DATE}");
+    }
+
+    #[test]
+    fn copyright_line_names_the_author_and_uses_the_build_year() {
+        let line = copyright_line();
+        assert_eq!(
+            line,
+            format!(
+                "© {} {COPYRIGHT_HOLDER}",
+                BUILD_DATE.split('-').next().unwrap()
+            )
+        );
+        assert!(line.contains(AUTHOR_NAME), "{line}");
+        assert!(!line.contains("Contributors"), "{line}");
     }
 }

@@ -263,6 +263,8 @@ export const zh: Record<string, string> = {
   "about.platform.macos": "macOS",
   "about.platform.windows": "Windows",
   "about.platform.linux": "Linux",
+  "about.author": "作者：{author}",
+  "about.license": "基于 {license} 许可发布",
   "about.close": "关闭",
 
   "sidebar.files": "文件",

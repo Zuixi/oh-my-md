@@ -1302,10 +1302,15 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 }
 .about-version,
 .about-build,
-.about-platform {
+.about-platform,
+.about-copyright {
   margin: 0;
   font-size: 13px;
   color: var(--omd-muted);
+}
+
+.about-copyright {
+  text-align: center;
 }
 .about-link {
   margin-top: 4px;

@@ -25,16 +25,34 @@ export const MARKDOWN_EXTENSIONS: readonly string[] = [
 
 export const ASSETS_DIR_NAME = "assets"
 
-/** GitHub Releases page used by update notifications; matches the release CI target repo. */
-export const RELEASES_URL = "https://github.com/Zuixi/oh-my-md/releases/latest"
+/** GitHub handle the repository and the author profile live under. */
+export const REPO_OWNER = "Zuixi"
 
 /** Owner/repo both user-facing links are built from, so a rename is one edit.
  *  `crossLayerConstants.test.ts` pins that every fixed URL uses it. */
-export const REPO_SLUG = "Zuixi/oh-my-md"
+export const REPO_SLUG = `${REPO_OWNER}/oh-my-md`
 
 /** Project home page shown in About; matches `PROJECT_URL` in
  *  `src-tauri/src/menu.rs` for the native macOS panel. */
 export const PROJECT_URL = `https://github.com/${REPO_SLUG}`
+
+/**
+ * Author identity written into every native surface (Windows ARP Publisher /
+ * installer metadata, macOS bundle copyright, the About dialog). Keep in sync
+ * with `src-tauri/src/build_info.rs` and `tauri.conf.json`; the drift guard is
+ * `crossLayerConstants.test.ts`.
+ */
+export const AUTHOR_NAME = "Qing Zee"
+export const AUTHOR_URL = `https://github.com/${REPO_OWNER}`
+export const COPYRIGHT_HOLDER = "Qing Zee and the oh-my-md contributors"
+/** Release year of the copyright notice; `tauri.conf.json` carries the same line. */
+export const COPYRIGHT_YEAR = 2026
+export const COPYRIGHT_NOTICE = `© ${COPYRIGHT_YEAR} ${COPYRIGHT_HOLDER}`
+export const LICENSE_NAME = "Apache-2.0"
+export const LICENSE_URL = `https://github.com/${REPO_SLUG}/blob/main/LICENSE`
+
+/** GitHub Releases page used by update notifications; matches the release CI target repo. */
+export const RELEASES_URL = `https://github.com/${REPO_SLUG}/releases/latest`
 
 /** The troubleshooting guide: log locations, the diagnostics bundle, and how to
  *  report a problem. Settings → Logging links here; without it the feature ends
@@ -60,7 +78,7 @@ export type WindowsSetupArch = "x64" | "arm64"
  * installer instead of a releases page the user must read.
  */
 export function windowsSetupAssetUrl(version: string, arch: WindowsSetupArch = "x64"): string {
-  return `https://github.com/Zuixi/oh-my-md/releases/download/v${version}/oh-my-md_${version}_${arch}-setup.exe`
+  return `https://github.com/${REPO_SLUG}/releases/download/v${version}/oh-my-md_${version}_${arch}-setup.exe`
 }
 
 /** Version-specific GitHub Release page for check-only packages outside Windows (e.g. Linux deb/rpm). */
