@@ -1,8 +1,8 @@
 import { syntaxTree } from "@codemirror/language"
 import type { EditorState } from "@codemirror/state"
-import type { Parser, SyntaxNode } from "@lezer/common"
+import type { SyntaxNode } from "@lezer/common"
 import { headingSlug } from "../links"
-import { markdownLanguageSupport } from "../parse/markdown"
+import { markdownStructureParser } from "../parse/markdownStructure"
 import { TextInput } from "../parse/textInput"
 import {
   referenceContextForTree,
@@ -13,12 +13,18 @@ import {
 const EXPORT_ASYNC_CONCURRENCY = 6
 const EXPORT_PARSE_SLICE_MS = 12
 const ADVANCE_CHECK_INTERVAL = 16
+const DROPPED = Symbol("export-task-dropped")
+
+export interface CancelExportOptions {
+  readonly rejectPending?: boolean
+}
 
 export interface ExportContext {
   readonly topNode: SyntaxNode
   readonly refs: MarkdownReferenceContext
   readonly nextHeadingId: (plainText: string) => string
   readonly schedule: <T>(task: () => Promise<T>) => Promise<T>
+  readonly cancel: (reason?: unknown, options?: CancelExportOptions) => void
   readonly markMathFromHtml: (html: string) => string
   readonly hasMath: () => boolean
 }
@@ -29,54 +35,114 @@ export interface PrepareExportAsyncOptions {
   readonly yieldSlice?: () => Promise<void>
 }
 
-let detachedParser: Parser | null = null
+interface QueueItem {
+  readonly task: () => Promise<unknown>
+  readonly resolve: (value: unknown) => void
+  readonly reject: (reason: unknown) => void
+}
+
+interface ConcurrencyLimiter {
+  readonly schedule: <T>(task: () => Promise<T>) => Promise<T>
+  readonly cancel: (reason?: unknown, options?: CancelExportOptions) => void
+}
 
 function defaultYieldSlice(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 0))
 }
 
-function getDetachedParser(): Parser {
-  detachedParser ??= markdownLanguageSupport().language.parser
-  return detachedParser
-}
-
-function createConcurrencyLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
+function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
   let active = 0
-  const queue: Array<() => void> = []
+  let cancelled = false
+  let dropPending = false
+  let cancelReason: unknown = undefined
+  let queueHead = 0
+  const queue: Array<QueueItem | undefined> = []
 
-  const release = (): void => {
-    active -= 1
-    const next = queue.shift()
-    if (next) next()
+  const cancel = (reason?: unknown, options?: CancelExportOptions): void => {
+    const rejectPending = options?.rejectPending ?? true
+    if (!cancelled) {
+      cancelled = true
+      dropPending = !rejectPending
+      cancelReason = reason ?? new Error("Export cancelled")
+    }
+    while (queueHead < queue.length) {
+      const item = queue[queueHead]
+      queue[queueHead] = undefined
+      queueHead += 1
+      if (item && rejectPending) item.reject(cancelReason)
+    }
+    queue.length = 0
+    queueHead = 0
   }
 
-  const runNow = <T>(task: () => Promise<T>): Promise<T> => {
-    active += 1
-    try {
-      return task().finally(release)
-    } catch (error) {
-      release()
-      return Promise.reject(error)
+  const drain = (): void => {
+    while (!cancelled && active < limit && queueHead < queue.length) {
+      const item = queue[queueHead]
+      queue[queueHead] = undefined
+      queueHead += 1
+      if (queueHead === queue.length) {
+        queue.length = 0
+        queueHead = 0
+      }
+      if (!item) continue
+      active += 1
+      // Dispatch asynchronously via microtask so synchronous throws never recurse
+      // through drain() and mid-walk failures can cancel before any task starts.
+      Promise.resolve()
+        .then(() => {
+          if (cancelled) {
+            if (dropPending) return DROPPED
+            throw cancelReason
+          }
+          try {
+            return item.task()
+          } catch (error) {
+            cancel(error)
+            throw error
+          }
+        })
+        .then(
+          value => {
+            active -= 1
+            if (value === DROPPED) return
+            item.resolve(value)
+            drain()
+          },
+          error => {
+            active -= 1
+            cancel(error)
+            item.reject(error)
+          },
+        )
     }
   }
 
-  return <T>(task: () => Promise<T>): Promise<T> => {
-    if (active < limit) return runNow(task)
+  const schedule = <T>(task: () => Promise<T>): Promise<T> => {
+    if (cancelled) {
+      return dropPending ? new Promise<T>(() => {}) : Promise.reject(cancelReason)
+    }
     return new Promise<T>((resolve, reject) => {
-      queue.push(() => {
-        runNow(task).then(resolve, reject)
+      queue.push({
+        task: task as () => Promise<unknown>,
+        resolve: resolve as (value: unknown) => void,
+        reject,
       })
+      drain()
     })
   }
+
+  return { schedule, cancel }
 }
 
 function buildExportContext(topNode: SyntaxNode, refs: MarkdownReferenceContext): ExportContext {
   let mathPresent = false
+  const limiter = createConcurrencyLimiter(EXPORT_ASYNC_CONCURRENCY)
   return {
     topNode,
     refs,
     nextHeadingId: createHeadingIdGenerator(),
-    schedule: createConcurrencyLimiter(EXPORT_ASYNC_CONCURRENCY),
+    schedule: limiter.schedule,
+    cancel: limiter.cancel,
     markMathFromHtml(html: string): string {
       if (html.includes('class="katex')) mathPresent = true
       return html
@@ -92,7 +158,9 @@ export function prepareExportDocument(state: EditorState): ExportContext {
   if (liveTree.length >= state.doc.length) {
     return buildExportContext(liveTree.topNode, snapshotReferenceContext(state))
   }
-  const fullTree = getDetachedParser().parse(new TextInput(state.doc))
+  // HTML export never inspects nested code language ASTs, so the structure-only
+  // Markdown parser matches the full outer tree without running nested grammars.
+  const fullTree = markdownStructureParser().parse(new TextInput(state.doc))
   return buildExportContext(
     fullTree.topNode,
     referenceContextForTree(fullTree, state.doc.length, (from, to) => state.doc.sliceString(from, to)),
@@ -112,7 +180,7 @@ export async function prepareExportDocumentAsync(
   if (liveTree.length >= state.doc.length) {
     return buildExportContext(liveTree.topNode, snapshotReferenceContext(state))
   }
-  const parse = getDetachedParser().startParse(new TextInput(state.doc))
+  const parse = markdownStructureParser().startParse(new TextInput(state.doc))
   const budgetMs = Math.max(0, options.budgetMs ?? EXPORT_PARSE_SLICE_MS)
   const now = options.now ?? (() => performance.now())
   const yieldSlice = options.yieldSlice ?? defaultYieldSlice

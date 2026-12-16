@@ -51,7 +51,7 @@ function nodeSlice(source: string, node: SyntaxNode): MarkdownSlice {
 }
 
 /** The flattened visible text of a cell AST; `br` is spelled as its element. */
-function flat(nodes: CellNode[]): string {
+function flat(nodes: readonly CellNode[]): string {
   return nodes
     .map(node => {
       if (node.type === "br") return "<br>"

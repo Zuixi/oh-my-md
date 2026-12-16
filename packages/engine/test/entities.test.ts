@@ -57,11 +57,43 @@ describe("decodeHtmlEntity memoization and non-DOM guard", () => {
     expect(parseSpy).toHaveBeenCalledTimes(522)
   })
 
-  it("handles environments where DOMParser is undefined without throwing", () => {
+  it("handles environments where DOMParser is undefined without throwing or poisoning cache", () => {
     vi.stubGlobal("DOMParser", undefined)
 
     expect(decodeHtmlEntity("&amp;")).toBe("&")
     expect(decodeHtmlEntity("&#x1f4da;")).toBe("📚")
     expect(decodeHtmlEntity("&uncachednonexistent;")).toBeNull()
+    // Unique valid HTML5 entity queried while DOMParser is unavailable must not cache null.
+    expect(decodeHtmlEntity("&aacute;")).toBeNull()
+
+    vi.unstubAllGlobals()
+    const parseSpy = vi.spyOn(DOMParser.prototype, "parseFromString").mockReturnValueOnce({
+      documentElement: { textContent: "á" },
+    } as unknown as Document)
+    expect(decodeHtmlEntity("&aacute;")).toBe("á")
+    expect(parseSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("never resolves Object.prototype properties as named entities", () => {
+    for (const raw of ["&toString;", "&constructor;", "&valueOf;", "&hasOwnProperty;", "&__proto__;"]) {
+      expect(decodeHtmlEntity(raw)).toBeNull()
+    }
+  })
+
+  it("rejects oversized named entities without invoking DOMParser", () => {
+    const parseSpy = vi.spyOn(DOMParser.prototype, "parseFromString")
+    const overLimit = `&${"a".repeat(33)};` // 35 chars > MAX_NAMED_ENTITY_CHARS (34)
+    const huge = `&${"z".repeat(4096)};`
+
+    expect(decodeHtmlEntity(overLimit)).toBeNull()
+    expect(decodeHtmlEntity(huge)).toBeNull()
+    expect(parseSpy).not.toHaveBeenCalled()
+
+    // Longest valid HTML5 named entity is 33 chars and still reaches DOMParser.
+    parseSpy.mockReturnValueOnce({
+      documentElement: { textContent: "∳" },
+    } as unknown as Document)
+    expect(decodeHtmlEntity("&CounterClockwiseContourIntegral;")).toBe("∳")
+    expect(parseSpy).toHaveBeenCalledTimes(1)
   })
 })

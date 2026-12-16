@@ -602,4 +602,114 @@ describe("exportRichHtml", () => {
     ctx.markMathFromHtml('<span class="katex">x</span>')
     expect(ctx.hasMath()).toBe(true)
   })
+
+  it("renders inline code with <code> tags and escaped HTML matching sync export", async () => {
+    const doc = "use `foo` and `<script>` and `a & b`"
+    const rich = await exportRichHtml(makeState(doc))
+    const sync = exportHtml(makeState(doc))
+    const expected = "<p>use <code>foo</code> and <code>&lt;script&gt;</code> and <code>a &amp; b</code></p>"
+    expect(sync).toContain(expected)
+    expect(rich).toContain(expected)
+  })
+
+  it("cancels queued async export tasks immediately when an early task rejects", async () => {
+    const images = [
+      ...Array.from({ length: 18 }, (_, i) => `![img${i}](./fail-cancel-${i}.png)`),
+      "![remote](https://late.example/should-not-run.png)",
+    ].join("\n\n")
+    const invoked: string[] = []
+    const remoteSeen: string[] = []
+    await expect(
+      exportRichHtml(makeState(images), {
+        resolveImageSrc: async (src) => {
+          invoked.push(src)
+          if (src.includes("fail-cancel-0")) {
+            await new Promise(resolve => setTimeout(resolve, 5))
+            throw new Error("boom-image-0")
+          }
+          await new Promise(resolve => setTimeout(resolve, 30))
+          return `data:image/png;base64,${src}`
+        },
+        onRemoteImage: src => { remoteSeen.push(src) },
+      }),
+    ).rejects.toThrow("boom-image-0")
+    // Allow any already-active in-flight slots to settle and verify no queued items start.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(invoked.length).toBeLessThanOrEqual(6)
+    expect(remoteSeen).toEqual([])
+  })
+
+  it("drains synchronously throwing tasks iteratively without stack overflow and cancels the rest", async () => {
+    const { prepareExportDocumentAsync } = await import("../src/export/exportDoc")
+    const ctx = await prepareExportDocumentAsync(makeState("plain"))
+    let calls = 0
+    const tasks = Array.from({ length: 500 }, () =>
+      ctx.schedule(() => {
+        calls += 1
+        throw new Error("sync-boom")
+      }),
+    )
+    await expect(Promise.all(tasks)).rejects.toThrow("sync-boom")
+    expect(calls).toBe(1)
+  })
+
+  it("normalizes whitespace around table-cell math to share mathHtmlCache with top-level math", async () => {
+    const katex = (await import("katex")).default
+    const { renderMathHtml } = await import("../src/export/richRenderers")
+    const { prepareExportDocumentAsync } = await import("../src/export/exportDoc")
+    const { richTableHtml } = await import("../src/export/tableHtml")
+    const renderSpy = vi.spyOn(katex, "renderToString")
+    try {
+      const top = "table_{trim_probe} + 1"
+      await renderMathHtml(top, false)
+      expect(renderSpy).toHaveBeenCalledTimes(1)
+      renderSpy.mockClear()
+
+      const state = makeState(`| formula |\n|---|\n| $$ ${top} $$ |`)
+      const ctx = await prepareExportDocumentAsync(state)
+      const tableNode = ctx.topNode.getChild("Table")!
+      const html = await richTableHtml(tableNode, state, ctx, {})
+      expect(html).toMatch(/katex/)
+      expect(ctx.hasMath()).toBe(true)
+      expect(renderSpy).not.toHaveBeenCalled()
+    } finally {
+      renderSpy.mockRestore()
+    }
+  })
+
+  it("uses structure-only detached parsing for partial-tree fenced code export without touching live syntaxTree", async () => {
+    const { EditorState } = await import("@codemirror/state")
+    const { syntaxTree } = await import("@codemirror/language")
+    const { markdownLanguageSupport } = await import("../src/parse/markdown")
+    const filler = Array.from({ length: 1800 }, (_, i) => `Paragraph ${i} with enough text to exceed initial parse window.`).join("\n\n")
+    const doc = `${filler}\n\n\`\`\`ts\nconst tailValue: number = 42\n\`\`\`\n`
+    const state = EditorState.create({ doc, extensions: [markdownLanguageSupport()] })
+    const liveBefore = syntaxTree(state).length
+    expect(liveBefore).toBeLessThan(state.doc.length)
+
+    const sync = exportHtml(state)
+    const rich = await exportRichHtml(state)
+    expect(sync).toContain("<pre><code>const tailValue: number = 42</code></pre>")
+    expect(rich).toContain("tailValue")
+    expect(rich).toContain("--shiki-dark")
+    expect(syntaxTree(state).length).toBe(liveBefore)
+  })
+
+  it("deduplicates repeated image sources inside a complex table", async () => {
+    const doc = [
+      "<table>",
+      "<tbody>",
+      "<tr>",
+      '<td><img src="./dup.png" alt="a"></td>',
+      '<td><img src="./dup.png" alt="b"></td>',
+      '<td><img src="./dup.png" alt="c"></td>',
+      "</tr>",
+      "</tbody>",
+      "</table>",
+    ].join("\n")
+    const resolveImageSrc = vi.fn(async (src: string) => `data:image/png;base64,resolved-${src}`)
+    const html = await exportRichHtml(makeState(doc), { resolveImageSrc })
+    expect(resolveImageSrc).toHaveBeenCalledTimes(1)
+    expect(html.match(/data:image\/png;base64,resolved-\.\/dup\.png/g)).toHaveLength(3)
+  })
 })

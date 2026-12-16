@@ -19,7 +19,7 @@ import { anchorHtml, escapeHtml, imageHtml, richImageSrc, type RichImageOptions 
 import { renderMathHtml } from "./richRenderers"
 
 
-function cellChildrenHtml(children: CellNode[]): string {
+function cellChildrenHtml(children: readonly CellNode[]): string {
   return children.map(cellNodeHtml).join("")
 }
 
@@ -64,7 +64,7 @@ function richCellNodeHtml(
     case "text": return escapeHtml(node.text)
     case "code": return `<code>${escapeHtml(node.text)}</code>`
     case "math":
-      return ctx.schedule(() => renderMathHtml(node.text, false)).then(ctx.markMathFromHtml)
+      return ctx.schedule(() => renderMathHtml(node.text.trim(), false)).then(ctx.markMathFromHtml)
     case "em": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<em>${s}</em>`)
     case "strong": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<strong>${s}</strong>`)
     case "del": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<del>${s}</del>`)
@@ -121,7 +121,7 @@ function alignAttr(align: TableAlignment | undefined): string {
   return align ? ` align="${align}"` : ""
 }
 
-function cellNodes(source: string, ctx: ExportContext): CellNode[] {
+function cellNodes(source: string, ctx: ExportContext): readonly CellNode[] {
   return parseCell(source, { pipeEscapes: "gfm-table", resolveReference: ctx.refs.resolveReference })
 }
 
@@ -247,14 +247,14 @@ export function richComplexTableHtml(
 }
 
 function collectComplexImageSrcs(model: ComplexTableModel): string[] {
-  const srcs: string[] = []
-  for (const row of model.rows) for (const cell of row) collectInlineImageSrcs(cell.children, srcs)
-  return srcs
+  const seen = new Set<string>()
+  for (const row of model.rows) for (const cell of row) collectInlineImageSrcs(cell.children, seen)
+  return Array.from(seen)
 }
 
-function collectInlineImageSrcs(nodes: readonly ComplexTableInline[], out: string[]): void {
+function collectInlineImageSrcs(nodes: readonly ComplexTableInline[], out: Set<string>): void {
   for (const node of nodes) {
-    if (node.type === "image") out.push(node.src)
+    if (node.type === "image") out.add(node.src)
     if ("children" in node) collectInlineImageSrcs(node.children, out)
   }
 }

@@ -321,6 +321,7 @@ function renderRich(
   if (skipped !== null) return skipped
   switch (node.name) {
     case "FrontMatter": return ""
+    case "InlineCode": return render(node, state, ctx)
     case "InlineMath": {
       const tex = state.doc.sliceString(node.from, node.to).replace(/^\$|\$$/g, "")
       return ctx.schedule(() => renderMathHtml(tex.trim(), false)).then(ctx.markMathFromHtml)
@@ -435,7 +436,20 @@ export async function exportRichHtml(
   const csp = includeReadyScript ? EXPORT_NATIVE_CSP_META : EXPORT_CSP_META
   const readyScript = includeReadyScript ? EXPORT_READY_SCRIPT : ""
   const ctx = await prepareExportDocumentAsync(state)
-  const renderedBody = await renderRich(ctx.topNode, state, options, ctx)
+  let rendered: string | Promise<string>
+  try {
+    rendered = renderRich(ctx.topNode, state, options, ctx)
+  } catch (error) {
+    ctx.cancel(error, { rejectPending: false })
+    throw error
+  }
+  let renderedBody: string
+  try {
+    renderedBody = await rendered
+  } catch (error) {
+    ctx.cancel(error)
+    throw error
+  }
   const body = exportDocumentBody(renderedBody)
   // Only load and inline the KaTeX stylesheet + 20 woff2 fonts when the
   // rendered document actually contains KaTeX output (including table cells).
