@@ -78,7 +78,7 @@ describe("App conflict actions", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Compare" }))
 
-    const panel = screen.getByRole("region", { name: "Document differences" })
+    const panel = await screen.findByRole("region", { name: "Document differences" })
     expect(panel.textContent).toContain("theirs")
     expect(panel.textContent).toContain("mine")
     expect(harness.disk("/notes/a.md").contents()).toBe("theirs")
@@ -289,10 +289,10 @@ describe("App conflict actions", () => {
   it("recomputes the local diff after a debounce instead of on every keystroke", async () => {
     const harness = makeAppHarness()
     await openConflict(harness)
+    fireEvent.click(screen.getByRole("button", { name: "Compare" }))
+    await screen.findByRole("region", { name: "Document differences" })
     vi.useFakeTimers()
     try {
-      fireEvent.click(screen.getByRole("button", { name: "Compare" }))
-
       harness.editorForTab(1).emit({ doc: "mine edited", docChanged: true, pendingNormalization: null })
       expect(screen.getByRole("region", { name: "Document differences" }).textContent)
         .not.toContain("mine edited")

@@ -5,9 +5,13 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { FindBarHost } from "../src/FindBarHost"
 import { createDocumentStore, type DocumentStore } from "../src/documentStore"
+import { createEditorRegistry } from "../src/editorRegistry"
 import * as findReplaceModule from "../src/findReplace"
 import { initLocale, setLocale } from "../src/i18n"
+import { searchHighlightExtension } from "../src/searchHighlight"
+import { advanceDocumentIdentity } from "../src/session"
 import type { FindReplaceHandle } from "../src/useFindReplace"
+import { replaceTabSession } from "../src/workspace"
 
 /** The Find bar's own state lives in `useFindReplace`; only what it renders matters here. */
 function fakeFind(overrides: Partial<FindReplaceHandle> = {}): FindReplaceHandle {
@@ -238,5 +242,159 @@ describe("FindBarHost document subscription", () => {
       view.destroy()
       parent.remove()
     }
+  })
+
+  it("skips redundant highlight dispatches on edits when searchHighlightConfig already matches, yet restores after setState", () => {
+    setLocale("en")
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({ doc: "alpha beta alpha", extensions: [searchHighlightExtension] }),
+      parent,
+    })
+    const store = storeWith("alpha beta alpha")
+    try {
+      render(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, query: "alpha", activeMatch: null })}
+          isSafeMode={() => false}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      expect(view.dom.querySelectorAll(".omd-search-match").length).toBe(2)
+
+      const dispatchSpy = vi.spyOn(view, "dispatch")
+      // Simulate typing: CM6 updates view.state.doc and searchHighlightPlugin updates on update.docChanged.
+      act(() => {
+        view.dispatch({ changes: { from: view.state.doc.length, insert: " gamma" } })
+        store.bumpDocVersion(1)
+      })
+      // Only our own typing transaction ran; FindBarHost did NOT dispatch a second redundant setSearchHighlight.
+      expect(dispatchSpy).toHaveBeenCalledTimes(1)
+
+      dispatchSpy.mockClear()
+      // Simulate resetTabDocument replacing EditorState on the same EditorView.
+      act(() => {
+        view.setState(EditorState.create({ doc: "alpha delta alpha alpha", extensions: [searchHighlightExtension] }))
+        store.bumpDocVersion(1)
+      })
+      // Fresh EditorState has null searchHighlightConfig, so FindBarHost restores highlights once.
+      expect(dispatchSpy).toHaveBeenCalledTimes(1)
+      expect(view.dom.querySelectorAll(".omd-search-match").length).toBe(3)
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("counts synchronously on initial open for >4KiB docs and debounces textDoc-only recounts while typing", () => {
+    setLocale("en")
+    vi.useFakeTimers()
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const initialDoc = `alpha ${"x".repeat(5_000)}`
+    const view = new EditorView({
+      state: EditorState.create({ doc: initialDoc, extensions: [searchHighlightExtension] }),
+      parent,
+    })
+    const store = storeWith(initialDoc)
+    try {
+      render(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, query: "alpha", activeMatch: null })}
+          isSafeMode={() => false}
+          getView={() => view}
+          activeTabId={1}
+        />,
+      )
+      expect(screen.getByText("0 of 1")).toBeTruthy()
+
+      act(() => {
+        view.dispatch({ changes: { from: view.state.doc.length, insert: " alpha" } })
+        store.bumpDocVersion(1)
+      })
+      // Not recounted synchronously on every keystroke for >4KiB docs.
+      expect(screen.getByText("0 of 1")).toBeTruthy()
+
+      act(() => {
+        vi.advanceTimersByTime(200)
+      })
+      expect(screen.getByText("0 of 2")).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("derives readOnly live from registry active-view transitions after deferred revive even when readOnly prop is stale false", () => {
+    setLocale("en")
+    const registry = createEditorRegistry()
+    const store = storeWith("alpha beta alpha")
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const readOnlyView = new EditorView({
+      state: EditorState.create({
+        doc: "alpha beta alpha",
+        extensions: [EditorState.readOnly.of(true), searchHighlightExtension],
+      }),
+      parent,
+    })
+    try {
+      // Simulate AppCanvas during deferred revive: activeView is null, so prop readOnly=false.
+      render(
+        <FindBarHost
+          store={store}
+          find={fakeFind({ open: true, replaceOpen: true, query: "alpha", activeMatch: null })}
+          isSafeMode={() => false}
+          getView={() => registry.getActiveView()}
+          subscribeActiveView={registry.subscribeActiveView}
+          activeTabId={1}
+          readOnly={false}
+        />,
+      )
+      const replaceInput = screen.getByLabelText("Replace") as HTMLInputElement
+      expect(replaceInput.disabled).toBe(false)
+
+      // Deferred revive finishes in useLayoutEffect without re-rendering App.tsx.
+      act(() => {
+        registry.add(1, readOnlyView)
+        registry.setActiveView(1)
+      })
+
+      expect(replaceInput.disabled).toBe(true)
+      expect((screen.getByRole("button", { name: "Replace" }) as HTMLButtonElement).disabled).toBe(true)
+      expect((screen.getByRole("button", { name: "Replace all" }) as HTMLButtonElement).disabled).toBe(true)
+      expect(readOnlyView.dom.querySelectorAll(".omd-search-match").length).toBe(2)
+    } finally {
+      readOnlyView.destroy()
+      parent.remove()
+    }
+  })
+
+  it("clears active match and worker document when documentId advances in-place on the same tab", () => {
+    setLocale("en")
+    const store = storeWith("alpha beta")
+    const clearActiveMatch = vi.fn()
+    render(
+      <FindBarHost
+        store={store}
+        find={fakeFind({ open: true, query: "alpha", clearActiveMatch })}
+        isSafeMode={() => false}
+        activeTabId={1}
+      />,
+    )
+    expect(clearActiveMatch).not.toHaveBeenCalled()
+
+    const current = store.getWorkspace().tabs[0]
+    const reloaded = advanceDocumentIdentity(current)
+    act(() => {
+      store.setWorkspace(replaceTabSession(store.getWorkspace(), reloaded))
+    })
+
+    expect(clearActiveMatch).toHaveBeenCalledTimes(1)
   })
 })

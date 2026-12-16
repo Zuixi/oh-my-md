@@ -1,3 +1,4 @@
+import type { EditorView } from "@codemirror/view"
 import {
   parseComplexTableBlock,
   type ComplexTableCell,
@@ -5,7 +6,10 @@ import {
   type ComplexTableModel,
 } from "../../parse/complexTable"
 import { BlockWidget, type BlockEmbed } from "../blockWidget"
+import { icon } from "../icons"
+import { withinRenderBudget } from "../renderBudget"
 import { estimateComplexTableHeightPx } from "../widgetHeights"
+import { applyCachedImageAttributes } from "./image"
 import type { ResolveSrc } from "./tableCell"
 
 const WRAPPER_TAG: Readonly<Record<string, string>> = {
@@ -56,7 +60,21 @@ export class ComplexTableWidget extends BlockWidget {
     return target instanceof Element && target.closest("td, th") !== null
   }
 
-  protected renderInto(container: HTMLElement): Promise<void> | void {
+  protected override renderPlaceholder(el: HTMLElement, view: EditorView): boolean {
+    if (view && !withinRenderBudget(view, this.pos)) return false
+    try {
+      this.renderInto(el)
+    } catch (err) {
+      el.classList.add("omd-block-error")
+      el.replaceChildren(
+        icon("triangle-alert"),
+        document.createTextNode(` ${err instanceof Error ? err.message : err}\n\n${this.src}`),
+      )
+    }
+    return true
+  }
+
+  protected renderInto(container: HTMLElement): void {
     const tableEl = document.createElement("table")
     const { headRows, bodyRows } = splitDisplayRows(this.model.rows)
 
@@ -168,20 +186,19 @@ function renderInline(
     }
     case "image": {
       const img = document.createElement("img")
-      img.src = resolveSrc ? resolveSrc(node.src) : node.src
       img.alt = node.alt
       if (node.title !== null) img.title = node.title
       img.className = "omd-image"
-      img.decoding = "async"
       img.dataset.omdSrc = node.src
-      img.onerror = () => {
+      const resolved = resolveSrc ? resolveSrc(node.src) : node.src
+      applyCachedImageAttributes(img, resolved, undefined, () => {
         img.replaceWith(
           Object.assign(document.createElement("span"), {
             className: "omd-image-broken",
             textContent: node.src,
           }),
         )
-      }
+      })
       parent.appendChild(img)
       return
     }

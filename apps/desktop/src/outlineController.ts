@@ -87,9 +87,17 @@ export function createOutlineController(input: {
 
   const resolveCurrentIndex = (head: number): number => {
     if (!composedPending) return outlineCurrentIndex(items, head)
+    let low = 0
+    let high = items.length - 1
     let current = -1
-    for (let i = 0; i < items.length; i += 1) {
-      if (mapOffset(items[i].from) <= head) current = i
+    while (low <= high) {
+      const mid = (low + high) >>> 1
+      if (mapOffset(items[mid].from) <= head) {
+        current = mid
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
     }
     return current
   }

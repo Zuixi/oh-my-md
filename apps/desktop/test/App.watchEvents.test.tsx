@@ -132,18 +132,18 @@ describe("native workspace-change events", () => {
 
   it("retries a rejected folder authorization on the next workspace change", async () => {
     const { harness, getChangeHandler, listDir } = folderHarness()
-    // The restored session's own grant succeeds, then every later grant fails —
-    // the tree/watcher effects run right after that first call.
-    let denyGrants = false
+    // Start without a restored folder, then reveal `/notes` by opening a file
+    // while directory authorization rejects so watcher retries remain covered
+    // without relying on a duplicate startup folder scan.
+    harness.services.getSessionState = vi.fn(async () => null)
+    let denyGrants = true
     const allowWorkspaceDir = vi.fn(async () => {
-      if (!denyGrants) {
-        denyGrants = true
-        return
-      }
-      throw new Error("directory not authorized")
+      if (denyGrants) throw new Error("directory not authorized")
     })
     harness.services.allowWorkspaceDir = allowWorkspaceDir
     harness.renderApp()
+
+    await harness.openFileTab("/notes/watched.md", "# watched")
 
     await waitFor(() => {
       expect(harness.services.reportError).toHaveBeenCalledWith(

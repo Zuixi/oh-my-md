@@ -3,7 +3,7 @@ import { BlockWidget } from "../blockWidget"
 import { blockWidgetRange } from "../blockSelectionOverlay"
 import { withinRenderBudget } from "../renderBudget"
 import { estimateMermaidHeightPx } from "../widgetHeights"
-import { measureBlockWidget } from "../widgetMeasure"
+import { resolveViewportPriority, trackScrollerVisibility } from "../../shared/renderScheduler"
 import {
   clearMermaidSvgCache,
   hasMermaidPersistentCache,
@@ -52,78 +52,32 @@ export {
 const RENDER_DEBOUNCE_MS = 32
 const NATIVE_CONTROL_SELECTOR = "details, summary, .omd-mermaid-state-action, .omd-mermaid-toolbar"
 
-interface ScrollerVisibilityTracker {
-  readonly observer: IntersectionObserver
-  readonly visible: WeakMap<Element, boolean>
-  count: number
-}
-
-const scrollerTrackers = new WeakMap<HTMLElement, ScrollerVisibilityTracker>()
-
-function trackWidgetVisibility(
-  scroller: HTMLElement | undefined,
-  wrap: HTMLElement,
-): () => void {
-  if (!scroller || typeof IntersectionObserver !== "function") return () => {}
-  let tracker = scrollerTrackers.get(scroller)
-  if (!tracker) {
-    const visible = new WeakMap<Element, boolean>()
-    const observer = new IntersectionObserver(
-      entries => {
-        for (const entry of entries) {
-          visible.set(entry.target, entry.isIntersecting)
-        }
-      },
-      { root: scroller },
-    )
-    tracker = { observer, visible, count: 0 }
-    scrollerTrackers.set(scroller, tracker)
-  }
-  const activeTracker = tracker
-  activeTracker.count += 1
-  activeTracker.observer.observe(wrap)
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    activeTracker.observer.unobserve(wrap)
-    activeTracker.visible.delete(wrap)
-    activeTracker.count -= 1
-    if (activeTracker.count <= 0) {
-      activeTracker.observer.disconnect()
-      if (scrollerTrackers.get(scroller) === activeTracker) {
-        scrollerTrackers.delete(scroller)
-      }
-    }
-  }
+function syncMermaidChromeClasses(wrap: HTMLElement | null | undefined): void {
+  if (!wrap) return
+  const toolbar = wrap.querySelector<HTMLElement>(".omd-mermaid-toolbar")
+  wrap.classList.toggle("omd-mermaid-toolbar-open", Boolean(toolbar && !toolbar.hidden))
+  wrap.classList.toggle(
+    "omd-mermaid-has-state-action",
+    wrap.querySelector(".omd-mermaid-state-action") !== null,
+  )
 }
 
 /**
  * Zero-reflow priority check evaluated when the Mermaid scheduler picks the
- * next job. Never calls `getBoundingClientRect()` (which would force layout
- * right after DOM mutations); instead combines DOM-hidden tab detection,
- * async IntersectionObserver state, and CodeMirror's cached `visibleRanges`.
+ * next job via the shared per-scroller `IntersectionObserver` tracker.
  */
 function resolveWidgetPriority(
   widget: MermaidWidget,
   view: EditorView | undefined,
   wrap: HTMLElement | undefined,
 ): MermaidRenderPriority {
-  if (!wrap || !wrap.isConnected) return "background"
-  const scroller = view?.scrollDOM
-  if (!scroller || !scroller.isConnected) return "visible"
-  // Hidden background tabs carry `hidden={true}` (`display: none`).
-  if (scroller.closest("[hidden]") !== null) return "background"
-  const observed = scrollerTrackers.get(scroller)?.visible.get(wrap)
-  if (observed !== undefined) return observed ? "visible" : "background"
-  const visibleRanges = view?.visibleRanges
-  if (Array.isArray(visibleRanges) && visibleRanges.length > 0) {
+  return resolveViewportPriority(view?.scrollDOM, wrap, () => {
+    if (!view || !wrap) return undefined
+    const visibleRanges = view.visibleRanges
+    if (!Array.isArray(visibleRanges) || visibleRanges.length === 0) return undefined
     const pos = blockWidgetRange(widget, view, wrap)?.from ?? widget.pos
     return visibleRanges.some(range => pos >= range.from && pos <= range.to)
-      ? "visible"
-      : "background"
-  }
-  return "visible"
+  })
 }
 
 export function clearMermaidSvgCacheForTest(): void {
@@ -251,11 +205,13 @@ export class MermaidWidget extends BlockWidget {
     this.unsubTheme?.()
     this.unsubFont?.()
     if (!this.src.trim()) {
+      syncMermaidChromeClasses(wrap)
       this.unsubTheme = null
       this.unsubFont = null
       return wrap
     }
-    this.untrackVisibility = trackWidgetVisibility(view.scrollDOM, wrap)
+    syncMermaidChromeClasses(wrap)
+    this.untrackVisibility = trackScrollerVisibility(view.scrollDOM, wrap)
     if (body?.dataset.omdRender === "loading" && !hasMermaidPersistentCache()) {
       warmupMermaid({ immediate: withinRenderBudget(view, this.pos) })
     }
@@ -328,6 +284,7 @@ export class MermaidWidget extends BlockWidget {
     body.dataset.omdRender = "svg"
     delete body.dataset.omdErrorKind
     syncMermaidToolbarVisibility(body)
+    syncMermaidChromeClasses(body.parentElement)
   }
 
   protected override renderPlaceholder(
@@ -376,19 +333,11 @@ export class MermaidWidget extends BlockWidget {
       labels,
       editButton,
       onDetailsToggle: () => {
-        if (view && wrap) this.notifyMeasured(view, wrap)
-        else view?.requestMeasure()
+        view?.requestMeasure()
       },
     })
+    syncMermaidChromeClasses(wrap ?? el.parentElement)
     return true
-  }
-
-  private notifyMeasured(view: EditorView, wrap: HTMLElement): void {
-    view.requestMeasure()
-    if (typeof view.dispatch === "function") {
-      const pos = blockWidgetRange(this, view, wrap)?.from ?? this.pos
-      view.dispatch({ effects: measureBlockWidget.of({ pos }) })
-    }
   }
 
   protected async renderInto(el: HTMLElement): Promise<boolean> {
@@ -425,7 +374,7 @@ export class MermaidWidget extends BlockWidget {
     const cached = peekMermaidSvg(this.src, { theme })
     if (cached) {
       this.mountRenderedSvg(body, cached)
-      this.notifyMeasured(view, wrap)
+      view.requestMeasure()
       return
     }
     const signal = this.nextRenderSignal()
@@ -437,7 +386,7 @@ export class MermaidWidget extends BlockWidget {
       })
       if (!this.isActive(body) || this.currentDom !== wrap || signal.aborted) return
       this.mountRenderedSvg(body, rendered)
-      this.notifyMeasured(view, wrap)
+      view.requestMeasure()
     } catch (error) {
       if (!this.isActive(body) || this.currentDom !== wrap || signal.aborted || isMermaidAbortError(error)) {
         return
@@ -446,7 +395,7 @@ export class MermaidWidget extends BlockWidget {
       // if the block was still loading, surface the syntax error so it never hangs on the skeleton.
       if (body.dataset.omdRender !== "svg") {
         this.renderErrorFallback(body, error, view, wrap)
-        this.notifyMeasured(view, wrap)
+        view.requestMeasure()
       }
     }
   }

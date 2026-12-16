@@ -3,7 +3,7 @@ import { EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import katex from "katex"
 import { editorExtensions, setBlockRenderBudget } from "../src/index"
-import { livePreviewField } from "../src/decorations/build"
+import { liveDecorationCollectStats, livePreviewField } from "../src/decorations/build"
 import { measureBlockWidget } from "../src/decorations/widgetMeasure"
 import { CodeWidget } from "../src/decorations/widgets/code"
 import { MathBlockWidget, InlineMathWidget } from "../src/decorations/widgets/math"
@@ -71,7 +71,7 @@ describe("math widget sync projection", () => {
     const badWidget = new freshMath2.InlineMathWidget("\\badcmd{")
     const badDom = badWidget.toDOM(errView)
     document.body.appendChild(badDom)
-    await until(() => badDom.textContent === "$\\badcmd{$")
+    await until(() => badDom.dataset.omdMathState === "error" && badDom.textContent === "$\\badcmd{$")
     expect(errMeasures).toBe(1)
     badWidget.destroy(badDom)
     badDom.remove()
@@ -378,5 +378,183 @@ describe("ImageWidget measure feedback", () => {
     expect(span.textContent).toBe("broken:missing.png")
     expect(measures).toBe(1)
     parent.remove()
+  })
+})
+
+describe("BlockWidget async measure lifecycle", () => {
+  it("calls requestMeasure on cold async MathBlockWidget completion with zero dispatches or spec rebuilds", async () => {
+    vi.resetModules()
+    await import("../src/index")
+    const freshBuild = await import("../src/decorations/build")
+    const freshMath = await import("../src/decorations/widgets/math")
+
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "$$\nx+1\n$$\n\ntail",
+        selection: { anchor: 15 },
+      }),
+      parent,
+    })
+    const measureSpy = vi.spyOn(view, "requestMeasure")
+    const dispatchSpy = vi.spyOn(view, "dispatch")
+    freshBuild.liveDecorationCollectStats.reset()
+    try {
+      const widget = new freshMath.MathBlockWidget("$$\ncold_async_check\n$$", 0)
+      const dom = widget.toDOM(view)
+      parent.appendChild(dom)
+      await until(() => bodyOf(dom).dataset.omdRender === "katex")
+      expect(measureSpy).toHaveBeenCalled()
+      expect(dispatchSpy).not.toHaveBeenCalled()
+      expect(freshBuild.liveDecorationCollectStats.calls).toBe(0)
+      widget.destroy(dom)
+      dom.remove()
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("calls requestMeasure on async MermaidWidget completion and theme re-render with zero dispatches or spec rebuilds", async () => {
+    vi.resetModules()
+    const mockRender = vi.fn(async (id: string, src: string) => ({
+      svg: `<svg id="${id}" class="omd-mermaid-svg" viewBox="0 0 200 100"><text>${src}</text></svg>`,
+    }))
+    vi.doMock("mermaid", () => ({
+      default: { initialize: vi.fn(), render: mockRender },
+    }))
+    await import("../src/index")
+    const freshBuild = await import("../src/decorations/build")
+    const freshMermaid = await import("../src/decorations/widgets/mermaid")
+
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "```mermaid\ngraph TD; A-->B\n```\n\ntail",
+        selection: { anchor: 34 },
+      }),
+      parent,
+    })
+    const measureSpy = vi.spyOn(view, "requestMeasure")
+    const dispatchSpy = vi.spyOn(view, "dispatch")
+    freshBuild.liveDecorationCollectStats.reset()
+    try {
+      const widget = new freshMermaid.MermaidWidget("graph TD; A-->B", 0)
+      const dom = widget.toDOM(view)
+      parent.appendChild(dom)
+      await until(() => bodyOf(dom).dataset.omdRender === "svg")
+      const measuresAfterInitial = measureSpy.mock.calls.length
+      expect(measuresAfterInitial).toBeGreaterThanOrEqual(1)
+      expect(dispatchSpy).not.toHaveBeenCalled()
+      expect(freshBuild.liveDecorationCollectStats.calls).toBe(0)
+
+      document.documentElement.dataset.theme = "dark"
+      await until(() => mockRender.mock.calls.length >= 2)
+      await tick(20)
+      expect(measureSpy.mock.calls.length).toBeGreaterThan(measuresAfterInitial)
+      expect(dispatchSpy).not.toHaveBeenCalled()
+      expect(freshBuild.liveDecorationCollectStats.calls).toBe(0)
+
+      widget.destroy(dom)
+      dom.remove()
+    } finally {
+      document.documentElement.removeAttribute("data-theme")
+      vi.doUnmock("mermaid")
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("never stamps data-omd-render or poisons mathHeightCache when a cold MathBlockWidget tile is retired before KaTeX settles", async () => {
+    vi.resetModules()
+    let releaseCss!: () => void
+    const cssGate = new Promise<Record<string, never>>(resolve => {
+      releaseCss = () => resolve({})
+    })
+    vi.doMock("katex/dist/katex.min.css", () => cssGate)
+    await import("../src/index")
+    const freshMath = await import("../src/decorations/widgets/math")
+    const freshService = await import("../src/math/service")
+
+    const pendingReads: Array<() => void> = []
+    const view = {
+      requestMeasure(req?: { read?: () => void }) {
+        if (req?.read) pendingReads.push(req.read)
+      },
+    } as unknown as EditorView
+
+    const tex = "stale_tile_poison_guard"
+    const coldEstimate = freshService.estimateMathBlockHeightPx(tex)
+    const widget = new freshMath.MathBlockWidget(`$$\n${tex}\n$$`, 0)
+    const dom1 = widget.toDOM(view)
+    document.body.appendChild(dom1)
+    vi.spyOn(dom1, "getBoundingClientRect").mockReturnValue({
+      height: 222, width: 400, top: 0, left: 0, right: 400, bottom: 222, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect)
+
+    // Let renderInto() enter loadKatexForDom() before retiring tile #1.
+    await Promise.resolve()
+    await Promise.resolve()
+    widget.destroy(dom1)
+    releaseCss()
+    try {
+      await tick(40)
+      for (const read of pendingReads.splice(0)) read()
+      expect(bodyOf(dom1).dataset.omdRender).toBe("placeholder")
+      expect(bodyOf(dom1).querySelector(".katex")).toBeNull()
+      expect(freshService.estimateMathBlockHeightPx(tex)).toBe(coldEstimate)
+    } finally {
+      dom1.remove()
+      vi.doUnmock("katex/dist/katex.min.css")
+    }
+  })
+
+  it("routes popup edits and edit-button clicks through the live MathBlockWidget owner after pass-1 updateDOM reuse", async () => {
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const initialDoc = "$$\na+b\n$$\n\ntail"
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: initialDoc,
+        selection: { anchor: initialDoc.length },
+        extensions: [editorExtensions()],
+      }),
+      parent,
+    })
+    try {
+      const wrap = view.dom.querySelector(".omd-math") as HTMLElement
+      expect(wrap).toBeTruthy()
+      const firstWidget = mathWidgetOf(view)
+      expect(firstWidget).toBeTruthy()
+
+      // External doc edit triggers pass-1 updateDOM reuse with a brand-new MathBlockWidget instance.
+      view.dispatch({ changes: { from: 3, to: 6, insert: "c+d" } })
+      const secondWidget = mathWidgetOf(view)
+      expect(secondWidget).toBeTruthy()
+      expect(secondWidget).not.toBe(firstWidget)
+      expect(view.dom.querySelector(".omd-math")).toBe(wrap)
+
+      // Clicking the reused wrap opens the popup using the live widget's doc content ("c+d").
+      wrap.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
+      const innerContent = view.dom.querySelector(".omd-math-popup .cm-content") as HTMLElement
+      const inner = EditorView.findFromDOM(innerContent)!
+      expect(inner.state.doc.toString()).toBe("c+d")
+
+      // Typing rotates widget instances again; subsequent edits must keep writing cleanly via live owner.
+      inner.dispatch({ changes: { from: 0, to: inner.state.doc.length, insert: "e+f" } })
+      inner.dispatch({ changes: { from: 0, to: inner.state.doc.length, insert: "g+h" } })
+      expect(view.state.doc.toString()).toBe("$$\ng+h\n$$\n\ntail")
+
+      // Closing popup and clicking the edit button (`</>`) on the reused wrap enters source at block start.
+      innerContent.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+      const editBtn = wrap.querySelector(".omd-block-edit") as HTMLButtonElement
+      editBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
+      expect(view.state.selection.main.anchor).toBe(0)
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
   })
 })

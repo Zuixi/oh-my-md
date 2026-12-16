@@ -13,7 +13,7 @@
  */
 import type { AutoPairOptions } from "@omd/engine"
 import {
-  createSession, lazyFileSession, openSession, recoveryKey, sessionPath,
+  createSession, lazyFileSession, openSession, recoveryKey, sessionContentLoaded, sessionPath,
   type EditorSession,
 } from "./session"
 import type { RecoveryDraft } from "./recoveryAdoption"
@@ -23,7 +23,9 @@ import {
 } from "./workspace"
 import type { HotExitTabEntry, SavedSessionState } from "./sessionRestore"
 import { DEFAULT_SETTINGS, sameAutoPair, type UserSettings } from "./settings"
-import type { DesktopServices } from "./desktopServices"
+import type { DesktopServices, DiskSnapshot } from "./desktopServices"
+import type { EditorSettingsUpdate } from "./Editor"
+import type { TreeEntry } from "./fileTreeState"
 import { getGlobalLogger } from "./logger"
 import { keyField, pathField } from "./logPath"
 import { clearRecoveryRecord } from "./recoveryCleanup"
@@ -42,6 +44,8 @@ export interface AppSessionInitHost {
   applySpellcheck(on: boolean): void
   applyAutoPair(next: AutoPairOptions): void
   applyTabSize?(tabSize: number): void
+  /** Coalesced editor reconfiguration for startup settings catch-up. */
+  applyEditorSettings?(update: EditorSettingsUpdate): void
   /** settingsRef 读写 + setSettings/setTheme 提交。 */
   getSettingsState(): UserSettings
   commitSettings(next: UserSettings): void
@@ -49,6 +53,8 @@ export interface AppSessionInitHost {
   /** workspaceRef 读取与提交（restoreSavedSession 重建工作区）。 */
   getWorkspace(): Workspace
   commitWorkspace(next: Workspace): void
+  /** Pre-populates the file tree with the validated root listing so the watcher skips a duplicate scan. */
+  commitRestoredFolder?(folder: string, entries: readonly TreeEntry[]): void
   /** docsRef 读写（惰性 tab 占位、恢复后的 syncDoc）。 */
   getContents(tabId: number): string
   setContents(tabId: number, contents: string): void
@@ -76,14 +82,20 @@ export async function loadInitialSettings(host: AppSessionInitHost): Promise<Use
     const saved = await services.getSettings()
     if (saved) {
       if (host.isMounted()) {
-        if (saved.spellcheck !== host.getSettingsState().spellcheck) {
-          host.applySpellcheck(saved.spellcheck)
+        const current = host.getSettingsState()
+        const diff: EditorSettingsUpdate = {
+          ...(saved.spellcheck !== current.spellcheck ? { spellcheck: saved.spellcheck } : {}),
+          ...(!sameAutoPair(saved.autoPair, current.autoPair) ? { autoPair: saved.autoPair } : {}),
+          ...(saved.tabSize !== current.tabSize ? { tabSize: saved.tabSize } : {}),
         }
-        if (!sameAutoPair(saved.autoPair, host.getSettingsState().autoPair)) {
-          host.applyAutoPair(saved.autoPair)
-        }
-        if (saved.tabSize !== host.getSettingsState().tabSize) {
-          host.applyTabSize?.(saved.tabSize)
+        if (diff.spellcheck !== undefined || diff.autoPair !== undefined || diff.tabSize !== undefined) {
+          if (host.applyEditorSettings) {
+            host.applyEditorSettings(diff)
+          } else {
+            if (diff.spellcheck !== undefined) host.applySpellcheck(diff.spellcheck)
+            if (diff.autoPair !== undefined) host.applyAutoPair(diff.autoPair)
+            if (diff.tabSize !== undefined) host.applyTabSize?.(diff.tabSize)
+          }
         }
         host.commitSettings(saved)
         host.commitTheme(saved.theme)
@@ -98,12 +110,15 @@ export async function loadInitialSettings(host: AppSessionInitHost): Promise<Use
 
 export async function restoreSavedSession(
   host: AppSessionInitHost,
+  prefetchedState?: Promise<SavedSessionState | null> | SavedSessionState | null,
 ): Promise<ReadonlySet<string>> {
   const claimedRecoveryKeys = new Set<string>()
   const { services, documentScaleRegistry } = host
-  if (!services.getSessionState) return claimedRecoveryKeys
+  if (prefetchedState === undefined && !services.getSessionState) return claimedRecoveryKeys
   try {
-    const state = await services.getSessionState()
+    const state = prefetchedState !== undefined
+      ? await prefetchedState
+      : await services.getSessionState?.()
     if (!state) return claimedRecoveryKeys
     const hotExitTabs = state.hotExitTabs ?? []
     if (!state.folder && state.openPaths.length === 0 && hotExitTabs.length === 0) {
@@ -114,16 +129,18 @@ export async function restoreSavedSession(
       // 恢复的路径可能已被移动/删除（或换机恢复）：先用真实列举验证再采纳。
       // 失效会话整体丢弃并提示一次——绝不带着死路径进入工作区，让后续每次
       // 交互都重复报同一个错。
+      let rootEntries: TreeEntry[] = []
       try {
         // Authorization MUST precede the listing: `list_dir` only serves
         // directories this window was granted, so a fire-and-forget grant
         // would make every restored workspace look missing.
         await services.allowWorkspaceDir?.(state.folder)
-        await services.listDir?.(state.folder)
+        rootEntries = (await services.listDir?.(state.folder)) ?? []
       } catch {
         services.reportError(t("error.workspaceFolderMissing"))
         return claimedRecoveryKeys
       }
+      host.commitRestoredFolder?.(state.folder, rootEntries)
       host.commitWorkspace(openFolder(host.getWorkspace(), state.folder))
     }
 
@@ -143,14 +160,10 @@ export async function restoreSavedSession(
       const ordered = [primary, ...state.openPaths.filter(path => path !== primary)]
       let activeTabId = host.getWorkspace().activeId
       let firstTabOpened = false
+      let firstOpenedIndex = -1
 
-      for (const path of ordered) {
-        if (firstTabOpened) {
-          host.commitWorkspace(
-            addTab(host.getWorkspace(), lazyFileSession(host.getWorkspace().nextId, path)),
-          )
-          continue
-        }
+      for (let index = 0; index < ordered.length; index++) {
+        const path = ordered[index]
         // primary 不可读时按序补位一次，成功后其余全部惰性。
         try {
           const snapshot = await services.readDocument(path)
@@ -158,12 +171,15 @@ export async function restoreSavedSession(
           await services.allowDocumentAssets(path)
           const updated = openSession(host.getWorkspace().tabs[0], snapshot)
           host.setContents(updated.id, snapshot.contents)
-          if (snapshot.stats) documentScaleRegistry.setBytes(updated.id, snapshot.stats.byteLength)
+          documentScaleRegistry.setBytes(updated.id, snapshot.stats?.byteLength)
+          documentScaleRegistry.setLines(updated.id, snapshot.docText?.lines ?? snapshot.stats?.lineCount)
           if (!host.resetTabDocument(updated, snapshot.contents)) {
             host.commitWorkspace(replaceTabSession(host.getWorkspace(), updated))
           }
           firstTabOpened = true
+          firstOpenedIndex = index
           activeTabId = updated.id
+          break
         } catch (error) {
           getGlobalLogger().warn(
             "session",
@@ -173,7 +189,11 @@ export async function restoreSavedSession(
       }
 
       if (firstTabOpened) {
-        const focused = focusTab(host.getWorkspace(), activeTabId)
+        let batched = host.getWorkspace()
+        for (const path of ordered.slice(firstOpenedIndex + 1)) {
+          batched = addTab(batched, lazyFileSession(batched.nextId, path))
+        }
+        const focused = focusTab(batched, activeTabId)
         host.commitWorkspace(focused)
         const active = activeSession(focused)
         host.syncDoc(host.getContents(active.id), active.id)
@@ -197,6 +217,16 @@ interface RestoredHotExitTab {
   readonly draftKey: string | null
 }
 
+type PreparedHotExitEntry =
+  | { readonly kind: "lazy"; readonly path: string }
+  | {
+      readonly kind: "opened"
+      readonly snapshot: Extract<DiskSnapshot, { kind: "existing" }>
+      readonly contents: string
+      readonly draftKey: string | null
+    }
+  | { readonly kind: "untitled"; readonly contents: string; readonly draftKey: string }
+
 /**
  * Rebuilds the window exactly as it was closed: every file tab in its original
  * order, every dirty untitled tab, the active tab, and the unsaved buffers
@@ -211,27 +241,44 @@ async function restoreHotExitTabs(
 ): Promise<void> {
   const drafts = await readHotExitDrafts(host.services, entries)
   const activeIndex = state.activeTabIndex ?? 0
+  const prepared = await Promise.all(entries.map((entry, index) => {
+    const draft = entry.recoveryKey !== null ? drafts.get(entry.recoveryKey) ?? null : null
+    return prepareHotExitEntry(host.services, entry, draft, index === activeIndex)
+  }))
+
+  // Ensure the active restored tab is always eagerly loaded. When the saved
+  // active entry disappeared on disk, promote the first surviving lazy entry
+  // before building tabs so the active editor is never left blank.
+  const activePreparedIndex = await resolveActivePreparedIndex(
+    host.services, entries, drafts, prepared, activeIndex,
+  )
+  if (activePreparedIndex === null) return
+
   const workspace = host.getWorkspace()
-  // Reuse the pristine scratch tab's id for the first entry so the mounted view
-  // keeps its host element; the remaining entries take fresh ids.
+  // Reuse the pristine scratch tab's id ONLY for the first eager (non-lazy)
+  // entry so its pre-mounted EditorView never attaches to an unloaded lazy tab
+  // while preserving left-to-right view creation order.
+  const firstEagerIndex = prepared.findIndex(item => item !== null && item.kind !== "lazy")
   const firstTabId = workspace.tabs[0]?.id ?? 1
   let nextTabId = Math.max(workspace.nextId, firstTabId + 1)
   const restored: RestoredHotExitTab[] = []
   let activeTabId: number | undefined
 
-  for (let index = 0; index < entries.length; index++) {
-    const entry = entries[index]
-    const draft = entry.recoveryKey !== null ? drafts.get(entry.recoveryKey) ?? null : null
-    const tabId = restored.length === 0 ? firstTabId : nextTabId++
-    const tab = await materializeHotExitTab(host, entry, draft, index === activeIndex, tabId)
-    if (!tab) continue
+  for (let index = 0; index < prepared.length; index++) {
+    const item = prepared[index]
+    if (!item) continue
+    const tabId = index === firstEagerIndex ? firstTabId : nextTabId++
+    const tab = buildHotExitTab(host, item, tabId)
     restored.push(tab)
-    if (index === activeIndex) activeTabId = tab.tab.id
+    if (index === activePreparedIndex) activeTabId = tab.tab.id
   }
   if (restored.length === 0) return
 
   host.commitWorkspace(replaceTabs(workspace, restored.map(item => item.tab), activeTabId))
   for (const item of restored) {
+    // Lazy entries have no loaded content and must never own a mounted view or
+    // materialized doc entry until `loadLazyTab` activates them.
+    if (!sessionContentLoaded(item.tab)) continue
     host.setContents(item.tab.id, item.contents)
     // A reused tab id keeps the view created before the restore: it still holds
     // the pre-restore document identity and must be rebuilt from the restored
@@ -242,11 +289,51 @@ async function restoreHotExitTabs(
   const active = activeSession(host.getWorkspace())
   host.syncDoc(host.getContents(active.id), active.id)
 
-  for (const item of restored) {
-    if (item.draftKey !== null) {
-      await claimHotExitDraft(host, item, claimedRecoveryKeys)
-    }
+  await Promise.all(
+    restored
+      .filter(item => item.draftKey !== null)
+      .map(item => claimHotExitDraft(host, item, claimedRecoveryKeys)),
+  )
+}
+
+async function resolveActivePreparedIndex(
+  services: DesktopServices,
+  entries: readonly HotExitTabEntry[],
+  drafts: ReadonlyMap<string, { contents: string }>,
+  prepared: (PreparedHotExitEntry | null)[],
+  activeIndex: number,
+): Promise<number | null> {
+  if (activeIndex >= 0 && activeIndex < prepared.length && prepared[activeIndex] !== null) {
+    return activeIndex
   }
+  for (let index = 0; index < prepared.length; index++) {
+    const item = prepared[index]
+    if (!item) continue
+    if (item.kind !== "lazy") return index
+    const entry = entries[index]
+    const draft = entry.recoveryKey !== null ? drafts.get(entry.recoveryKey) ?? null : null
+    const promoted = await prepareHotExitEntry(services, entry, draft, true)
+    prepared[index] = promoted
+    if (promoted !== null) return index
+  }
+  return null
+}
+
+function buildHotExitTab(
+  host: AppSessionInitHost,
+  item: PreparedHotExitEntry,
+  tabId: number,
+): RestoredHotExitTab {
+  if (item.kind === "lazy") {
+    return { tab: lazyFileSession(tabId, item.path), contents: "", draftKey: null }
+  }
+  if (item.kind === "untitled") {
+    return { tab: createSession(tabId), contents: item.contents, draftKey: item.draftKey }
+  }
+  const tab = openSession(createSession(tabId), item.snapshot)
+  host.documentScaleRegistry.setBytes(tab.id, item.snapshot.stats?.byteLength)
+  host.documentScaleRegistry.setLines(tab.id, item.snapshot.docText?.lines ?? item.snapshot.stats?.lineCount)
+  return { tab, contents: item.contents, draftKey: item.draftKey }
 }
 
 async function readHotExitDrafts(
@@ -254,47 +341,43 @@ async function readHotExitDrafts(
   entries: readonly HotExitTabEntry[],
 ): Promise<ReadonlyMap<string, { contents: string }>> {
   const drafts = new Map<string, { contents: string }>()
-  if (!services.readRecovery) return drafts
-  for (const entry of entries) {
-    const key = entry.recoveryKey
-    if (key === null || drafts.has(key)) continue
+  const readRecovery = services.readRecovery
+  if (!readRecovery) return drafts
+  const keys = [...new Set(entries.map(entry => entry.recoveryKey).filter((key): key is string => key !== null))]
+  await Promise.all(keys.map(async key => {
     try {
-      const record = await services.readRecovery(key)
+      const record = await readRecovery(key)
       if (record.contents !== "") drafts.set(key, { contents: record.contents })
     } catch {
       // A transient read failure degrades that tab to its disk baseline; the
       // record stays on disk for the crash-recovery prompt.
     }
-  }
+  }))
   return drafts
 }
 
 /**
- * Opens one Hot Exit tab. A clean file tab is read eagerly only when it is the
- * active tab (the pre-`ensureViews` window needs its text); the rest stay lazy
- * exactly like a legacy restore. A dirty buffer always needs its disk baseline
- * first, because that baseline is what makes the adopted buffer dirty again.
+ * Fetches one Hot Exit tab's disk baseline concurrently. A clean file tab stays
+ * lazy unless it is the active tab; a dirty buffer always reads its disk
+ * baseline first so the adopted buffer remains dirty against it.
  */
-async function materializeHotExitTab(
-  host: AppSessionInitHost,
+async function prepareHotExitEntry(
+  services: DesktopServices,
   entry: HotExitTabEntry,
   draft: { readonly contents: string } | null,
   eager: boolean,
-  tabId: number,
-): Promise<RestoredHotExitTab | null> {
-  const { services, documentScaleRegistry } = host
+): Promise<PreparedHotExitEntry | null> {
   if (entry.kind === "file" && entry.path !== null) {
     if (draft === null && !eager) {
-      return { tab: lazyFileSession(tabId, entry.path), contents: "", draftKey: null }
+      return { kind: "lazy", path: entry.path }
     }
     try {
       const snapshot = await services.readDocument(entry.path)
       if (snapshot.kind !== "missing") {
         await services.allowDocumentAssets(entry.path)
-        const tab = openSession(createSession(tabId), snapshot)
-        if (snapshot.stats) documentScaleRegistry.setBytes(tab.id, snapshot.stats.byteLength)
         return {
-          tab,
+          kind: "opened",
+          snapshot,
           contents: draft?.contents ?? snapshot.contents,
           draftKey: draft ? entry.recoveryKey : null,
         }
@@ -303,11 +386,11 @@ async function materializeHotExitTab(
       /* fall through to the draft-only fallback */
     }
     // The file is gone or unreadable: keep the buffer rather than lose it.
-    if (draft === null) return null
-    return { tab: createSession(tabId), contents: draft.contents, draftKey: entry.recoveryKey }
+    if (draft === null || entry.recoveryKey === null) return null
+    return { kind: "untitled", contents: draft.contents, draftKey: entry.recoveryKey }
   }
-  if (draft === null) return null
-  return { tab: createSession(tabId), contents: draft.contents, draftKey: entry.recoveryKey }
+  if (draft === null || entry.recoveryKey === null) return null
+  return { kind: "untitled", contents: draft.contents, draftKey: entry.recoveryKey }
 }
 
 /**

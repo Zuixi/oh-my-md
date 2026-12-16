@@ -1,6 +1,6 @@
 import { StateField, type EditorState } from "@codemirror/state"
-import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
-import type { SyntaxNode } from "@lezer/common"
+import { syntaxTree } from "@codemirror/language"
+import type { SyntaxNode, Tree } from "@lezer/common"
 import { blockSelected } from "./blockSelection"
 
 export interface CodeEditingRange {
@@ -9,19 +9,23 @@ export interface CodeEditingRange {
 }
 
 function fencedCodeFromSide(
-  state: EditorState,
+  tree: Tree,
   pos: number,
   side: -1 | 1,
 ): CodeEditingRange | null {
-  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side)
+  let node: SyntaxNode | null = tree.resolve(pos, side)
   while (node && node.name !== "FencedCode") node = node.parent
   if (!node || pos < node.from || pos > node.to) return null
   return { from: node.from, to: node.to }
 }
 
 function fencedCodeAt(state: EditorState, pos: number): CodeEditingRange | null {
-  if (!syntaxTreeAvailable(state, Math.min(pos + 1, state.doc.length))) return null
-  return fencedCodeFromSide(state, pos, -1) ?? fencedCodeFromSide(state, pos, 1)
+  const tree = syntaxTree(state)
+  // Walk outer Markdown structure via `tree.resolve()` (never `resolveInner` or
+  // `syntaxTreeAvailable()`), which fails when a lazy nested code language has an
+  // unparsed fragment hole inside an already-parsed `FencedCode` block.
+  if (tree.length < pos) return null
+  return fencedCodeFromSide(tree, pos, -1) ?? fencedCodeFromSide(tree, pos, 1)
 }
 
 /**

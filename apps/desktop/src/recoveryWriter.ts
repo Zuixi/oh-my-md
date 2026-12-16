@@ -24,11 +24,19 @@ interface PendingWrite {
   timer: number
 }
 
+interface ContentFingerprint {
+  readonly key: string
+  readonly length: number
+  readonly hash: string
+}
+
 export interface RecoveryWriter {
   /** Schedules one trailing write per tab; settled when the outcome has been surfaced. */
   readonly save: (draft: RecoveryDraft, host: RecoveryHost) => Promise<void>
   /** Writes a moved draft immediately through the same per-tab queue. */
   readonly persistNow: (draft: RecoveryDraft, host: RecoveryHost) => Promise<boolean>
+  /** Clears cached write-dedup state for a tab (e.g., after a clean save removes its recovery record). */
+  readonly clearDedup: (tabId: number) => void
   /**
    * Drops a closed tab: cancels its pending write, invalidates its in-flight
    * one, and clears reporting state (recycled ids stay clean). Resolves once
@@ -54,7 +62,7 @@ export function createRecoveryWriter(): RecoveryWriter {
   const reported = new Set<number>()
   /** Writes that failed since the announced one, per tab. */
   const suppressed = new Map<number, number>()
-  const lastWritten = new Map<number, { key: string; contents: string }>()
+  const lastWritten = new Map<number, ContentFingerprint>()
   const pending = new Map<number, PendingWrite>()
   /** Per-tab epoch; `forget` bumps it so a write that settles afterwards is inert. */
   const epochs = new Map<number, number>()
@@ -78,7 +86,7 @@ export function createRecoveryWriter(): RecoveryWriter {
         // The tab was closed meanwhile: its record is being deleted, so this
         // completion must neither revive `lastWritten` nor report success.
         if ((epochs.get(tabId) ?? 0) !== epoch) return false
-        lastWritten.set(tabId, { key: entry.draft.key, contents: entry.draft.contents })
+        lastWritten.set(tabId, { key: entry.draft.key, ...fingerprintContents(entry.draft.contents) })
         announceRecovery(entry.draft, reported, suppressed)
         return true
       } catch (error) {
@@ -106,8 +114,15 @@ export function createRecoveryWriter(): RecoveryWriter {
     save: (draft, host) => {
       // 同内容去重：物化节奏重发的未变草稿不再触发 IPC/写盘。
       const written = lastWritten.get(draft.tabId)
-      if (!pending.has(draft.tabId) && !chains.has(draft.tabId)
-        && written?.key === draft.key && written.contents === draft.contents) return Promise.resolve()
+      if (
+        !pending.has(draft.tabId)
+        && !chains.has(draft.tabId)
+        && written?.key === draft.key
+        && written.length === draft.contents.length
+        && written.hash === fingerprintContents(draft.contents).hash
+      ) {
+        return Promise.resolve()
+      }
       const existing = pending.get(draft.tabId)
       if (existing) window.clearTimeout(existing.timer)
       const entry: PendingWrite = { draft, host, timer: 0 }
@@ -131,6 +146,9 @@ export function createRecoveryWriter(): RecoveryWriter {
       }
       return writeNow({ draft, host, timer: 0 })
     },
+    clearDedup: tabId => {
+      lastWritten.delete(tabId)
+    },
     forget: async tabId => {
       const entry = pending.get(tabId)
       if (entry) window.clearTimeout(entry.timer)
@@ -144,6 +162,23 @@ export function createRecoveryWriter(): RecoveryWriter {
       if (writes) await Promise.allSettled([...writes])
     },
   }
+}
+
+/**
+ * Compact deterministic 64-bit fingerprint (FNV-1a + position-weighted mix)
+ * so dedup never retains a reference to multi-megabyte document strings.
+ */
+function fingerprintContents(contents: string): { readonly length: number; readonly hash: string } {
+  let fnv = 0x811c9dc5
+  let mix = 0x9e3779b9
+  const length = contents.length
+  for (let i = 0; i < length; i++) {
+    const code = contents.charCodeAt(i)
+    fnv = Math.imul(fnv ^ code, 0x01000193)
+    mix = Math.imul(mix ^ (code + i), 0x85ebca6b)
+  }
+  const hash = `${(fnv >>> 0).toString(16).padStart(8, "0")}${(mix >>> 0).toString(16).padStart(8, "0")}`
+  return { length, hash }
 }
 
 /** `path=` carries the location for a named tab. The key is emitted only for a

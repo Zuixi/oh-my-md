@@ -24,9 +24,10 @@ import { nearestChunk, pendingInWindow } from "../src/decorations/buildDriver"
 
 export const TYPING_P95_BUDGET_MS = 16
 export const STATS_BUDGET_MS = 8
-// 表格滚入视口的引擎侧单次成本预算（advisory）：toDOM(wrap+工具栏) + 微任务里
-// 整表 DOM 构建（parseCell×单元格）+ measureBlockWidget 派发的整块装饰重建。
-// happy-dom 无布局 —— 数值代表脚本成本，不含浏览器 layout/paint。
+// Advisory per-table viewport reveal script budget: `toDOM` (wrap + toolbar) +
+// microtask table DOM build (`parseCell` per cell) + `view.requestMeasure()`
+// (zero `collectDecorationSpecs` decoration rebuilds). happy-dom has no layout,
+// so numbers measure script cost excluding browser layout/paint.
 export const TABLE_DRAW_BUDGET_MS = 16
 // 估算增益下限：块 widget estimatedHeight 相对「全部按一行行高」基线的倍数。
 // 修复前（estimatedHeight 缺省 -1）增益恒为 1x；20 行表格按行数外推应 ~30x。
@@ -400,11 +401,14 @@ export function tableEstimateGain(doc: string): {
   }
 }
 
-/** 一张表格滚入视口的引擎侧成本采样：对文档前 tables 张表逐张 toDOM（wrap +
- * 工具栏 + 微任务整表 DOM 构建）并等微任务落定（含 measureBlockWidget 派发
- * 触发的整块装饰重建）。滚出视口销毁 DOM 后再滚入即重复此成本 —— 这里用同一
- * widget 实例反复 toDOM 等价度量（每次都是全新 DOM）。happy-dom 无布局，
- * 数值代表脚本成本。 */
+/**
+ * Engine-side cost sample for scrolling a table into view: calls `toDOM` on the
+ * first `tables` blocks in the document (wrap + toolbar + microtask table DOM
+ * build) and waits for the microtask chain to settle (`view.requestMeasure()`,
+ * with zero `collectDecorationSpecs` rebuilds). Scrolling out and back in
+ * repeats this work; calling `toDOM` on the same widget instances measures the
+ * equivalent script cost in happy-dom (excluding layout).
+ */
 export async function measureTableDrawsMs(
   doc: string,
   opts: { tables?: number } = {},
@@ -426,8 +430,9 @@ export async function measureTableDrawsMs(
   for (const widget of tables) {
     const t0 = performance.now()
     const dom = widget.toDOM(view)
-    // toDOM 的 renderInto 在 Promise.resolve().then 里同步构建整表 DOM，
-    // measureBlockWidget 派发也在同一微任务链 —— setTimeout(0) 等全部落定。
+    // `toDOM`'s `renderInto` builds the table DOM in `Promise.resolve().then(...)`
+    // and requests `view.requestMeasure()` with zero `collectDecorationSpecs` rebuilds;
+    // `setTimeout(0)` drains the full microtask chain before sampling.
     await new Promise(resolve => setTimeout(resolve, 0))
     samples.push(performance.now() - t0)
     dom.remove()

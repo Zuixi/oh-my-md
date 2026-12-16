@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -131,10 +131,27 @@ describe("version single-source sync", () => {
   })
 })
 
+function resolveBashBinary(): string {
+  if (process.platform !== "win32") return "bash"
+  try {
+    const gitPath = execFileSync("where.exe", ["git"], { encoding: "utf8" })
+      .split(/\r?\n/)[0]
+      ?.trim()
+    if (gitPath) {
+      const candidate = resolve(dirname(gitPath), "..", "bin", "bash.exe")
+      if (existsSync(candidate)) return candidate
+    }
+  } catch {
+    // Fall back to PATH `bash`.
+  }
+  return "bash"
+}
+
 describe("Cargo.lock version rewrite", () => {
   it("bumps only the local omd package and leaves neighbours byte-identical", () => {
     const root = fixtureRepo([
-      ["scripts/sync-version.sh", readFileSync(SYNC_SCRIPT, "utf8")],
+      // Normalize CRLF checkouts on Windows so POSIX bash executes the fixture script cleanly.
+      ["scripts/sync-version.sh", readFileSync(SYNC_SCRIPT, "utf8").replace(/\r\n/g, "\n")],
       ["package.json", JSON.stringify({ name: "oh-my-md", version: "0.0.1" }, null, 2) + "\n"],
       [
         "apps/desktop/package.json",
@@ -147,9 +164,7 @@ describe("Cargo.lock version rewrite", () => {
       ["apps/desktop/src-tauri/Cargo.toml", '[package]\nname = "omd"\nversion = "0.0.1"\n'],
       ["apps/desktop/src-tauri/Cargo.lock", FIXTURE_CARGO_LOCK],
     ])
-    const scriptCopy = join(root, "scripts", "sync-version.sh")
-
-    const stdout = execFileSync("bash", [scriptCopy, "1.2.3"], {
+    const stdout = execFileSync(resolveBashBinary(), ["./scripts/sync-version.sh", "1.2.3"], {
       encoding: "utf8",
       cwd: root,
     })

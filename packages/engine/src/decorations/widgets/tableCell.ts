@@ -1,12 +1,13 @@
 import { parseCell, type CellNode, type CellParseOptions } from "../../parse/cell"
 import type { TableCellData, TableData } from "../../tables/model"
+import { applyCachedImageAttributes } from "./image"
 
 export type ResolveSrc = (src: string) => string
 
 function renderCellContainer(
   parent: HTMLElement,
   tag: string,
-  children: CellNode[],
+  children: readonly CellNode[],
   resolveSrc?: ResolveSrc,
 ): void {
   const el = document.createElement(tag)
@@ -53,18 +54,17 @@ function renderCellNode(parent: HTMLElement, node: CellNode, resolveSrc?: Resolv
     }
     case "image": {
       const img = document.createElement("img")
-      img.src = resolveSrc ? resolveSrc(node.src) : node.src
       img.alt = node.alt
       if (node.title !== null) img.title = node.title
       img.className = "omd-image"
-      img.decoding = "async"
       img.dataset.omdSrc = node.src
-      img.onerror = () => {
+      const resolved = resolveSrc ? resolveSrc(node.src) : node.src
+      applyCachedImageAttributes(img, resolved, undefined, () => {
         img.replaceWith(Object.assign(document.createElement("span"), {
           className: "omd-image-broken",
           textContent: node.src,
         }))
-      }
+      })
       parent.appendChild(img)
       return
     }
@@ -114,17 +114,19 @@ export function renderCellSlot(
   resolveSrc?: ResolveSrc,
   resolveReference?: CellParseOptions["resolveReference"],
 ): void {
-  el.style.removeProperty("position")
-  el.replaceChildren()
+  if (el.hasAttribute("style")) el.style.removeProperty("position")
+  if (el.childNodes.length > 0) el.replaceChildren()
   if (cell === null) {
     el.classList.add("omd-table-cell-missing")
     el.setAttribute("aria-disabled", "true")
     el.title = MISSING_CELL_TITLE
     return
   }
-  el.classList.remove("omd-table-cell-missing")
-  el.removeAttribute("aria-disabled")
-  el.removeAttribute("title")
+  if (el.classList.contains("omd-table-cell-missing")) {
+    el.classList.remove("omd-table-cell-missing")
+    el.removeAttribute("aria-disabled")
+    el.removeAttribute("title")
+  }
   // The table layer already consumed the `\|` shielding backslash, so the cell source is GFM
   // table semantics; reference definitions come from outside the table.
   renderTableCellContent(el, cell.text, resolveSrc, { pipeEscapes: "gfm-table", resolveReference })
@@ -141,11 +143,62 @@ export function tableEqualityKey(table: TableData): string {
   return parts.join("\u0001")
 }
 
+function findChildTable(root: HTMLElement): HTMLTableElement | null {
+  if (root.tagName === "TABLE") return root as HTMLTableElement
+  for (let child = root.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.tagName === "TABLE") return child as HTMLTableElement
+  }
+  return root.querySelector<HTMLTableElement>("table")
+}
+
+function sectionRows(section: HTMLTableSectionElement | null | undefined): ArrayLike<Element> | undefined {
+  if (!section) return undefined
+  // `happy-dom` leaves `HTMLTableSectionElement.rows` undefined; `.children` holds the `<tr>` elements.
+  return section.rows ?? section.children
+}
+
+function rowCells(row: Element | undefined): ArrayLike<HTMLElement> | undefined {
+  if (!row) return undefined
+  const cells = (row as HTMLTableRowElement).cells
+  return (cells ?? row.children) as ArrayLike<HTMLElement>
+}
+
+/**
+ * Direct `HTMLTableElement` row-by-row cell collection traversal (`tHead` + `tBodies`),
+ * avoiding `querySelectorAll` and per-row `Array.from` allocations.
+ */
+export function tableRowCellCollections(root: HTMLElement): ArrayLike<HTMLElement>[] {
+  const table = findChildTable(root)
+  if (!table) return []
+  const rows: ArrayLike<HTMLElement>[] = []
+  const headRow = sectionRows(table.tHead)?.[0]
+  const headCells = rowCells(headRow)
+  if (headCells && headCells.length > 0) rows.push(headCells)
+  const bodies = table.tBodies
+  for (let b = 0; b < bodies.length; b++) {
+    const bodyRows = sectionRows(bodies[b])
+    if (!bodyRows) continue
+    for (let r = 0; r < bodyRows.length; r++) {
+      const cells = rowCells(bodyRows[r])
+      if (cells) rows.push(cells)
+    }
+  }
+  return rows
+}
+
 export function tableCellElements(body: HTMLElement): HTMLElement[][] {
-  const head = Array.from(body.querySelectorAll<HTMLElement>("thead th"))
-  const rows = Array.from(body.querySelectorAll<HTMLElement>("tbody tr"))
-    .map(tr => Array.from(tr.children) as HTMLElement[])
-  return head.length > 0 ? [head, ...rows] : rows
+  return tableRowCellCollections(body).map(cells => Array.from(cells))
+}
+
+/** O(1) cell lookup by slot row (0 = header, 1..n = body rows) and column index. */
+export function tableCellAt(
+  table: TableData,
+  row: number,
+  column: number,
+): TableCellData | null {
+  if (row < 0 || column < 0) return null
+  const cells = row === 0 ? table.header.cells : table.rows[row - 1]?.cells
+  return cells?.[column] ?? null
 }
 
 export function tableCellDataRows(table: TableData): readonly (readonly (TableCellData | null)[])[] {

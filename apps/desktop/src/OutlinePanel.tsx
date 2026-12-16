@@ -15,7 +15,8 @@ export function OutlinePanel(props: {
 }) {
   const t = useT()
   const revealRef = useRef<HTMLDivElement | null>(null)
-  useCurrentReveal(props.items, props.statusStore, revealRef, props.resolveCurrentIndex)
+  const current = useCurrentOutlineIndex(props.items, props.statusStore, props.resolveCurrentIndex)
+  useCurrentReveal(current, revealRef)
   return (
     <aside className="outline">
       <div className="sidebar-title">{t("outline.title")}</div>
@@ -32,9 +33,8 @@ export function OutlinePanel(props: {
         <div ref={revealRef}>
           <OutlineList
             items={props.items}
-            resolveCurrentIndex={props.resolveCurrentIndex}
+            current={current}
             mapOffset={props.mapOffset}
-            statusStore={props.statusStore}
             onJump={props.onJump}
           />
         </div>
@@ -75,12 +75,9 @@ function useCurrentOutlineIndex(
  * panel scroll — untouched; same pattern as FileTree's active-row reveal.
  */
 function useCurrentReveal(
-  items: readonly OutlineItem[],
-  store: EditorStatusStore,
+  current: number,
   revealRef: React.RefObject<HTMLDivElement | null>,
-  resolveCurrentIndex?: (head: number) => number,
 ) {
-  const current = useCurrentOutlineIndex(items, store, resolveCurrentIndex)
   const lastRevealedRef = useRef(-1)
   useEffect(() => {
     if (current < 0 || current === lastRevealedRef.current) return
@@ -88,6 +85,47 @@ function useCurrentReveal(
     const buttons = revealRef.current?.querySelectorAll<HTMLButtonElement>(".outline-item")
     buttons?.[current]?.scrollIntoView({ block: "nearest" })
   }, [current, revealRef])
+}
+
+function OutlineListItems(props: {
+  items: readonly OutlineItem[]
+  current: number
+  mapOffset?: (from: number) => number
+  onJump: (from: number) => void
+}) {
+  return (
+    <>
+      {props.items.map((item, i) => (
+        <button
+          key={`${item.from}-${item.text}`}
+          type="button"
+          className={`outline-item level-${item.level}${i === props.current ? " is-current" : ""}`}
+          aria-current={i === props.current ? "location" : undefined}
+          onClick={() => props.onJump(props.mapOffset ? props.mapOffset(item.from) : item.from)}
+        >
+          {item.text}
+        </button>
+      ))}
+    </>
+  )
+}
+
+function SubscribedOutlineList(props: {
+  items: readonly OutlineItem[]
+  resolveCurrentIndex?: (head: number) => number
+  mapOffset?: (from: number) => number
+  statusStore: EditorStatusStore
+  onJump: (from: number) => void
+}) {
+  const current = useCurrentOutlineIndex(props.items, props.statusStore, props.resolveCurrentIndex)
+  return (
+    <OutlineListItems
+      items={props.items}
+      current={current}
+      mapOffset={props.mapOffset}
+      onJump={props.onJump}
+    />
+  )
 }
 
 /**
@@ -100,25 +138,29 @@ function useCurrentReveal(
  */
 export function OutlineList(props: {
   items: readonly OutlineItem[]
+  current?: number
   resolveCurrentIndex?: (head: number) => number
   mapOffset?: (from: number) => number
-  statusStore: EditorStatusStore
+  statusStore?: EditorStatusStore
   onJump: (from: number) => void
 }) {
-  const current = useCurrentOutlineIndex(props.items, props.statusStore, props.resolveCurrentIndex)
+  if (props.current !== undefined || !props.statusStore) {
+    return (
+      <OutlineListItems
+        items={props.items}
+        current={props.current ?? -1}
+        mapOffset={props.mapOffset}
+        onJump={props.onJump}
+      />
+    )
+  }
   return (
-    <>
-      {props.items.map((item, i) => (
-        <button
-          key={`${item.from}-${item.text}`}
-          type="button"
-          className={`outline-item level-${item.level}${i === current ? " is-current" : ""}`}
-          aria-current={i === current ? "location" : undefined}
-          onClick={() => props.onJump(props.mapOffset ? props.mapOffset(item.from) : item.from)}
-        >
-          {item.text}
-        </button>
-      ))}
-    </>
+    <SubscribedOutlineList
+      items={props.items}
+      resolveCurrentIndex={props.resolveCurrentIndex}
+      mapOffset={props.mapOffset}
+      statusStore={props.statusStore}
+      onJump={props.onJump}
+    />
   )
 }

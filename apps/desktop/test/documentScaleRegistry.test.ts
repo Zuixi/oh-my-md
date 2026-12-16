@@ -264,3 +264,41 @@ describe("document scale registry live document size", () => {
     expect(registry.isSafeMode(1)).toBe(false)
   })
 })
+
+describe("document scale registry pre-classification before first classify", () => {
+  it("returns SAFE_PERFORMANCE_POLICY immediately from setBytes or setReadOnly before classify runs", () => {
+    const registry = makeRegistry()
+    registry.setBytes(1, THRESHOLDS.safeModeBytes + 1)
+    expect(registry.performancePolicy(1)).toBe(SAFE_PERFORMANCE_POLICY)
+
+    registry.setReadOnly(2, true)
+    expect(registry.performancePolicy(2)).toBe(SAFE_PERFORMANCE_POLICY)
+
+    // Clearing metadata before classify restores standard policy.
+    registry.setBytes(1, undefined)
+    registry.setReadOnly(2, false)
+    expect(registry.performancePolicy(1)).toBe(STANDARD_PERFORMANCE_POLICY)
+    expect(registry.performancePolicy(2)).toBe(STANDARD_PERFORMANCE_POLICY)
+  })
+
+  it("returns WINDOWED_PERFORMANCE_POLICY and SAFE_PERFORMANCE_POLICY from setLines before classify runs", () => {
+    const registry = makeRegistry()
+    registry.setLines(1, WINDOWED_LIVE_MIN_LINES)
+    expect(registry.performancePolicy(1)).toBe(STANDARD_PERFORMANCE_POLICY)
+
+    registry.setLines(1, WINDOWED_LIVE_MIN_LINES + 1)
+    expect(registry.performancePolicy(1)).toBe(WINDOWED_PERFORMANCE_POLICY)
+
+    registry.setLines(1, THRESHOLDS.safeModeLines + 1)
+    expect(registry.performancePolicy(1)).toBe(SAFE_PERFORMANCE_POLICY)
+
+    registry.setLines(1, undefined)
+    expect(registry.performancePolicy(1)).toBe(STANDARD_PERFORMANCE_POLICY)
+  })
+
+  it("returns WINDOWED_PERFORMANCE_POLICY from setBytes before classify runs", () => {
+    const registry = makeRegistry()
+    registry.setBytes(1, WINDOWED_LIVE_MIN_BYTES + 1)
+    expect(registry.performancePolicy(1)).toBe(WINDOWED_PERFORMANCE_POLICY)
+  })
+})

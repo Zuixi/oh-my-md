@@ -1,3 +1,4 @@
+import { BoundedLru } from "../cache/boundedLru"
 import { normalizePasteUrl } from "../paste/urlPolicy"
 
 export type ComplexTableInline =
@@ -48,21 +49,36 @@ type InlineWrapperKind =
   | "subscript"
   | "superscript"
 
-const INLINE_WRAPPERS: Readonly<Record<string, InlineWrapperKind>> = {
-  strong: "strong",
-  b: "strong",
-  em: "emphasis",
-  i: "emphasis",
-  del: "strike",
-  s: "strike",
-  u: "underline",
-  mark: "highlight",
-  kbd: "kbd",
-  sub: "subscript",
-  sup: "superscript",
-}
+const INLINE_WRAPPERS: ReadonlyMap<string, InlineWrapperKind> = new Map([
+  ["strong", "strong"],
+  ["b", "strong"],
+  ["em", "emphasis"],
+  ["i", "emphasis"],
+  ["del", "strike"],
+  ["s", "strike"],
+  ["u", "underline"],
+  ["mark", "highlight"],
+  ["kbd", "kbd"],
+  ["sub", "subscript"],
+  ["sup", "superscript"],
+])
 
 const SECTION_TAGS: ReadonlySet<string> = new Set(["thead", "tbody", "tfoot"])
+const COMPLEX_TABLE_CACHE_MAX_ENTRIES = 128
+const COMPLEX_TABLE_CACHE_MAX_CHARS = 524_288
+export const MAX_CACHED_COMPLEX_TABLE_CHARS = 65_536
+export const MAX_CACHED_COMPLEX_TABLE_REJECT_CHARS = 4_096
+
+interface ComplexTableCacheEntry {
+  readonly model: ComplexTableModel | null
+  readonly weight: number
+}
+
+const complexTableCache = new BoundedLru<string, ComplexTableCacheEntry>({
+  maxEntries: COMPLEX_TABLE_CACHE_MAX_ENTRIES,
+  maxSize: COMPLEX_TABLE_CACHE_MAX_CHARS,
+  sizeOf: entry => entry.weight,
+})
 
 /**
  * Persisted `HTMLBlock` source → closed `ComplexTableModel`.
@@ -72,11 +88,27 @@ const SECTION_TAGS: ReadonlySet<string> = new Set(["thead", "tbody", "tfoot"])
  * or invalid/overlapping rowspan/colspan grid geometry.
  */
 export function parseComplexTableBlock(source: string): ComplexTableModel | null {
+  if (source.length <= MAX_CACHED_COMPLEX_TABLE_CHARS) {
+    const cached = complexTableCache.get(source)
+    if (cached !== undefined) return cached.model
+  }
+
   const normalized = source.replace(/\r\n/g, "\n").trim()
   if (normalized.includes("\r")) return null
   if (!ENVELOPE_RE.test(normalized)) return null
   if (BLANK_LINE_RE.test(normalized)) return null
 
+  const model = parseValidatedComplexTable(normalized)
+  const maxCacheChars = model === null
+    ? MAX_CACHED_COMPLEX_TABLE_REJECT_CHARS
+    : MAX_CACHED_COMPLEX_TABLE_CHARS
+  if (source.length <= maxCacheChars) {
+    complexTableCache.set(source, { model, weight: Math.max(1, source.length) })
+  }
+  return model
+}
+
+function parseValidatedComplexTable(normalized: string): ComplexTableModel | null {
   const doc = new DOMParser().parseFromString(normalized, "text/html")
   const body = doc.body
   if (!body) return null
@@ -235,7 +267,7 @@ function appendText(out: ComplexTableInline[], value: string): void {
 
 function parseInlineElement(el: Element, insideLink: boolean): ComplexTableInline | null {
   const tag = el.tagName.toLowerCase()
-  const wrapper = INLINE_WRAPPERS[tag]
+  const wrapper = INLINE_WRAPPERS.get(tag)
   if (wrapper) {
     if (el.attributes.length > 0) return null
     const children = parseInlineChildren(el, insideLink)

@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
   cellSourceOffsetAt,
+  focusEditableCell,
   mountEditableCell,
   renderEditableCell,
   syncEditableCell,
@@ -146,5 +147,52 @@ describe("renderEditableCell", () => {
     syncEditableCell(projection, cell, input, opts)
     expect(projection.firstChild).not.toBe(firstChild)
     cell.remove()
+  })
+
+  it("positions input synchronously on initial entry and skips redundant style writes when geometry is unchanged", () => {
+    const cell = mount()
+    cell.getBoundingClientRect = () => new DOMRect(10, 20, 100, 30)
+    const input = document.createElement("input")
+    input.value = "hello"
+    const projection = mountEditableCell(cell, input)
+
+    let anchorX = 24
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === cell) return new DOMRect(10, 20, 100, 30)
+      if (this.classList.contains("omd-table-caret")) return new DOMRect(anchorX, 26, 1, 16)
+      return origGetRect.call(this)
+    })
+    const leftSpy = vi.spyOn(input.style, "left", "set")
+    const topSpy = vi.spyOn(input.style, "top", "set")
+
+    try {
+      // Initial entry anchors synchronously.
+      focusEditableCell(projection, cell, input, undefined, undefined, { pipeEscapes: "gfm-table" }, 1)
+      expect(input.style.left).toBe("14px")
+      expect(input.style.top).toBe("6px")
+      const writesAfterEntry = leftSpy.mock.calls.length
+      expect(writesAfterEntry).toBeGreaterThanOrEqual(1)
+
+      // Typing with unchanged geometry must not rewrite left/top styles.
+      input.value = "hellox"
+      input.setSelectionRange(6, 6)
+      syncEditableCell(projection, cell, input, { pipeEscapes: "gfm-table" })
+      expect(leftSpy.mock.calls.length).toBe(writesAfterEntry)
+      expect(topSpy.mock.calls.length).toBe(writesAfterEntry)
+
+      // When anchor geometry moves, left/top update synchronously.
+      anchorX = 36
+      input.value = "helloxy"
+      input.setSelectionRange(7, 7)
+      syncEditableCell(projection, cell, input, { pipeEscapes: "gfm-table" })
+      expect(input.style.left).toBe("26px")
+      expect(leftSpy.mock.calls.length).toBe(writesAfterEntry + 1)
+    } finally {
+      leftSpy.mockRestore()
+      topSpy.mockRestore()
+      rectSpy.mockRestore()
+      cell.remove()
+    }
   })
 })

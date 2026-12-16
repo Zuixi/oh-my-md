@@ -10,6 +10,7 @@ import type { DesktopServices } from "./desktopServices"
 import type { EditorSession } from "./session"
 import { sessionContentLoaded, sessionPath } from "./session"
 import { emptyFileTree, setChildren, type FileTreeModel, type TreeEntry } from "./fileTreeState"
+import { restoredFolderHandoffFor, type RestoredFolderHandoff } from "./useAppWorkspaceRuntime"
 import { pathWithinDir } from "./workspace"
 
 export interface WorkspaceTreeActions {
@@ -28,11 +29,14 @@ export interface WorkspaceWatcherHost {
   readonly treeActions: WorkspaceTreeActions
   /** Commits a fresh tree model (App keeps the model in React state). */
   readonly commitTree: (next: FileTreeModel) => void
+  /** Optional explicit handoff for startup-restored folders (falls back to mount-stable lookup). */
+  readonly restoredFolderHandoff?: RestoredFolderHandoff
   /** Reads every open file tab and reconciles conflicts/disk changes. */
   readonly pollFileTabs: () => Promise<void>
 }
 
 interface FolderAuthEntry {
+  readonly services: DesktopServices
   readonly folder: string
   readonly ready: Promise<void>
 }
@@ -50,11 +54,25 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
   // Share one authorization promise per folder so `listDir` and `watchPaths`
   // both wait for `allowWorkspaceDir` without issuing duplicate IPC calls.
   const folderAuthRef = useRef<FolderAuthEntry | null>(null)
+  const prevServicesRef = useRef(services)
+  const lastWatchKeyRef = useRef<{ services: DesktopServices; key: string } | null>(null)
+
+  const resolveHandoff = (): RestoredFolderHandoff | undefined =>
+    latest.current.restoredFolderHandoff ?? restoredFolderHandoffFor(latest.current.commitTree)
 
   const ensureFolderAuthorized = (targetFolder: string): Promise<void> => {
     const cached = folderAuthRef.current
-    if (cached?.folder === targetFolder) return cached.ready
+    if (cached?.services === services && cached.folder === targetFolder) return cached.ready
+    if (
+      prevServicesRef.current === services
+      && resolveHandoff()?.isPrimedFolder(targetFolder, services)
+    ) {
+      const entry: FolderAuthEntry = { services, folder: targetFolder, ready: Promise.resolve() }
+      folderAuthRef.current = entry
+      return entry.ready
+    }
     const entry: FolderAuthEntry = {
+      services,
       folder: targetFolder,
       // A rejected grant must not stay cached: keeping it would both hide the
       // error and block every retry until this window is destroyed. Evict only
@@ -88,7 +106,26 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
   }
 
   useEffect(() => {
-    if (!folder || !services.listDir) return
+    const handoff = resolveHandoff()
+    const sameServices = prevServicesRef.current === services
+    if (!sameServices) {
+      folderAuthRef.current = null
+      handoff?.clearPrimedFolder()
+    }
+    prevServicesRef.current = services
+    if (!folder) {
+      handoff?.clearPrimedFolder()
+      folderAuthRef.current = null
+      return
+    }
+    if (!services.listDir) return
+    if (sameServices && handoff?.isPrimedFolder(folder, services)) {
+      if (folderAuthRef.current?.services !== services || folderAuthRef.current.folder !== folder) {
+        folderAuthRef.current = { services, folder, ready: Promise.resolve() }
+      }
+      latest.current.treeActions.clearTreeError(folder)
+      return
+    }
     let cancelled = false
     const listDir = services.listDir
     latest.current.commitTree(emptyFileTree())
@@ -145,19 +182,33 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
       const path = sessionPath(tab)
       if (path && (!folder || !pathWithinDir(path, folder))) paths.add(path)
     }
-    const targetPaths = [...paths]
+    const targetPaths = [...paths].sort()
+    const watchKey = JSON.stringify(targetPaths)
+    if (
+      lastWatchKeyRef.current?.services === services
+      && lastWatchKeyRef.current.key === watchKey
+    ) {
+      return
+    }
+    const applyWatch = (nextPaths: string[], nextKey: string) => {
+      const entry = { services, key: nextKey }
+      lastWatchKeyRef.current = entry
+      void watchPaths(nextPaths).catch(() => {
+        if (lastWatchKeyRef.current === entry) lastWatchKeyRef.current = null
+      })
+    }
     if (!folder) {
-      void watchPaths(targetPaths)
+      applyWatch(targetPaths, watchKey)
       return
     }
     void ensureFolderAuthorized(folder).then(() => {
-      if (!cancelled) void watchPaths(targetPaths)
+      if (!cancelled) applyWatch(targetPaths, watchKey)
     }).catch(() => {
       // An unauthorized root cannot be watched; watching the files outside it
       // is still useful, and the rejection must never surface as unhandled.
       if (cancelled) return
       const fallback = targetPaths.filter(path => path !== folder)
-      if (fallback.length > 0) void watchPaths(fallback)
+      if (fallback.length > 0) applyWatch(fallback, JSON.stringify(fallback))
     })
     return () => { cancelled = true }
   }, [folder, tabs, services])

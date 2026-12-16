@@ -1,11 +1,17 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { EditorState, type Extension } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { collectDecorationSpecs, livePreviewField } from "../src/decorations/build"
 import { makeState } from "./helpers"
 import { editorExtensions, imageBrokenLabel } from "../src/index"
 import { referenceIndexScanStats } from "../src/semantic/references"
-import { ImageWidget } from "../src/decorations/widgets/image"
+import {
+  applyCachedImageAttributes,
+  clearImageDimensionsCacheForTest,
+  ImageWidget,
+  MAX_IMAGE_CACHE_KEY_CHARS,
+  peekCachedImageDimensions,
+} from "../src/decorations/widgets/image"
 
 it("wires injected imageBrokenLabel into the facet", () => {
   const state = EditorState.create({
@@ -76,6 +82,149 @@ describe("ImageWidget DOM", () => {
     expect(imgOf("caption").title).toBe("caption")
     expect(imgOf(null).title).toBe("")
     expect(imgOf("").title).toBe("")
+  })
+
+  it("configures decoding, loading, cached dimensions, and handlers before assigning img.src", () => {
+    clearImageDimensionsCacheForTest()
+    const seedImg = document.createElement("img")
+    Object.defineProperty(seedImg, "naturalWidth", { value: 640, configurable: true })
+    Object.defineProperty(seedImg, "naturalHeight", { value: 360, configurable: true })
+    const onSeedLoad = vi.fn()
+    applyCachedImageAttributes(seedImg, "resolved://order.png", onSeedLoad)
+    seedImg.onload?.(new Event("load"))
+    expect(onSeedLoad).toHaveBeenCalledTimes(1)
+    expect(peekCachedImageDimensions("resolved://order.png")).toEqual({ width: 640, height: 360 })
+
+    // Verify property assignment ordering on a fresh <img> before `src` is assigned.
+    const img = document.createElement("img")
+    const order: string[] = []
+    let decodingVal = ""
+    let loadingVal = ""
+    let widthVal = 0
+    let heightVal = 0
+    let srcVal = ""
+    let onloadVal: ((e: Event) => void) | null = null
+    let onerrorVal: ((e: Event) => void) | null = null
+
+    Object.defineProperties(img, {
+      decoding: {
+        get: () => decodingVal,
+        set: (v: string) => { order.push("decoding"); decodingVal = v },
+        configurable: true,
+      },
+      loading: {
+        get: () => loadingVal,
+        set: (v: string) => { order.push("loading"); loadingVal = v },
+        configurable: true,
+      },
+      width: {
+        get: () => widthVal,
+        set: (v: number) => { order.push("width"); widthVal = v },
+        configurable: true,
+      },
+      height: {
+        get: () => heightVal,
+        set: (v: number) => { order.push("height"); heightVal = v },
+        configurable: true,
+      },
+      onload: {
+        get: () => onloadVal,
+        set: (v: ((e: Event) => void) | null) => { order.push("onload"); onloadVal = v },
+        configurable: true,
+      },
+      onerror: {
+        get: () => onerrorVal,
+        set: (v: ((e: Event) => void) | null) => { order.push("onerror"); onerrorVal = v },
+        configurable: true,
+      },
+      src: {
+        get: () => srcVal,
+        set: (v: string) => {
+          expect(decodingVal).toBe("async")
+          expect(loadingVal).toBe("lazy")
+          expect(widthVal).toBe(640)
+          expect(heightVal).toBe(360)
+          expect(typeof onloadVal).toBe("function")
+          expect(typeof onerrorVal).toBe("function")
+          order.push("src")
+          srcVal = v
+        },
+        configurable: true,
+      },
+    })
+
+    const onLoad = vi.fn()
+    const onError = vi.fn()
+    applyCachedImageAttributes(img, "resolved://order.png", onLoad, onError)
+
+    expect(order[order.length - 1]).toBe("src")
+    expect(order.slice(0, -1)).toEqual(
+      expect.arrayContaining(["decoding", "loading", "width", "height", "onload", "onerror"]),
+    )
+    expect(srcVal).toBe("resolved://order.png")
+
+    img.onerror?.(new Event("error"))
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+
+  it("ignores non-positive natural dimensions and applies lazy loading in ImageWidget.toDOM", () => {
+    clearImageDimensionsCacheForTest()
+    const blankImg = document.createElement("img")
+    Object.defineProperty(blankImg, "naturalWidth", { value: 0, configurable: true })
+    Object.defineProperty(blankImg, "naturalHeight", { value: 0, configurable: true })
+    applyCachedImageAttributes(blankImg, "resolved://empty.png")
+    blankImg.onload?.(new Event("load"))
+    expect(peekCachedImageDimensions("resolved://empty.png")).toBeUndefined()
+
+    const fakeView = { state: { facet: () => null } } as unknown as EditorView
+    const wrap = new ImageWidget("pic.png", "alt", "resolved://pic.png").toDOM(fakeView)
+    const img = wrap.querySelector("img.omd-image") as HTMLImageElement
+    expect(wrap.className).toBe("omd-image-wrap")
+    expect(img.decoding).toBe("async")
+    expect(img.loading).toBe("lazy")
+  })
+
+  it("never caches data: URIs or oversized keys in imageDimensionsCache", () => {
+    clearImageDimensionsCacheForTest()
+    const dataUri = `data:image/png;base64,${"A".repeat(256)}`
+    const longKey = `asset://local/${"x".repeat(MAX_IMAGE_CACHE_KEY_CHARS + 10)}`
+
+    for (const src of [dataUri, longKey]) {
+      const img = document.createElement("img")
+      Object.defineProperty(img, "naturalWidth", { value: 320, configurable: true })
+      Object.defineProperty(img, "naturalHeight", { value: 180, configurable: true })
+      applyCachedImageAttributes(img, src)
+      img.onload?.(new Event("load"))
+      expect(peekCachedImageDimensions(src)).toBeUndefined()
+      // Live img still gets natural dimensions on load without pinning the URI in cache.
+      expect(img.width).toBe(320)
+      expect(img.height).toBe(180)
+    }
+  })
+
+  it("updates live img width/height and cache when an overwritten image changes dimensions", () => {
+    clearImageDimensionsCacheForTest()
+    const src = "resolved://overwritten.png"
+
+    const first = document.createElement("img")
+    Object.defineProperty(first, "naturalWidth", { value: 640, configurable: true })
+    Object.defineProperty(first, "naturalHeight", { value: 360, configurable: true })
+    applyCachedImageAttributes(first, src)
+    first.onload?.(new Event("load"))
+    expect(peekCachedImageDimensions(src)).toEqual({ width: 640, height: 360 })
+
+    // Second mount seeds 640x360 from cache, then the overwritten asset decodes at 1024x768.
+    const second = document.createElement("img")
+    Object.defineProperty(second, "naturalWidth", { value: 1024, configurable: true })
+    Object.defineProperty(second, "naturalHeight", { value: 768, configurable: true })
+    applyCachedImageAttributes(second, src)
+    expect(second.width).toBe(640)
+    expect(second.height).toBe(360)
+
+    second.onload?.(new Event("load"))
+    expect(second.width).toBe(1024)
+    expect(second.height).toBe(768)
+    expect(peekCachedImageDimensions(src)).toEqual({ width: 1024, height: 768 })
   })
 })
 

@@ -12,7 +12,10 @@ import {
   footnoteIdFromDef,
   footnoteIdFromRef,
   footnoteSlug,
+  joinRendered,
+  mapRendered,
   prepareExportDocument,
+  prepareExportDocumentAsync,
   taskCheckboxHtml,
   type ExportContext,
 } from "./exportDoc"
@@ -262,35 +265,50 @@ export interface ExportRichHtmlOptions extends RichImageOptions {
   mermaidLabels?: ExportMermaidLabels
 }
 
-async function richChildren(
+function richChildren(
   node: SyntaxNode,
   state: EditorState,
   opts: ExportRichHtmlOptions,
   ctx: ExportContext,
   from = node.from,
   to = node.to,
-): Promise<string> {
-  let html = ""
+): string | Promise<string> {
+  const parts: Array<string | Promise<string>> = []
   let pos = from
   for (let child = node.firstChild; child && child.from < to; child = child.nextSibling) {
-    if (child.from > pos) html += escapeHtml(state.doc.sliceString(pos, child.from))
-    const rendered = renderRich(child, state, opts, ctx)
-    html += typeof rendered === "string" ? rendered : await rendered
+    if (child.from > pos) parts.push(escapeHtml(state.doc.sliceString(pos, child.from)))
+    parts.push(renderRich(child, state, opts, ctx))
     pos = Math.min(child.to, to)
   }
-  if (pos < to) html += escapeHtml(state.doc.sliceString(pos, to))
-  return html
+  if (pos < to) parts.push(escapeHtml(state.doc.sliceString(pos, to)))
+  return joinRendered(parts)
 }
 
-async function richLabelHtml(
+function richLabelHtml(
   node: SyntaxNode,
   state: EditorState,
   opts: ExportRichHtmlOptions,
   ctx: ExportContext,
   parts: LinkParts,
-): Promise<string> {
+): string | Promise<string> {
   if (parts.kind === "autolink") return escapeHtml(parts.text)
   return richChildren(node, state, opts, ctx, parts.labelFrom, parts.labelTo)
+}
+
+function richHeading(
+  level: number,
+  node: SyntaxNode,
+  state: EditorState,
+  opts: ExportRichHtmlOptions,
+  ctx: ExportContext,
+): string | Promise<string> {
+  // Reserve the slug synchronously in pre-order tree traversal before any
+  // async child (e.g. local image or math) resolves, so duplicate headings
+  // never swap suffixes based on completion order.
+  const id = ctx.nextHeadingId(headingPlainText(node, ctx.refs))
+  const attr = id ? ` id="${escapeHtml(id)}"` : ""
+  return mapRendered(richChildren(node, state, opts, ctx), inner =>
+    `<h${level}${attr}>${inner.trim()}</h${level}>`)
 }
 
 function renderRich(
@@ -303,13 +321,14 @@ function renderRich(
   if (skipped !== null) return skipped
   switch (node.name) {
     case "FrontMatter": return ""
+    case "InlineCode": return render(node, state, ctx)
     case "InlineMath": {
       const tex = state.doc.sliceString(node.from, node.to).replace(/^\$|\$$/g, "")
-      return renderMathHtml(tex.trim(), false)
+      return ctx.schedule(() => renderMathHtml(tex.trim(), false)).then(ctx.markMathFromHtml)
     }
     case "MathBlock": {
       const tex = mathTexOf(state.doc.sliceString(node.from, node.to))
-      return renderMathHtml(tex, true)
+      return ctx.schedule(() => renderMathHtml(tex, true)).then(ctx.markMathFromHtml)
     }
     case "FencedCode":
     case "CodeBlock": {
@@ -317,65 +336,67 @@ function renderRich(
       const infoNode = node.getChild("CodeInfo")
       const { lang, title } = parseFenceInfo(infoNode ? state.doc.sliceString(infoNode.from, infoNode.to) : "")
       if (lang.toLowerCase() === "mermaid") {
-        return renderMermaidHtml(codeText, opts.theme ?? "light", opts.mermaidLabels)
+        return ctx.schedule(() => renderMermaidHtml(codeText, opts.theme ?? "light", opts.mermaidLabels))
       }
-      return renderCodeHtml(codeText, lang, title)
+      return ctx.schedule(() => renderCodeHtml(codeText, lang, title))
     }
     case "Image": {
       const parts = imageParts(node, ctx.refs)
       if (!parts) return escapeHtml(state.doc.sliceString(node.from, node.to))
-      return richImageSrc(parts.src, opts).then(src => imageHtml(src, parts.alt, parts.title))
+      return ctx.schedule(() => richImageSrc(parts.src, opts)).then(src => imageHtml(src, parts.alt, parts.title))
     }
     case "Link":
     case "Autolink": {
       const parts = linkParts(node, ctx.refs)
       if (!parts) return escapeHtml(state.doc.sliceString(node.from, node.to))
-      return richLabelHtml(node, state, opts, ctx, parts).then(label =>
+      return mapRendered(richLabelHtml(node, state, opts, ctx, parts), label =>
         anchorHtml(parts.href, parts.title, label))
     }
     case "Table":
-      return richTableHtml(node, state, ctx, opts).then(
-        table => table ?? escapeHtml(state.doc.sliceString(node.from, node.to)))
+      return richTableHtml(node, state, ctx, opts) ?? escapeHtml(state.doc.sliceString(node.from, node.to))
     case "HTMLBlock": {
       const raw = state.doc.sliceString(node.from, node.to)
       if (isExplicitPageBreakHtml(raw)) return PAGE_BREAK_HTML
       const model = parseComplexTableBlock(raw)
-      if (model) return richComplexTableHtml(model, opts)
+      if (model) return richComplexTableHtml(model, opts, ctx)
       return escapeHtml(raw)
     }
     case "FootnoteDefinition": {
       const id = footnoteIdFromDef(node, state)
       if (!id) return escapeHtml(state.doc.sliceString(node.from, node.to))
       const slug = footnoteSlug(id)
-      return richChildren(node, state, opts, ctx).then(
+      return mapRendered(
+        richChildren(node, state, opts, ctx),
         s => `<section class="omd-fn-def" id="fn-${slug}"><span class="omd-fn-label">${escapeHtml(id)}.</span> ${s.trim()}</section>`,
       )
     }
-    case "ATXHeading1": return richChildren(node, state, opts, ctx).then(s => headingTag(1, node, ctx, s))
+    case "ATXHeading1": return richHeading(1, node, state, opts, ctx)
     case "SetextHeading1":
-      return richChildren(node, state, opts, ctx).then(s =>
-        isEffectiveSetextHeading(node) ? headingTag(1, node, ctx, s) : `<p>${s}</p>`)
-    case "ATXHeading2": return richChildren(node, state, opts, ctx).then(s => headingTag(2, node, ctx, s))
+      return isEffectiveSetextHeading(node)
+        ? richHeading(1, node, state, opts, ctx)
+        : mapRendered(richChildren(node, state, opts, ctx), s => `<p>${s}</p>`)
+    case "ATXHeading2": return richHeading(2, node, state, opts, ctx)
     case "SetextHeading2":
-      return richChildren(node, state, opts, ctx).then(s =>
-        isEffectiveSetextHeading(node) ? headingTag(2, node, ctx, s) : `<p>${s}</p>`)
-    case "ATXHeading3": return richChildren(node, state, opts, ctx).then(s => headingTag(3, node, ctx, s))
-    case "ATXHeading4": return richChildren(node, state, opts, ctx).then(s => headingTag(4, node, ctx, s))
-    case "ATXHeading5": return richChildren(node, state, opts, ctx).then(s => headingTag(5, node, ctx, s))
-    case "ATXHeading6": return richChildren(node, state, opts, ctx).then(s => headingTag(6, node, ctx, s))
-    case "Paragraph": return richChildren(node, state, opts, ctx).then(s => `<p>${s}</p>`)
-    case "Emphasis": return richChildren(node, state, opts, ctx).then(s => `<em>${s}</em>`)
-    case "StrongEmphasis": return richChildren(node, state, opts, ctx).then(s => `<strong>${s}</strong>`)
-    case "Strikethrough": return richChildren(node, state, opts, ctx).then(s => `<del>${s}</del>`)
-    case "Highlight": return richChildren(node, state, opts, ctx).then(s => `<mark>${s}</mark>`)
-    case "Underline": return richChildren(node, state, opts, ctx).then(s => `<u>${s}</u>`)
-    case "Kbd": return richChildren(node, state, opts, ctx).then(s => `<kbd>${s}</kbd>`)
-    case "Subscript": return richChildren(node, state, opts, ctx).then(s => `<sub>${s}</sub>`)
-    case "Superscript": return richChildren(node, state, opts, ctx).then(s => `<sup>${s}</sup>`)
-    case "BulletList": return richChildren(node, state, opts, ctx).then(s => `<ul>${s}</ul>`)
-    case "OrderedList": return richChildren(node, state, opts, ctx).then(s => `<${orderedListOpen(node, state)}>${s}</ol>`)
-    case "ListItem": return richChildren(node, state, opts, ctx).then(s => `<li>${s}</li>`)
-    case "Blockquote": return richChildren(node, state, opts, ctx).then(s => `<blockquote>${s}</blockquote>`)
+      return isEffectiveSetextHeading(node)
+        ? richHeading(2, node, state, opts, ctx)
+        : mapRendered(richChildren(node, state, opts, ctx), s => `<p>${s}</p>`)
+    case "ATXHeading3": return richHeading(3, node, state, opts, ctx)
+    case "ATXHeading4": return richHeading(4, node, state, opts, ctx)
+    case "ATXHeading5": return richHeading(5, node, state, opts, ctx)
+    case "ATXHeading6": return richHeading(6, node, state, opts, ctx)
+    case "Paragraph": return mapRendered(richChildren(node, state, opts, ctx), s => `<p>${s}</p>`)
+    case "Emphasis": return mapRendered(richChildren(node, state, opts, ctx), s => `<em>${s}</em>`)
+    case "StrongEmphasis": return mapRendered(richChildren(node, state, opts, ctx), s => `<strong>${s}</strong>`)
+    case "Strikethrough": return mapRendered(richChildren(node, state, opts, ctx), s => `<del>${s}</del>`)
+    case "Highlight": return mapRendered(richChildren(node, state, opts, ctx), s => `<mark>${s}</mark>`)
+    case "Underline": return mapRendered(richChildren(node, state, opts, ctx), s => `<u>${s}</u>`)
+    case "Kbd": return mapRendered(richChildren(node, state, opts, ctx), s => `<kbd>${s}</kbd>`)
+    case "Subscript": return mapRendered(richChildren(node, state, opts, ctx), s => `<sub>${s}</sub>`)
+    case "Superscript": return mapRendered(richChildren(node, state, opts, ctx), s => `<sup>${s}</sup>`)
+    case "BulletList": return mapRendered(richChildren(node, state, opts, ctx), s => `<ul>${s}</ul>`)
+    case "OrderedList": return mapRendered(richChildren(node, state, opts, ctx), s => `<${orderedListOpen(node, state)}>${s}</ol>`)
+    case "ListItem": return mapRendered(richChildren(node, state, opts, ctx), s => `<li>${s}</li>`)
+    case "Blockquote": return mapRendered(richChildren(node, state, opts, ctx), s => `<blockquote>${s}</blockquote>`)
     default:
       // Any unrecognised container: walk children richly so nested math/code is rendered.
       if (node.firstChild) return richChildren(node, state, opts, ctx)
@@ -414,12 +435,25 @@ export async function exportRichHtml(
   // the native inline document allows exactly the readiness handshake by hash.
   const csp = includeReadyScript ? EXPORT_NATIVE_CSP_META : EXPORT_CSP_META
   const readyScript = includeReadyScript ? EXPORT_READY_SCRIPT : ""
-  const ctx = prepareExportDocument(state)
-  const renderedBody = await renderRich(ctx.topNode, state, options, ctx)
+  const ctx = await prepareExportDocumentAsync(state)
+  let rendered: string | Promise<string>
+  try {
+    rendered = renderRich(ctx.topNode, state, options, ctx)
+  } catch (error) {
+    ctx.cancel(error, { rejectPending: false })
+    throw error
+  }
+  let renderedBody: string
+  try {
+    renderedBody = await rendered
+  } catch (error) {
+    ctx.cancel(error)
+    throw error
+  }
   const body = exportDocumentBody(renderedBody)
   // Only load and inline the KaTeX stylesheet + 20 woff2 fonts when the
   // rendered document actually contains KaTeX output (including table cells).
-  const katexCss = body.includes('class="katex') ? await loadKatexExportCss() : ""
+  const katexCss = ctx.hasMath() ? await loadKatexExportCss() : ""
   // KaTeX first so both the base typography and user CSS can override it.
   // `@media print` adds zero CSS specificity, so `printStyle` must follow
   // `baseStyle`/`widthStyle` to reset body padding/max-width while preceding

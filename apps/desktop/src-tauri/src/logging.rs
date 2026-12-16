@@ -464,7 +464,7 @@ pub fn setup_logging(app: &tauri::AppHandle, raw_settings: &str) {
 /// not exist: `LogState.dir` is empty there, and "Open Log Folder" has nothing
 /// honest to open.
 #[tauri::command]
-pub fn open_log_dir(state: tauri::State<'_, LogState>) -> Result<(), String> {
+pub async fn open_log_dir(state: tauri::State<'_, LogState>) -> Result<(), String> {
     if matches!(
         state.destination,
         LogDestination::Off | LogDestination::LevelOff
@@ -474,8 +474,11 @@ pub fn open_log_dir(state: tauri::State<'_, LogState>) -> Result<(), String> {
     if state.destination == LogDestination::Disabled {
         return Err("file logging is disabled; there is no log folder to open".to_string());
     }
-    tauri_plugin_opener::open_path(state.dir.to_string_lossy().into_owned(), None::<&str>)
-        .map_err(|e| e.to_string())
+    let dir = state.dir.to_string_lossy().into_owned();
+    crate::blocked("open log dir", move || {
+        tauri_plugin_opener::open_path(dir, None::<&str>).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Reports where logging went, for the Settings surface.
@@ -496,6 +499,14 @@ pub struct LogStateView {
     pub destination: LogDestination,
 }
 
+fn should_log_startup_environment(state: &LogState) -> bool {
+    state.level != log::LevelFilter::Off
+        && matches!(
+            state.destination,
+            LogDestination::Directory | LogDestination::Fallback
+        )
+}
+
 /// Version, OS, arch and the resolved logging destination. One line each so
 /// the header is greppable.
 ///
@@ -504,15 +515,25 @@ pub struct LogStateView {
 /// plugin was configured with (see [`LogState::level`]).
 pub fn log_startup_header(state: &LogState) {
     log::info!("app started {}", env!("CARGO_PKG_VERSION"));
-    log::info!(
-        "environment os={} arch={} log_level={} log_dir={:?} degraded={} destination={:?}",
-        os_info::get(),
-        std::env::consts::ARCH,
-        state.level,
-        state.dir,
-        state.degraded,
-        state.destination
-    );
+    if !should_log_startup_environment(state) {
+        return;
+    }
+    let level = state.level;
+    let dir = state.dir.clone();
+    let degraded = state.degraded;
+    let destination = state.destination;
+    // `os_info::get()` queries OS tooling/APIs; defer it off `.setup()`'s main thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        log::info!(
+            "environment os={} arch={} log_level={} log_dir={:?} degraded={} destination={:?}",
+            os_info::get(),
+            std::env::consts::ARCH,
+            level,
+            dir,
+            degraded,
+            destination
+        );
+    });
 }
 
 /// Logs the panic message, its `file:line`, and the thread, then chains to the
@@ -604,6 +625,52 @@ pub(crate) fn install_webview_termination_hook<R: tauri::Runtime>(
             webview.label()
         );
     })
+}
+
+#[cfg(test)]
+mod startup_header_tests {
+    use super::*;
+
+    fn state_with(destination: LogDestination, level: log::LevelFilter) -> LogState {
+        LogState {
+            degraded: matches!(
+                destination,
+                LogDestination::Fallback | LogDestination::Disabled
+            ),
+            dir: PathBuf::new(),
+            file_stem: String::new(),
+            destination,
+            level,
+        }
+    }
+
+    #[test]
+    fn skips_os_info_spawn_when_logging_is_disabled_or_off() {
+        assert!(!should_log_startup_environment(&state_with(
+            LogDestination::Disabled,
+            log::LevelFilter::Info
+        )));
+        assert!(!should_log_startup_environment(&state_with(
+            LogDestination::Off,
+            log::LevelFilter::Off
+        )));
+        assert!(!should_log_startup_environment(&state_with(
+            LogDestination::LevelOff,
+            log::LevelFilter::Off
+        )));
+        assert!(!should_log_startup_environment(&state_with(
+            LogDestination::Directory,
+            log::LevelFilter::Off
+        )));
+        assert!(should_log_startup_environment(&state_with(
+            LogDestination::Directory,
+            log::LevelFilter::Info
+        )));
+        assert!(should_log_startup_environment(&state_with(
+            LogDestination::Fallback,
+            log::LevelFilter::Debug
+        )));
+    }
 }
 
 #[cfg(test)]

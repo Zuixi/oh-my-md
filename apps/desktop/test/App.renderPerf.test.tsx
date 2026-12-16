@@ -80,5 +80,10 @@ describe("zero App re-render while typing", () => {
     expect(status).toContain("4 words")
     expect(status).toContain(`${FINAL_DOC.length} chars`)
     expect(topBarRender).toHaveBeenCalledTimes(shellRendersAfterDirty)
+
+    // Keystroke caret/mode updates also update StatusBar with zero shell renders.
+    act(() => handle.getOptions().onStatusChange?.({ cursor: "1:10", head: 9, mode: "live" }))
+    expect(document.querySelector(".statusbar")?.textContent).toContain("1:10")
+    expect(topBarRender).toHaveBeenCalledTimes(shellRendersAfterDirty)
   })
 })

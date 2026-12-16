@@ -6,8 +6,10 @@ import type { OutlineItem } from "@omd/engine"
 import { createDocumentStore } from "../src/documentStore"
 import { createEditor } from "../src/Editor"
 import { createEditorStatusStore } from "../src/editorStatusStore"
+import { createEditorRegistry } from "../src/editorRegistry"
 import { INDEX_CHANGE_COALESCE_MS, createDocumentIndexClient } from "../src/documentIndexClient"
 import { createOutlineController, useOutlineItems, type OutlineController } from "../src/outlineController"
+import { AppOutlinePanel } from "../src/AppOutlinePanel"
 import { OutlineList, OutlinePanel } from "../src/OutlinePanel"
 import { createWorkspace } from "../src/workspace"
 
@@ -415,5 +417,59 @@ describe("OutlinePanel stays stable while typing above a heading", () => {
     expect(screen.getByRole("status").textContent).toContain("Outline unavailable")
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("OutlinePanel subscription efficiency and collapsed shell", () => {
+  it("subscribes to statusStore once per mounted OutlinePanel instead of twice", () => {
+    const store = createEditorStatusStore({ cursor: "1:1", head: 10, mode: "live" })
+    const subscribeSpy = vi.spyOn(store, "subscribe")
+    render(<OutlinePanel items={ITEMS} statusStore={store} onJump={vi.fn()} />)
+    expect(subscribeSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the outline landmark shell in DOM while closed without mounting OutlinePanel or subscribing to statusStore", () => {
+    const docStore = createDocumentStore(createWorkspace())
+    const documentIndex = createDocumentIndexClient({ coalesceMs: 0 })
+    const controller = createOutlineController({ store: docStore, documentIndex })
+    const statusStore = createEditorStatusStore({ cursor: "1:1", head: 0, mode: "live" })
+    const subscribeSpy = vi.spyOn(statusStore, "subscribe")
+    const registry = createEditorRegistry()
+
+    try {
+      const { rerender } = render(
+        <AppOutlinePanel
+          store={docStore}
+          registry={registry}
+          outline={controller}
+          statusStore={statusStore}
+          outlineOpen={false}
+          onToggleOutline={vi.fn()}
+        />,
+      )
+
+      const aside = document.getElementById("outline-panel")
+      expect(aside).toBeTruthy()
+      expect(aside?.classList.contains("is-hidden")).toBe(true)
+      expect(aside?.querySelector(".outline")).toBeNull()
+      expect(subscribeSpy).not.toHaveBeenCalled()
+
+      rerender(
+        <AppOutlinePanel
+          store={docStore}
+          registry={registry}
+          outline={controller}
+          statusStore={statusStore}
+          outlineOpen={true}
+          onToggleOutline={vi.fn()}
+        />,
+      )
+
+      expect(aside?.querySelector(".outline")).toBeTruthy()
+      expect(subscribeSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      controller.dispose()
+      documentIndex.dispose()
+    }
   })
 })

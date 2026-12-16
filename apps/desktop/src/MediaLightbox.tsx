@@ -11,6 +11,8 @@ import {
   type RenderedMermaid,
 } from "@omd/engine"
 import { useT } from "./i18n"
+import { useLazyDialogOpener } from "./Dialog"
+export { useMediaLightbox } from "./useMediaLightbox"
 import {
   IDENTITY_TRANSFORM,
   LIGHTBOX_CLICK_DRAG_THRESHOLD_PX,
@@ -69,18 +71,6 @@ function measureSvgUnscaled(content: HTMLElement | null, svg: Element): BoxSize 
   return rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : null
 }
 
-/**
- * Bind lightbox state to the active tab/document identity so switching tabs,
- * closing a tab, or reloading a document automatically dismisses any stale
- * inspection overlay and its `editSource` closure.
- */
-export function useMediaLightbox(activeTabId: number, activeDocumentId: number) {
-  const [target, setTarget] = useState<MediaInspectTarget | null>(null)
-  useEffect(() => { setTarget(null) }, [activeTabId, activeDocumentId])
-  const close = useCallback(() => setTarget(null), [])
-  return { target, open: setTarget, close }
-}
-
 export function MediaLightbox(props: {
   target: MediaInspectTarget | null
   onClose: () => void
@@ -99,10 +89,13 @@ function MediaLightboxDialog(props: {
   const svgPrefix = useMemo(() => `omd-lb-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [rawId])
   const dialogRef = useRef<HTMLDialogElement | null>(null)
   const closeBtnRef = useRef<HTMLButtonElement | null>(null)
+  const boundaryOpenerRef = useRef<HTMLElement | null>(null)
+  boundaryOpenerRef.current = useLazyDialogOpener()
   const openerRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const stageRectRef = useRef<DOMRect | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const svgFrameRef = useRef<HTMLDivElement | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
@@ -119,12 +112,23 @@ function MediaLightboxDialog(props: {
   const [mermaidState, setMermaidState] = useState<MediaLoadState>("loading")
   const [mermaidTheme, setMermaidTheme] = useState<MermaidTheme>(resolveDocumentMermaidTheme)
 
-  const viewportSize = useCallback((): BoxSize | null => {
+  const getStageRect = useCallback((): DOMRect | null => {
+    if (stageRectRef.current) return stageRectRef.current
     const stage = stageRef.current
     if (!stage) return null
     const rect = stage.getBoundingClientRect()
-    return rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : null
+    if (rect.width > 0 && rect.height > 0) {
+      stageRectRef.current = rect
+    }
+    return rect
   }, [])
+
+  const viewportSize = useCallback((): BoxSize | null => {
+    const rect = getStageRect()
+    return rect && rect.width > 0 && rect.height > 0
+      ? { width: rect.width, height: rect.height }
+      : null
+  }, [getStageRect])
 
   const flushTransformToDom = useCallback(() => {
     if (rafRef.current !== null) {
@@ -177,9 +181,8 @@ function MediaLightboxDialog(props: {
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
-    openerRef.current = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
+    openerRef.current = boundaryOpenerRef.current
+      ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     if (!dialog.open) {
       if (typeof dialog.showModal === "function") dialog.showModal()
       else dialog.setAttribute("open", "")
@@ -188,7 +191,13 @@ function MediaLightboxDialog(props: {
     const restoreOpenerFocus = () => {
       const opener = openerRef.current
       openerRef.current = null
-      if (opener?.isConnected) opener.focus()
+      if (!opener?.isConnected) return
+      opener.focus()
+      if (document.activeElement !== opener && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (opener.isConnected) opener.focus()
+        })
+      }
     }
     const handleClose = () => {
       onCloseRef.current()
@@ -295,16 +304,22 @@ function MediaLightboxDialog(props: {
     commitTransform(IDENTITY_TRANSFORM, true)
   }, [target, mermaidTheme, svgPrefix, computeFitTransform, commitTransform])
 
-  // Keep fit/clamping accurate when the desktop window is resized while inspecting.
+  // Keep fit/clamping accurate when the desktop window is resized while inspecting,
+  // and cache the stage rect so drag/wheel handlers perform zero layout reads.
   useEffect(() => {
     const stage = stageRef.current
     if (!stage || typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver(() => {
+      const rect = stage.getBoundingClientRect()
+      stageRectRef.current = rect.width > 0 && rect.height > 0 ? rect : null
       if (!userAdjustedRef.current) commitTransform(computeFitTransform(), true)
       else commitTransform(transformRef.current, true)
     })
     observer.observe(stage)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      stageRectRef.current = null
+    }
   }, [computeFitTransform, commitTransform])
 
   // Non-passive wheel listener: pinch zooms, two-finger trackpad pans, mouse wheel zooms at cursor.
@@ -314,9 +329,9 @@ function MediaLightboxDialog(props: {
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault()
       userAdjustedRef.current = true
-      const rect = stage.getBoundingClientRect()
-      const focalX = Number.isFinite(event.clientX) ? event.clientX - (rect.left + rect.width / 2) : 0
-      const focalY = Number.isFinite(event.clientY) ? event.clientY - (rect.top + rect.height / 2) : 0
+      const rect = getStageRect()
+      const focalX = rect && Number.isFinite(event.clientX) ? event.clientX - (rect.left + rect.width / 2) : 0
+      const focalY = rect && Number.isFinite(event.clientY) ? event.clientY - (rect.top + rect.height / 2) : 0
       const next = applyWheelGesture(
         transformRef.current,
         {
@@ -334,7 +349,7 @@ function MediaLightboxDialog(props: {
     }
     stage.addEventListener("wheel", handleWheel, { passive: false })
     return () => stage.removeEventListener("wheel", handleWheel)
-  }, [commitTransform])
+  }, [commitTransform, getStageRect])
 
   const zoomIn = useCallback(() => {
     userAdjustedRef.current = true
@@ -450,11 +465,10 @@ function MediaLightboxDialog(props: {
       lastY: event.clientY,
       moved: false,
     }
-    // Capture only after the pointer actually moves (see handlePointerMove).
-    // Capturing on pointerdown retargets pointerup/click to the stage, which
-    // makes `finishDrag`'s backdrop test close the viewer on any media click
-    // and prevents the double-click zoom from ever firing.
-    setDragging(true)
+    // Capture and cursor-state flip only after movement crosses the click
+    // threshold: plain clicks never trigger a React state render, and capturing
+    // on pointerdown would retarget pointerup/click to the stage (breaking
+    // double-click zoom and making media clicks close the backdrop).
   }
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -468,6 +482,7 @@ function MediaLightboxDialog(props: {
       const dist = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY)
       if (dist > LIGHTBOX_CLICK_DRAG_THRESHOLD_PX) {
         drag.moved = true
+        setDragging(true)
         event.currentTarget.setPointerCapture?.(event.pointerId)
       }
     }
@@ -481,11 +496,13 @@ function MediaLightboxDialog(props: {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
     dragRef.current = null
-    setDragging(false)
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
-    if (drag.moved) flushTransformToDom()
+    if (drag.moved) {
+      setDragging(false)
+      flushTransformToDom()
+    }
     if (allowBackdropClose && !drag.moved && event.target === stageRef.current) {
       closeDialog()
     }
@@ -493,9 +510,8 @@ function MediaLightboxDialog(props: {
 
   const handleMediaDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     event.stopPropagation()
-    const stage = stageRef.current
-    if (!stage) return
-    const rect = stage.getBoundingClientRect()
+    const rect = getStageRect()
+    if (!rect) return
     const focalX = event.clientX - (rect.left + rect.width / 2)
     const focalY = event.clientY - (rect.top + rect.height / 2)
     const fit = computeFitTransform()

@@ -565,12 +565,12 @@ describe("block widget pipeline", () => {
       }))
       .mockResolvedValueOnce({ svg: '<svg class="omd-mermaid-svg"><text>dark-ok</text></svg>' } as never)
 
-    let measureEffects = 0
+    let measureCalls = 0
     const widget = new MermaidWidget("graph TD; A-->B", 0)
     const dom = widget.toDOM({
-      requestMeasure: () => {},
+      requestMeasure: () => { measureCalls += 1 },
       posAtDOM: () => 0,
-      dispatch: () => { measureEffects += 1 },
+      dispatch: () => {},
       focus: () => {},
     } as never)
     document.body.appendChild(dom)
@@ -586,7 +586,7 @@ describe("block widget pipeline", () => {
         expect(body.dataset.omdRender).toBe("svg")
         expect(body.textContent).toContain("dark-ok")
       })
-      expect(measureEffects).toBeGreaterThanOrEqual(1)
+      expect(measureCalls).toBeGreaterThanOrEqual(1)
     } finally {
       widget.destroy(dom)
       dom.remove()
@@ -657,5 +657,38 @@ describe("block widget pipeline", () => {
     expect(dom1Revived.querySelector<HTMLElement>(".omd-block-body")?.dataset.omdRender).toBe("svg")
     widget.destroy(dom1Revived)
     widget2.destroy(dom2)
+  })
+
+  it("shares a single IntersectionObserver per scroll container across CodeWidget and MermaidWidget", () => {
+    clearMermaidSvgCacheForTest()
+    let observerCreations = 0
+    let observedTargets = 0
+    let disconnected = 0
+    class SharedMockObserver {
+      constructor() { observerCreations++ }
+      observe() { observedTargets++ }
+      unobserve() {}
+      disconnect() { disconnected++ }
+    }
+    vi.stubGlobal("IntersectionObserver", SharedMockObserver)
+    const scroller = document.createElement("div")
+    document.body.appendChild(scroller)
+    const view = { scrollDOM: scroller, requestMeasure: () => {} } as never
+    try {
+      const codeWidget = new CodeWidget({ src: "const sharedObs = 1", pos: 0, lang: "js", title: "" })
+      const mermaidWidget = new MermaidWidget("graph TD; SharedA-->SharedB", 0)
+      const codeDom = codeWidget.toDOM(view)
+      const mermaidDom = mermaidWidget.toDOM(view)
+      expect(observerCreations).toBe(1)
+      expect(observedTargets).toBe(2)
+
+      codeWidget.destroy(codeDom)
+      expect(disconnected).toBe(0)
+      mermaidWidget.destroy(mermaidDom)
+      expect(disconnected).toBe(1)
+    } finally {
+      scroller.remove()
+      vi.unstubAllGlobals()
+    }
   })
 })

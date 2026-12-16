@@ -70,18 +70,18 @@ pub(crate) async fn write_paste_assets(
     document_path: String,
     assets: Vec<PasteAssetWrite>,
 ) -> Result<PasteAssetBatch, String> {
-    // Pasted bytes land in `assets/` next to the document, so the document must
-    // be a file this window already opened or saved — a pasted image must never
-    // become a way to create files next to an arbitrary path, or to write beside
-    // a document the host opened read-only.
-    crate::auth_scope::assert_file_writable(
-        Some(window.label()),
-        std::path::Path::new(&document_path),
-    )?;
+    let label = window.label().to_string();
+    let auth_label = label.clone();
     let registered_document_path = PathBuf::from(&document_path);
     let (batch, written_paths, canonical_assets_dir) =
         tauri::async_runtime::spawn_blocking(move || {
-            write_paste_assets_impl(Path::new(&document_path), assets)
+            // Pasted bytes land in `assets/` next to the document, so the document must
+            // be a file this window already opened or saved — a pasted image must never
+            // become a way to create files next to an arbitrary path, or to write beside
+            // a document the host opened read-only.
+            let doc_path = std::path::Path::new(&document_path);
+            crate::auth_scope::assert_file_writable(Some(&auth_label), doc_path)?;
+            write_paste_assets_impl(doc_path, assets)
         })
         .await
         .map_err(|error| format!("paste asset task failed: {error}"))??;
@@ -105,7 +105,7 @@ pub(crate) async fn write_paste_assets(
             .insert(
                 batch_id.clone(),
                 PendingBatch {
-                    window_label: window.label().to_string(),
+                    window_label: label,
                     document_path: registered_document_path,
                     paths: written_paths,
                 },

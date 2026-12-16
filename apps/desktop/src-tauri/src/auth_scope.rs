@@ -13,14 +13,18 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+
+mod path_eval;
+pub(crate) use path_eval::{
+    absolute_path, canonical_directory, canonical_parent_and_name, has_markdown_extension,
+    reject_traversal, resolve_canonical_with_missing_tail,
+};
+use path_eval::{has_visible_components, lexical_path, parent_and_name, root_grants};
 
 /// Scope for call sites with no window; never means "anything is allowed".
 const INTERNAL_SCOPE: &str = "test";
-
-/// What a recursive root grant may reach: never `Cargo.toml`, scripts, or bins.
-const MARKDOWN_EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
 
 const FILE_UNAUTHORIZED: &str = "path is outside the authorized workspace";
 const WORKSPACE_UNAUTHORIZED: &str = "workspace directory was not authorized by user selection";
@@ -101,116 +105,6 @@ fn push_unique(list: &mut Vec<PathBuf>, path: PathBuf) {
     if !list.iter().any(|existing| existing == &path) {
         list.push(path);
     }
-}
-
-/// Rejects `.`/`..` before any filesystem call: `canonicalize` alone resolves
-/// `/docs/../etc` to `/etc`.
-pub(crate) fn reject_traversal(path: &Path) -> Result<(), String> {
-    if path
-        .components()
-        .any(|component| matches!(component, Component::ParentDir))
-    {
-        return Err("path must not contain traversal".into());
-    }
-    Ok(())
-}
-
-/// Absolute path without traversal components (workspace roots, assets).
-/// `Path::components` folds away `.`, so a raw segment scan is needed.
-pub(crate) fn absolute_path(path: &Path) -> Result<(), String> {
-    let has_dot_segment = path
-        .as_os_str()
-        .to_string_lossy()
-        .split(std::path::MAIN_SEPARATOR)
-        .any(|segment| segment == "." || segment == "..");
-    if !path.is_absolute()
-        || has_dot_segment
-        || path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-    {
-        return Err("path must be an absolute path without traversal".into());
-    }
-    Ok(())
-}
-
-pub(crate) fn canonical_directory(path: &Path) -> Result<PathBuf, String> {
-    reject_traversal(path)?;
-    let directory = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
-    if !directory.is_dir() {
-        return Err("path is not a directory".into());
-    }
-    Ok(directory)
-}
-
-/// Canonical parent plus the final name. The name is not canonicalized: it may
-/// legitimately not exist yet (create/rename/save-as).
-pub(crate) fn canonical_parent_and_name(
-    path: &Path,
-) -> Result<(PathBuf, &std::ffi::OsStr), String> {
-    reject_traversal(path)?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| "path must include a file or directory name".to_string())?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| "path must include a parent directory".to_string())?;
-    Ok((canonical_directory(parent)?, name))
-}
-
-/// `canonical parent + name`: a symlinked document matches both through its
-/// link node and through its resolved target.
-fn lexical_path(path: &Path) -> Option<PathBuf> {
-    let (parent, name) = canonical_parent_and_name(path).ok()?;
-    Some(parent.join(name))
-}
-
-/// Canonical form that tolerates a path which does not exist (yet).
-///
-/// A save-as/export target has no inode, and a document whose folder was deleted
-/// while its tab is open must still resolve to *itself* so the read answers
-/// `Missing` instead of `PermissionDenied`. Canonicalizing the deepest existing
-/// ancestor and re-appending the missing tail serves both, and keeps symlink and
-/// macOS `/private/var` aliases aligned with what a later save reports back.
-pub(crate) fn resolve_canonical_with_missing_tail(path: &Path) -> Result<PathBuf, String> {
-    reject_traversal(path)?;
-    absolute_path(path)?;
-    if let Ok(resolved) = std::fs::canonicalize(path) {
-        return Ok(resolved);
-    }
-    for ancestor in path.ancestors() {
-        let Ok(existing) = std::fs::canonicalize(ancestor) else {
-            continue;
-        };
-        if !existing.is_dir() {
-            continue;
-        }
-        let tail = path
-            .strip_prefix(ancestor)
-            .map_err(|error| error.to_string())?;
-        return Ok(existing.join(tail));
-    }
-    Err("path has no resolvable ancestor directory".into())
-}
-
-pub(crate) fn has_markdown_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            MARKDOWN_EXTENSIONS
-                .iter()
-                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
-        })
-}
-
-/// A root is recursive, so it refuses hidden paths (`.ssh/id_rsa`) and non-Markdown.
-fn root_grants(root: &Path, target: &Path) -> bool {
-    let Ok(relative) = target.strip_prefix(root) else {
-        return false;
-    };
-    !relative.as_os_str().is_empty()
-        && has_visible_components(relative)
-        && has_markdown_extension(target)
 }
 
 fn grant_path(window_label: &str, file: &Path, kind: PathKind) -> Result<PathBuf, String> {
@@ -373,6 +267,20 @@ pub(crate) fn assert_workspace_entry_mutable(
     Ok(MutableEntry { target, metadata })
 }
 
+fn is_file_or_workspace_authorized(
+    auth: &WindowAuth,
+    target: &Path,
+    lexical: Option<&Path>,
+) -> bool {
+    let explicit = auth
+        .files
+        .iter()
+        .any(|existing| existing == target || lexical.is_some_and(|path| existing == path));
+    // Symlink-escape invariant: only canonical `target` may match workspace `roots`.
+    let inside_root = auth.roots.iter().any(|root| root_grants(root, target));
+    explicit || inside_root
+}
+
 /// A document this window may read or write: an explicit file grant, or a
 /// Markdown file inside a granted workspace root.
 pub fn assert_file_or_workspace_authorized(
@@ -380,25 +288,17 @@ pub fn assert_file_or_workspace_authorized(
     file_path: &Path,
 ) -> Result<(PathBuf, OsString), String> {
     let target = resolve_canonical_with_missing_tail(file_path)?;
-    let explicit = assert_path(window_label, file_path, PathKind::Files, FILE_UNAUTHORIZED).is_ok();
-    let inside_root = {
+    let lexical = lexical_path(file_path);
+    let authorized = {
         let scopes = scopes();
         scopes
             .get(scope_label(window_label))
-            .is_some_and(|auth| auth.roots.iter().any(|root| root_grants(root, &target)))
+            .is_some_and(|auth| is_file_or_workspace_authorized(auth, &target, lexical.as_deref()))
     };
-    if !explicit && !inside_root {
+    if !authorized {
         return Err(FILE_UNAUTHORIZED.into());
     }
-    let name = target
-        .file_name()
-        .ok_or_else(|| "path must include a file name".to_string())?
-        .to_os_string();
-    let parent = target
-        .parent()
-        .ok_or_else(|| "path must include a parent directory".to_string())?
-        .to_path_buf();
-    Ok((parent, name))
+    parent_and_name(&target)
 }
 
 /// Records whether this window opened `file` read-only.
@@ -407,6 +307,13 @@ pub fn assert_file_or_workspace_authorized(
 /// compromised renderer clear its own protection. Only the host's own
 /// stat/read results may call this.
 pub fn set_document_access_mode(window_label: &str, file: &Path, mode: AccessMode) {
+    if mode == AccessMode::ReadWrite
+        && scopes()
+            .get(window_label)
+            .is_none_or(|auth| auth.read_only_files.is_empty())
+    {
+        return;
+    }
     let keys = access_mode_keys(file);
     let mut scopes = scopes();
     let auth = scopes.entry(window_label.to_string()).or_default();
@@ -462,16 +369,12 @@ pub fn assert_file_writable(
         let scopes = scopes();
         match scopes.get(scope_label(window_label)) {
             Some(auth) => {
-                let explicit = auth.files.contains(&target)
-                    || lexical
-                        .as_ref()
-                        .is_some_and(|path| auth.files.contains(path));
-                let inside_root = auth.roots.iter().any(|root| root_grants(root, &target));
+                let authorized = is_file_or_workspace_authorized(auth, &target, lexical.as_deref());
                 let read_only = auth.read_only_files.contains(&target)
                     || lexical
                         .as_ref()
                         .is_some_and(|path| auth.read_only_files.contains(path));
-                (explicit || inside_root, read_only)
+                (authorized, read_only)
             }
             None => (false, false),
         }
@@ -482,15 +385,7 @@ pub fn assert_file_writable(
     if read_only || exceeds_read_only_threshold(&target) {
         return Err(DOCUMENT_READ_ONLY.into());
     }
-    let name = target
-        .file_name()
-        .ok_or_else(|| "path must include a file name".to_string())?
-        .to_os_string();
-    let parent = target
-        .parent()
-        .ok_or_else(|| "path must include a parent directory".to_string())?
-        .to_path_buf();
-    Ok((parent, name))
+    parent_and_name(&target)
 }
 
 fn exceeds_read_only_threshold(path: &Path) -> bool {
@@ -520,14 +415,6 @@ fn reaches_visible_root(scope: &str, canonical: &Path) -> bool {
                 .is_ok_and(has_visible_components)
         })
     })
-}
-
-/// Whether every component of a root-relative path is visible. Dotfiles and
-/// dot-directories are never reached through a recursive grant.
-fn has_visible_components(relative: &Path) -> bool {
-    !relative
-        .components()
-        .any(|component| component.as_os_str().to_string_lossy().starts_with('.'))
 }
 
 fn is_granted_root(scope: &str, canonical: &Path) -> bool {
@@ -677,6 +564,37 @@ pub fn authorize_from_settings_json(window_label: &str, settings_json: &str) {
     }
 }
 
+pub(crate) fn validate_session_value_for_save(
+    window_label: &str,
+    value: &serde_json::Value,
+) -> Result<(), String> {
+    validate_session_values_for_save(window_label, value, None)
+}
+
+fn validate_session_values_for_save(
+    window_label: &str,
+    candidate: &serde_json::Value,
+    existing: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    let persisted_folder = existing.and_then(|value| json_string(value, "folder"));
+    let persisted_paths = existing.map(session_paths).unwrap_or_default();
+    if let Some(folder) = json_string(candidate, "folder") {
+        let unchanged = persisted_folder.as_deref() == Some(folder.as_str());
+        if !unchanged && !is_authorized_directory(Some(window_label), Path::new(&folder)) {
+            return Err(SESSION_UNAUTHORIZED.into());
+        }
+    }
+    for path in session_paths(candidate) {
+        if persisted_paths.contains(&path) {
+            continue;
+        }
+        if assert_file_or_workspace_authorized(Some(window_label), Path::new(&path)).is_err() {
+            return Err(SESSION_UNAUTHORIZED.into());
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a session shard that introduces a path this window never had.
 ///
 /// A shard is just JSON the webview can write, so without this check a
@@ -690,27 +608,11 @@ pub fn validate_session_json_for_save(
 ) -> Result<(), String> {
     let candidate: serde_json::Value = serde_json::from_str(candidate_json)
         .map_err(|_| "session state is not valid JSON".to_string())?;
-    let existing: Option<serde_json::Value> =
-        existing_disk_json.and_then(|raw| serde_json::from_str(raw).ok());
-    let persisted_folder = existing
-        .as_ref()
-        .and_then(|value| json_string(value, "folder"));
-    let persisted_paths = existing.as_ref().map(session_paths).unwrap_or_default();
-    if let Some(folder) = json_string(&candidate, "folder") {
-        let unchanged = persisted_folder.as_deref() == Some(folder.as_str());
-        if !unchanged && !is_authorized_directory(Some(window_label), Path::new(&folder)) {
-            return Err(SESSION_UNAUTHORIZED.into());
-        }
-    }
-    for path in session_paths(&candidate) {
-        if persisted_paths.contains(&path) {
-            continue;
-        }
-        if assert_file_or_workspace_authorized(Some(window_label), Path::new(&path)).is_err() {
-            return Err(SESSION_UNAUTHORIZED.into());
-        }
-    }
-    Ok(())
+    let Some(existing_raw) = existing_disk_json else {
+        return validate_session_value_for_save(window_label, &candidate);
+    };
+    let existing: Option<serde_json::Value> = serde_json::from_str(existing_raw).ok();
+    validate_session_values_for_save(window_label, &candidate, existing.as_ref())
 }
 
 /// Refuses a settings write that smuggles in an unvetted `customCssPath`; the
@@ -763,3 +665,109 @@ pub fn authorize_recovered_paths<'a>(window_label: &str, paths: impl IntoIterato
 #[cfg(test)]
 #[path = "auth_scope_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("omd-auth-perf-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn root_grants_never_authorize_lexical_symlink_escapes() {
+        let root = tmp("root-escape");
+        let outside = tmp("outside-escape");
+        let outside_doc = outside.join("secret.md");
+        std::fs::write(&outside_doc, "secret").unwrap();
+        let canonical_root = std::fs::canonicalize(&root).unwrap();
+        let canonical_outside = std::fs::canonicalize(&outside_doc).unwrap();
+        let lexical_inside = canonical_root.join("leak.md");
+
+        let mut auth = WindowAuth::default();
+        auth.roots.push(canonical_root);
+        // Only canonical `target` is checked against `roots`; a lexical path
+        // inside the root pointing outside must be rejected.
+        assert!(!is_file_or_workspace_authorized(
+            &auth,
+            &canonical_outside,
+            Some(&lexical_inside)
+        ));
+
+        // Explicit `files` grant still matches either `target` or `lexical`.
+        auth.files.push(lexical_inside.clone());
+        assert!(is_file_or_workspace_authorized(
+            &auth,
+            &canonical_outside,
+            Some(&lexical_inside)
+        ));
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn assert_file_or_workspace_authorized_rejects_symlink_escapes() {
+        use std::os::unix::fs::symlink;
+
+        let root = tmp("unix-escape");
+        let outside = tmp("unix-outside");
+        let secret_md = outside.join("secret.md");
+        let hidden = root.join(".env");
+        let non_md = root.join("Cargo.toml");
+        let real_md = root.join("real.md");
+        for file in [&secret_md, &hidden, &non_md, &real_md] {
+            std::fs::write(file, "x").unwrap();
+        }
+        let leak_outside = root.join("leak-outside.md");
+        let leak_hidden = root.join("leak-hidden.md");
+        let leak_non_md = root.join("leak-toml.md");
+        let valid_link = root.join("alias.md");
+        symlink(&secret_md, &leak_outside).unwrap();
+        symlink(&hidden, &leak_hidden).unwrap();
+        symlink(&non_md, &leak_non_md).unwrap();
+        symlink(&real_md, &valid_link).unwrap();
+
+        authorize_workspace_root("sym-escape-w", &root).unwrap();
+        assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &leak_outside).is_err());
+        assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &leak_hidden).is_err());
+        assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &leak_non_md).is_err());
+        assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &valid_link).is_ok());
+
+        // Explicitly granting a symlink allows reading through both link and target.
+        authorize_document_file("sym-explicit-w", &leak_outside).unwrap();
+        assert!(assert_file_or_workspace_authorized(Some("sym-explicit-w"), &leak_outside).is_ok());
+        assert!(assert_file_or_workspace_authorized(Some("sym-explicit-w"), &secret_md).is_ok());
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn validate_session_value_for_save_enforces_grants_without_double_parse() {
+        let root = tmp("session-value");
+        let doc = root.join("note.md");
+        let ungranted = root.join("other.md");
+        std::fs::write(&doc, "x").unwrap();
+        std::fs::write(&ungranted, "y").unwrap();
+
+        authorize_document_file("sess-val-w", &doc).unwrap();
+        let valid = serde_json::json!({
+            "openPaths": [doc],
+            "hotExitTabs": [{ "path": doc }]
+        });
+        validate_session_value_for_save("sess-val-w", &valid).unwrap();
+
+        let invalid = serde_json::json!({
+            "openPaths": [doc, ungranted]
+        });
+        assert!(validate_session_value_for_save("sess-val-w", &invalid).is_err());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

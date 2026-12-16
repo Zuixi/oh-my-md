@@ -1,5 +1,5 @@
 import { EditorView, keymap, dropCursor, highlightActiveLine, type ViewUpdate } from "@codemirror/view"
-import { Compartment, EditorState, Facet, Prec, type ChangeDesc, type ChangeSet, type Text } from "@codemirror/state"
+import { Compartment, EditorState, Facet, Prec, type ChangeDesc, type ChangeSet, type StateEffect, type Text } from "@codemirror/state"
 import { history, defaultKeymap, historyKeymap } from "@codemirror/commands"
 import {
   classifyLink,
@@ -259,6 +259,33 @@ export function setEditorTabSize(view: EditorView, tabSize: number): void {
 /** Hot-applies the engine's auto pair toggles to a mounted view (settings modal). */
 export function setEditorAutoPair(view: EditorView, options: AutoPairOptions): void {
   view.dispatch({ effects: setAutoPair(options) })
+}
+
+export interface EditorSettingsUpdate {
+  readonly spellcheck?: boolean
+  readonly autoPair?: AutoPairOptions
+  readonly tabSize?: number
+}
+
+/**
+ * Coalesces changed editor settings (`spellcheck`, `autoPair`, `tabSize`)
+ * into a single CodeMirror reconfiguration transaction (`0` dispatches when empty).
+ */
+export function applyEditorSettings(
+  view: EditorView,
+  update: EditorSettingsUpdate,
+): void {
+  const effects: StateEffect<unknown>[] = []
+  if (update.spellcheck !== undefined) {
+    effects.push(spellcheckCompartment.reconfigure(spellcheckAttr(update.spellcheck)))
+  }
+  if (update.autoPair !== undefined) {
+    effects.push(setAutoPair(update.autoPair))
+  }
+  if (update.tabSize !== undefined) {
+    effects.push(tabSizeCompartment.reconfigure(EditorState.tabSize.of(update.tabSize)))
+  }
+  if (effects.length > 0) view.dispatch({ effects })
 }
 
 function createEditorState(

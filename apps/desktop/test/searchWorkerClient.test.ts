@@ -107,4 +107,73 @@ describe("createSearchWorkerClient", () => {
     expect(await third).toEqual({ kind: "cancelled", revision: 3 })
     expect(terminateSpies[2]).toHaveBeenCalledTimes(1)
   })
+
+  it("releaseDoc clears idle worker state and forces re-sync on next search", async () => {
+    const { createWorker, posted, terminateSpies } = makeFakeWorkerFactory()
+    const client = createSearchWorkerClient({ createWorker, timeoutMs: 100 })
+    try {
+      // Calling releaseDoc before any worker exists is a no-op.
+      client.releaseDoc()
+      expect(terminateSpies).toHaveLength(0)
+
+      const doc = Text.of(["alpha beta"])
+      const first = await client.find({
+        doc,
+        revision: 1,
+        source: "alpha",
+        caseSensitive: true,
+        direction: "next",
+        anchor: 0,
+      })
+      expect(first.kind).toBe("match")
+      expect(posted.filter(m => m.type === "syncStart")).toHaveLength(1)
+
+      client.releaseDoc()
+      expect(posted.some(m => m.type === "clear")).toBe(true)
+      expect(terminateSpies[0]).not.toHaveBeenCalled()
+
+      // Same Text instance re-syncs because releaseDoc cleared syncedDoc.
+      const second = await client.find({
+        doc,
+        revision: 2,
+        source: "beta",
+        caseSensitive: true,
+        direction: "next",
+        anchor: 0,
+      })
+      expect(second.kind).toBe("match")
+      expect(posted.filter(m => m.type === "syncStart")).toHaveLength(2)
+    } finally {
+      client.dispose()
+    }
+  })
+
+  it("releaseDoc supersedes and terminates an in-flight worker", async () => {
+    const { createWorker, terminateSpies } = makeFakeWorkerFactory({
+      hangTypes: new Set(["find"]),
+    })
+    const client = createSearchWorkerClient({ createWorker, timeoutMs: 100 })
+    try {
+      const doc = Text.of(["alpha beta"])
+      const pending = client.find({
+        doc,
+        revision: 1,
+        source: "alpha",
+        caseSensitive: true,
+        direction: "next",
+        anchor: 0,
+      })
+      client.releaseDoc()
+      expect(await pending).toEqual({ kind: "cancelled", revision: 1 })
+      expect(terminateSpies[0]).toHaveBeenCalledTimes(1)
+    } finally {
+      client.dispose()
+    }
+  })
+
+  it("handleRegexWorkerMessage clear resets cached docKey, chunks, and text", () => {
+    const state = { docKey: 3, chunks: ["stale"], text: "large cached body" }
+    expect(handleRegexWorkerMessage(state, { type: "clear" })).toBeNull()
+    expect(state).toEqual({ docKey: -1, chunks: [], text: "" })
+  })
 })
