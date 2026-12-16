@@ -47,10 +47,21 @@ describe("CI workflow", () => {
     expect(e2e).toContain("test:e2e")
   })
 
+  it("pins fixed macOS and Windows runners on the Rust matrix", () => {
+    const rust = jobBlock("rust", "bench")
+    const matrixLine = /^\s*os:\s*\[.*\]$/m.exec(rust)?.[0] ?? ""
+    expect(matrixLine).toContain("macos-15-intel")
+    expect(matrixLine).toContain("ubuntu-latest")
+    expect(matrixLine).toContain("windows-2022")
+    expect(matrixLine).not.toContain("macos-latest")
+    expect(matrixLine).not.toContain("windows-latest")
+  })
+
   it("runs desktop contract guards on release, Dependabot, and Cargo manifest changes without triggering E2E", () => {
     const changes = jobBlock("changes", "engine")
     for (const path of [
       ".github/workflows/release.yml",
+      ".github/workflows/winget.yml",
       ".github/workflows/export-smoke-manual.yml",
       ".github/dependabot.yml",
       "apps/desktop/src-tauri/Cargo.toml",

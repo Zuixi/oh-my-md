@@ -184,9 +184,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # WebView2 152 on windows-2025 has an upstream runtime regression;
-        # the 2022 image keeps a working evergreen runtime for the export smoke.
-        os: [macos-latest, ubuntu-latest, windows-2022]
+        # Pin macos-15-intel (separate x86_64 pool; GitHub-hosted macOS ARM64
+        # `macos-latest` runners experience capacity starvation and 15m
+        # acquisition timeouts). WebView2 152 on windows-2025 has an upstream
+        # runtime regression; windows-2022 keeps a working evergreen runtime
+        # for the export smoke.
+        os: [macos-15-intel, ubuntu-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:

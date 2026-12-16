@@ -307,3 +307,32 @@ describe("withdraw-update workflow", () => {
     expect(WITHDRAW).not.toContain("actions/upload-artifact@")
   })
 })
+
+describe("winget workflow", () => {
+  it("never interpolates user-controllable inputs or release tags into any shell body", () => {
+    for (const block of stepRunBlocks(WINGET)) {
+      expect(block).not.toContain("inputs.release_tag")
+      expect(block).not.toContain("${{ inputs.")
+      expect(block).not.toContain("github.event.release.tag_name")
+      expect(block).not.toContain("github.event_name")
+    }
+  })
+
+  it("checks microsoft/winget-pkgs by HTTP status before invoking winget-releaser", () => {
+    expect(WINGET).toContain(
+      "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/z/Zuixi/oh-my-md",
+    )
+    expect(WINGET).toContain("%{http_code}")
+    expect(WINGET).toContain("exists=true")
+    expect(WINGET).toContain("exists=false")
+    expect(WINGET).toContain("scripts/generate-winget-manifests.mjs")
+    // Distinguish verified 404 from unexpected HTTP statuses / network failures
+    // (which must hard-fail rather than silently skipping).
+    expect(WINGET).toMatch(/404\)/)
+    expect(WINGET).toMatch(/\*\)/)
+    expect(WINGET).toContain('if [ "$EVENT_NAME" = "workflow_dispatch" ]')
+    expect(WINGET).toContain(
+      "if: steps.check-token.outputs.configured == 'true' && steps.check-package.outputs.exists == 'true'",
+    )
+  })
+})
