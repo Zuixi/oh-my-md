@@ -7,6 +7,8 @@
 
 import { renderMermaidSvg } from "../mermaid/renderer"
 import { renderMathExportHtml } from "../math/service"
+import { resolveCodeLanguage } from "../shiki/languages"
+import { highlightCodeForExport } from "../shiki/service"
 import { escapeHtml } from "./primitives"
 
 const DEFAULT_MERMAID_EMPTY_LABEL = "Empty Mermaid diagram"
@@ -44,12 +46,10 @@ export async function renderMermaidHtml(
 }
 
 export async function renderCodeHtml(src: string, lang: string, title = ""): Promise<string> {
-  const { resolveCodeLanguage } = await import("../shiki/languages")
   const canonical = resolveCodeLanguage(lang)
   let pre = `<pre><code>${escapeHtml(src)}</code></pre>`
   if (canonical) {
     try {
-      const { highlightCodeForExport } = await import("../shiki/service")
       pre = await highlightCodeForExport(src, canonical)
     } catch {
       pre = `<pre><code>${escapeHtml(src)}</code></pre>`

@@ -105,8 +105,11 @@ export const LANGUAGE_LOADERS: Record<string, LanguageLoader> = Object.assign(Ob
   prolog:       () => import("shiki/langs/prolog.mjs"),
 })
 
+const hasOwn = (obj: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key)
+
 export function getLanguageLoader(canonicalLang: string): LanguageLoader | undefined {
-  return Object.hasOwn(LANGUAGE_LOADERS, canonicalLang)
+  return hasOwn(LANGUAGE_LOADERS, canonicalLang)
     ? LANGUAGE_LOADERS[canonicalLang]
     : undefined
 }
@@ -114,8 +117,8 @@ export function getLanguageLoader(canonicalLang: string): LanguageLoader | undef
 export function resolveCodeLanguage(lang: string): string | null {
   const key = lang.trim().toLowerCase()
   if (!key) return null
-  const canonical = Object.hasOwn(LANGUAGE_ALIASES, key) ? LANGUAGE_ALIASES[key] : key
-  return Object.hasOwn(LANGUAGE_LOADERS, canonical) ? canonical : null
+  const canonical = hasOwn(LANGUAGE_ALIASES, key) ? LANGUAGE_ALIASES[key] : key
+  return hasOwn(LANGUAGE_LOADERS, canonical) ? canonical : null
 }
 
 export const SUPPORTED_LANGUAGES: readonly string[] = Object.freeze(
