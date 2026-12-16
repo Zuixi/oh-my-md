@@ -12,7 +12,9 @@ pub use coordinator::DocumentCoordinator;
 pub(crate) use save::guarded_save_with_cache;
 #[cfg(test)]
 pub(crate) use save::{
-    compare_expected, guarded_save, guarded_save_with_hook, sync_parent, VersionCheck,
+    check_disk_version_with_hook, compare_expected, guarded_save, guarded_save_with_hook,
+    maybe_sweep_parent_with, probe_disk_version, sync_parent, DiskVersionProbe, VerifiedDiskState,
+    VersionCheck,
 };
 pub use version_cache::DocumentVersionCache;
 pub(crate) use version_cache::{read_document_version_cached, stat_cache_key};
@@ -187,7 +189,7 @@ enum RawDiskProbe {
     },
 }
 
-enum ResolvedTarget {
+pub(crate) enum ResolvedTarget {
     Missing,
     DanglingSymlink,
     Existing {
@@ -196,7 +198,7 @@ enum ResolvedTarget {
     },
 }
 
-fn resolve_document_target(path: &Path) -> Result<ResolvedTarget, DocumentError> {
+pub(super) fn resolve_document_target(path: &Path) -> Result<ResolvedTarget, DocumentError> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -386,7 +388,8 @@ where
 /// that exact document file. Standalone files (opened outside any workspace
 /// folder) then get snapshots too, while arbitrary paths stay unauthorized.
 fn authorize_opened_document(window_label: &str, requested: &str, resolved: &str) {
-    for path in [requested, resolved] {
+    let paths = [Some(requested), (resolved != requested).then_some(resolved)];
+    for path in paths.into_iter().flatten() {
         if let Err(error) =
             crate::auth_scope::authorize_document_file(window_label, Path::new(path))
         {
@@ -437,7 +440,8 @@ fn sync_read_only_mode(
     } else {
         AccessMode::ReadWrite
     };
-    for path in std::iter::once(requested).chain(resolved) {
+    let dedup_resolved = resolved.filter(|res| *res != requested);
+    for path in std::iter::once(requested).chain(dedup_resolved) {
         crate::auth_scope::set_document_access_mode(window_label, Path::new(path), mode);
     }
 }
@@ -463,16 +467,17 @@ pub async fn read_document(
     window: tauri::WebviewWindow,
     path: String,
 ) -> Result<DiskSnapshot, DocumentError> {
-    authorize_document_ipc(window.label(), &path)?;
+    let label = window.label().to_owned();
     let version_cache = version_cache.inner().clone();
-    let requested = path.clone();
-    let snapshot =
-        spawn_blocking_document(move || read_document_with_cache(&path, Some(&version_cache)))
-            .await?;
-    if let DiskSnapshot::Existing { version, stats, .. } = &snapshot {
-        finish_opened_document(window.label(), &requested, version, stats);
-    }
-    Ok(snapshot)
+    spawn_blocking_document(move || {
+        authorize_document_ipc(&label, &path)?;
+        let snapshot = read_document_with_cache(&path, Some(&version_cache))?;
+        if let DiskSnapshot::Existing { version, stats, .. } = &snapshot {
+            finish_opened_document(&label, &path, version, stats);
+        }
+        Ok(snapshot)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -480,16 +485,20 @@ pub async fn stat_document(
     window: tauri::WebviewWindow,
     path: String,
 ) -> Result<DocumentStat, DocumentError> {
-    authorize_document_ipc(window.label(), &path)?;
-    let stat = spawn_blocking_document(move || stat_document_blocking(&path)).await?;
-    if let DocumentStat::Existing {
-        requested_path,
-        size_bytes,
-    } = &stat
-    {
-        sync_read_only_mode(window.label(), requested_path, None, *size_bytes);
-    }
-    Ok(stat)
+    let label = window.label().to_owned();
+    spawn_blocking_document(move || {
+        authorize_document_ipc(&label, &path)?;
+        let stat = stat_document_blocking(&path)?;
+        if let DocumentStat::Existing {
+            requested_path,
+            size_bytes,
+        } = &stat
+        {
+            sync_read_only_mode(&label, requested_path, None, *size_bytes);
+        }
+        Ok(stat)
+    })
+    .await
 }
 
 /// Streaming read for the LARGE open tier: content is pushed in UTF-8-safe
@@ -502,24 +511,24 @@ pub async fn read_document_streaming(
     path: String,
     on_chunk: tauri::ipc::Channel<OpenStreamEvent>,
 ) -> Result<DocumentOpenStream, DocumentError> {
-    authorize_document_ipc(window.label(), &path)?;
+    let label = window.label().to_owned();
     let version_cache = version_cache.inner().clone();
-    let requested = path.clone();
-    let opened = spawn_blocking_document(move || {
-        read_document_streaming_with_cache(
+    spawn_blocking_document(move || {
+        authorize_document_ipc(&label, &path)?;
+        let opened = read_document_streaming_with_cache(
             &path,
             OPEN_CHUNK_BYTES,
             &|event| {
                 let _ = on_chunk.send(event);
             },
             Some(&version_cache),
-        )
+        )?;
+        if let DocumentOpenStream::Existing { version, stats, .. } = &opened {
+            finish_opened_document(&label, &path, version, stats);
+        }
+        Ok(opened)
     })
-    .await?;
-    if let DocumentOpenStream::Existing { version, stats, .. } = &opened {
-        finish_opened_document(window.label(), &requested, version, stats);
-    }
-    Ok(opened)
+    .await
 }
 
 #[cfg(test)]
@@ -635,9 +644,13 @@ pub async fn read_document_version(
     window: tauri::WebviewWindow,
     path: String,
 ) -> Result<ExpectedDocumentVersion, DocumentError> {
-    authorize_document_ipc(window.label(), &path)?;
+    let label = window.label().to_owned();
     let version_cache = version_cache.inner().clone();
-    spawn_blocking_document(move || read_document_version_cached(&version_cache, &path)).await
+    spawn_blocking_document(move || {
+        authorize_document_ipc(&label, &path)?;
+        read_document_version_cached(&version_cache, &path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -649,24 +662,24 @@ pub async fn save_document(
     contents: String,
     expected: ExpectedDocumentVersion,
 ) -> Result<SaveDocumentResult, DocumentError> {
-    authorize_document_write_ipc(window.label(), &path)?;
+    let label = window.label().to_owned();
     let coordinator = coordinator.inner().clone();
     let version_cache = version_cache.inner().clone();
-    let requested = path.clone();
-    let saved = spawn_blocking_document(move || {
-        guarded_save_with_cache(
+    spawn_blocking_document(move || {
+        authorize_document_write_ipc(&label, &path)?;
+        let saved = guarded_save_with_cache(
             &coordinator,
             Some(&version_cache),
             &path,
             &contents,
             &expected,
-        )
+        )?;
+        if let SaveDocumentResult::Saved { version, .. } = &saved {
+            authorize_opened_document(&label, &path, &version.resolved_path);
+        }
+        Ok(saved)
     })
-    .await?;
-    if let SaveDocumentResult::Saved { version, .. } = &saved {
-        authorize_opened_document(window.label(), &requested, &version.resolved_path);
-    }
-    Ok(saved)
+    .await
 }
 
 fn probe_disk_raw(path: &Path) -> Result<RawDiskProbe, DocumentError> {
@@ -682,7 +695,7 @@ fn probe_disk_raw(path: &Path) -> Result<RawDiskProbe, DocumentError> {
     let resolved_path = path_to_string(&resolved)?;
     let (mut file, pre_metadata) = open_regular_document(&resolved, path)?;
     let pre_stat = stat_cache_key(&pre_metadata);
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(usize::try_from(pre_metadata.len()).unwrap_or(0));
     file.read_to_end(&mut bytes)
         .map_err(|error| map_read_io_error(path, error))?;
     Ok(RawDiskProbe::Existing {
@@ -759,3 +772,6 @@ mod tests_regular_file;
 #[cfg(test)]
 #[path = "documents/save_logging_tests.rs"]
 mod save_logging_tests;
+#[cfg(test)]
+#[path = "documents/save_perf_tests.rs"]
+mod save_perf_tests;

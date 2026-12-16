@@ -270,13 +270,16 @@ async fn write_recovery(
     path: Option<String>,
     contents: String,
 ) -> Result<(), String> {
-    // A draft records the document it belongs to, and adopting it grants that
-    // path, so an arbitrary path here would launder itself into a grant.
-    if let Some(target) = path.as_deref() {
-        auth_scope::assert_file_or_workspace_authorized(Some(window.label()), Path::new(target))?;
-    }
-    let task = move || workspace::write_recovery(key, path, contents);
-    blocked("recovery write", task).await
+    let label = window.label().to_string();
+    blocked("recovery write", move || {
+        // A draft records the document it belongs to, and adopting it grants that
+        // path, so an arbitrary path here would launder itself into a grant.
+        if let Some(target) = path.as_deref() {
+            auth_scope::assert_file_or_workspace_authorized(Some(&label), Path::new(target))?;
+        }
+        workspace::write_recovery(key, path, contents)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -402,13 +405,17 @@ async fn allow_workspace_dir(
     window: tauri::WebviewWindow,
     path: String,
 ) -> Result<(), String> {
-    // The path must already be a granted root (or a lone document's own folder):
-    // a webview asking for `/` or `~/.ssh` gets nothing.
-    let (directory, recursive) =
-        auth_scope::authorize_requested_workspace_dir(window.label(), Path::new(&path))?;
-    app.asset_protocol_scope()
-        .allow_directory(directory, recursive)
-        .map_err(|e| format!("failed to allow workspace directory: {e}"))
+    let label = window.label().to_string();
+    blocked("allow workspace dir", move || {
+        // The path must already be a granted root (or a lone document's own folder):
+        // a webview asking for `/` or `~/.ssh` gets nothing.
+        let (directory, recursive) =
+            auth_scope::authorize_requested_workspace_dir(&label, Path::new(&path))?;
+        app.asset_protocol_scope()
+            .allow_directory(directory, recursive)
+            .map_err(|e| format!("failed to allow workspace directory: {e}"))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -417,32 +424,36 @@ async fn allow_document_assets(
     window: tauri::WebviewWindow,
     document_path: String,
 ) -> Result<(), String> {
-    let document = Path::new(&document_path);
-    let directory = auth_scope::authorized_document_directory(Some(window.label()), document)?;
-    if auth_scope::is_document_inside_workspace(Some(window.label()), document) {
-        app.asset_protocol_scope()
-            .allow_directory(&directory, true)
-            .map_err(|e| format!("failed to allow document assets: {e}"))?;
-    } else {
-        // SEC-02: a standalone document must not promote its whole tree. Its
-        // folder is non-recursive; `assets/` is the one recursive exception.
-        app.asset_protocol_scope()
-            .allow_directory(&directory, false)
-            .map_err(|e| format!("failed to allow document assets: {e}"))?;
-        let assets = directory.join("assets");
-        if assets.is_dir() {
+    let label = window.label().to_string();
+    blocked("allow document assets", move || {
+        let document = Path::new(&document_path);
+        let directory = auth_scope::authorized_document_directory(Some(&label), document)?;
+        if auth_scope::is_document_inside_workspace(Some(&label), document) {
             app.asset_protocol_scope()
-                .allow_directory(assets, true)
+                .allow_directory(&directory, true)
                 .map_err(|e| format!("failed to allow document assets: {e}"))?;
+        } else {
+            // SEC-02: a standalone document must not promote its whole tree. Its
+            // folder is non-recursive; `assets/` is the one recursive exception.
+            app.asset_protocol_scope()
+                .allow_directory(&directory, false)
+                .map_err(|e| format!("failed to allow document assets: {e}"))?;
+            let assets = directory.join("assets");
+            if assets.is_dir() {
+                app.asset_protocol_scope()
+                    .allow_directory(assets, true)
+                    .map_err(|e| format!("failed to allow document assets: {e}"))?;
+            }
         }
-    }
-    // This grant is what gives a standalone file version history.
-    if documents::is_markdown_path(document) || document.exists() {
-        if let Err(error) = auth_scope::authorize_document_file(window.label(), document) {
-            log::warn!("document authorization failed: {error}");
+        // This grant is what gives a standalone file version history.
+        if documents::is_markdown_path(document) || document.exists() {
+            if let Err(error) = auth_scope::authorize_document_file(&label, document) {
+                log::warn!("document authorization failed: {error}");
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 /// Drained by the webview after mount: launch-time Opened events can fire
