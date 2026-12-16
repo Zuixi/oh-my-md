@@ -24,7 +24,7 @@ pub(crate) fn absolute_path(path: &Path) -> Result<(), String> {
     let has_dot_segment = path
         .as_os_str()
         .to_string_lossy()
-        .split(std::path::MAIN_SEPARATOR)
+        .split(std::path::is_separator)
         .any(|segment| segment == "." || segment == "..");
     if !path.is_absolute()
         || has_dot_segment
@@ -134,4 +134,23 @@ pub(super) fn parent_and_name(target: &Path) -> Result<(PathBuf, OsString), Stri
         .ok_or_else(|| "path must include a parent directory".to_string())?
         .to_path_buf();
     Ok((parent, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absolute_path_rejects_dot_segments_with_any_platform_separator() {
+        let base = std::env::temp_dir();
+        assert!(absolute_path(&base.join("notes")).is_ok());
+        assert!(absolute_path(&base.join(".").join("notes")).is_err());
+        assert!(absolute_path(&base.join("..").join("notes")).is_err());
+
+        let base_forward = base.to_string_lossy().replace('\\', "/");
+        let trimmed = base_forward.trim_end_matches('/');
+        assert!(absolute_path(Path::new(&format!("{trimmed}/notes/doc.md"))).is_ok());
+        assert!(absolute_path(Path::new(&format!("{trimmed}/notes/./doc.md"))).is_err());
+        assert!(absolute_path(Path::new(&format!("{trimmed}/notes/../doc.md"))).is_err());
+    }
 }

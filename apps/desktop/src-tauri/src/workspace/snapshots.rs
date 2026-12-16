@@ -271,8 +271,15 @@ pub fn read_snapshot(
 pub fn clear_snapshots(path: String, window_label: Option<String>) -> Result<(), String> {
     let (parent, _, name) = authorized_source(&path, window_label.as_deref())?;
     let dir = snapshots_root(&parent, &name);
+    let _guard = SNAPSHOT_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if dir.exists() {
-        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+        match fs::remove_dir_all(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
     }
     Ok(())
 }

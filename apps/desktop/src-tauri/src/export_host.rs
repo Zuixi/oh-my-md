@@ -26,7 +26,7 @@ const PROBE_STEADY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// HTML documents are addressed by an unguessable token. The entry is removed
 /// when the export window closes; a reload after that gets a 404.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ExportProtocolState {
     documents: Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>,
 }
@@ -44,6 +44,79 @@ impl ExportProtocolState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(token);
+    }
+
+    #[cfg(test)]
+    fn contains(&self, token: &str) -> bool {
+        self.documents
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(token)
+    }
+}
+
+/// RAII guard that removes the protocol document token when dropped, releasing
+/// up to 32 MiB of HTML even if an async export future is cancelled externally.
+struct ProtocolTokenGuard {
+    state: ExportProtocolState,
+    token: String,
+}
+
+impl ProtocolTokenGuard {
+    fn new(state: ExportProtocolState, token: String) -> Self {
+        Self { state, token }
+    }
+}
+
+impl Drop for ProtocolTokenGuard {
+    fn drop(&mut self) {
+        self.state.remove(&self.token);
+    }
+}
+
+/// RAII guard owning both the offscreen export window and its protocol token.
+/// Guarantees window teardown and token removal on normal return, error,
+/// cooperative cancel, or external future drop.
+struct ExportWindowGuard {
+    app: tauri::AppHandle,
+    label: String,
+    dropped: Arc<AtomicBool>,
+    window: Option<WebviewWindow>,
+    _token_guard: ProtocolTokenGuard,
+}
+
+impl ExportWindowGuard {
+    fn new(app: tauri::AppHandle, label: String, token: String, dropped: Arc<AtomicBool>) -> Self {
+        let state = app.state::<ExportProtocolState>().inner().clone();
+        Self {
+            app,
+            label,
+            dropped,
+            window: None,
+            _token_guard: ProtocolTokenGuard::new(state, token),
+        }
+    }
+
+    fn attach_window(&mut self, window: WebviewWindow) {
+        self.window = Some(window);
+    }
+
+    fn window(&self) -> &WebviewWindow {
+        self.window
+            .as_ref()
+            .expect("export window attached before use")
+    }
+}
+
+impl Drop for ExportWindowGuard {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+        if let Some(window) = self.window.take() {
+            let _ = window.close();
+        } else if let Some(window) = self.app.get_webview_window(&self.label) {
+            let _ = window.close();
+        }
+        // `_token_guard` drops next and removes the HTML payload from `ExportProtocolState`.
     }
 }
 
@@ -298,33 +371,31 @@ pub(crate) async fn render_with_window(
         let state = app.state::<ExportProtocolState>();
         state.insert(&token, html.into_bytes());
     }
+    let guard_dropped = Arc::new(AtomicBool::new(false));
+    let mut guard = ExportWindowGuard::new(
+        app.clone(),
+        label.clone(),
+        token.clone(),
+        Arc::clone(&guard_dropped),
+    );
 
     let app_for_build = app.clone();
     let label_for_build = label.clone();
     let token_for_build = token.clone();
-    let window = match tauri::async_runtime::spawn_blocking(move || {
-        build_window(&app_for_build, &label_for_build, &token_for_build, &spec)
+    let dropped_for_build = Arc::clone(&guard_dropped);
+    let window = tauri::async_runtime::spawn_blocking(move || {
+        let built = build_window(&app_for_build, &label_for_build, &token_for_build, &spec)?;
+        if dropped_for_build.load(Ordering::Acquire) {
+            let _ = built.close();
+            return Err(super::export_cancel::EXPORT_CANCELLED.to_string());
+        }
+        Ok(built)
     })
     .await
-    {
-        Ok(Ok(window)) => window,
-        Ok(Err(error)) => {
-            app.state::<ExportProtocolState>().remove(&token);
-            return Err(error);
-        }
-        Err(error) => {
-            app.state::<ExportProtocolState>().remove(&token);
-            return Err(format!("export window task failed: {error}"));
-        }
-    };
-
-    let cleanup = |window: &WebviewWindow| {
-        let _ = window.close();
-        app.state::<ExportProtocolState>().remove(&token);
-    };
+    .map_err(|error| format!("export window task failed: {error}"))??;
+    guard.attach_window(window);
 
     if cancel.load(Ordering::SeqCst) {
-        cleanup(&window);
         return Err(super::export_cancel::EXPORT_CANCELLED.into());
     }
 
@@ -341,20 +412,17 @@ pub(crate) async fn render_with_window(
         tokio::select! {
             () = tokio::time::sleep(delay) => {}
             () = wait_for_cancel(cancel.clone()) => {
-                cleanup(&window);
                 return Err(super::export_cancel::EXPORT_CANCELLED.into());
             }
         }
         if cancel.load(Ordering::SeqCst) {
-            cleanup(&window);
             return Err(super::export_cancel::EXPORT_CANCELLED.into());
         }
         let timeout = probe_timeout(registered, attempt, PROBE_STEADY_TIMEOUT);
         attempt = attempt.saturating_add(1);
         let probe_res = tokio::select! {
-            res = probe_page(&window, timeout) => res,
+            res = probe_page(guard.window(), timeout) => res,
             () = wait_for_cancel(cancel.clone()) => {
-                cleanup(&window);
                 return Err(super::export_cancel::EXPORT_CANCELLED.into());
             }
         };
@@ -364,7 +432,6 @@ pub(crate) async fn render_with_window(
             Err(error) => last_error = Some(error),
         }
         if tokio::time::Instant::now() >= deadline {
-            cleanup(&window);
             return Err(last_error.unwrap_or_else(|| "export-ready-timeout".into()));
         }
     };
@@ -373,9 +440,9 @@ pub(crate) async fn render_with_window(
     eprintln!(
         "[export-smoke] ready windows={:?} url={:?} visible={:?} size={:?}",
         app.webview_windows().keys().collect::<Vec<_>>(),
-        window.url(),
-        window.is_visible(),
-        window.inner_size()
+        guard.window().url(),
+        guard.window().is_visible(),
+        guard.window().inner_size()
     );
 
     // Paginated printing consumes the document directly and has no bitmap height limit.
@@ -404,29 +471,21 @@ pub(crate) async fn render_with_window(
     #[cfg(not(windows))]
     let scale_warning: Option<ExportWarning> = None;
 
-    let capture_task = capture(window.clone(), spec, measured.clone());
+    let capture_task = capture(guard.window().clone(), spec, measured.clone());
     tokio::pin!(capture_task);
     let bytes = tokio::select! {
-        result = &mut capture_task => match result {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                cleanup(&window);
-                return Err(error);
-            }
-        },
+        result = &mut capture_task => result?,
         () = wait_for_cancel(cancel.clone()) => {
-            // Closing the window aborts the platform capture; the detached
-            // callback observes a closed/dead webview and exits.
-            cleanup(&window);
+            // Dropping `guard` closes the window and aborts the platform
+            // capture; the detached callback observes a closed/dead webview.
             return Err(super::export_cancel::EXPORT_CANCELLED.into());
         }
     };
     if cancel.load(Ordering::SeqCst) {
-        cleanup(&window);
         return Err(super::export_cancel::EXPORT_CANCELLED.into());
     }
 
-    cleanup(&window);
+    drop(guard);
     let warning = clamp_warning
         .or(scale_warning)
         .or_else(|| partial_warning(&measured));
@@ -493,5 +552,32 @@ mod tests {
         assert!(probe_timeout(false, 0, steady) <= Duration::from_millis(250));
         assert_eq!(probe_timeout(true, 0, steady), steady);
         assert_eq!(probe_timeout(true, 3, steady), steady);
+    }
+
+    #[tokio::test]
+    async fn protocol_token_guard_cleans_up_when_async_future_is_dropped() {
+        let state = ExportProtocolState::default();
+        let tok = token();
+        state.insert(&tok, b"<html>export</html>".to_vec());
+        assert!(state.contains(&tok));
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let state_for_task = state.clone();
+        let tok_for_task = tok.clone();
+        let handle = tokio::spawn(async move {
+            let _guard = ProtocolTokenGuard::new(state_for_task, tok_for_task);
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        });
+
+        started_rx.await.unwrap();
+        assert!(state.contains(&tok));
+        handle.abort();
+        let _ = handle.await;
+
+        assert!(
+            !state.contains(&tok),
+            "dropping an in-flight async export future must release its protocol token"
+        );
     }
 }

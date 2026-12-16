@@ -250,57 +250,31 @@ fn read_regular_file_capped(path: &Path, max_bytes: u64) -> CappedRead {
     CappedRead::Bytes(bytes)
 }
 
-fn self_heal_entry(root: &Path, path: &Path, key: &str, unlink: bool) {
-    let mut cache_map = cache_write_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if unlink {
-        let _ = fs::remove_file(path);
-    }
-    let root_key = canonical_root(root);
-    if let Some(state) = cache_map.get_mut(&root_key) {
-        if unlink {
-            if let Some(removed) = state.entries.remove(key) {
-                state.total_bytes = state.total_bytes.saturating_sub(removed.size_bytes);
-            }
-        }
-        if state.dimensions.remove(key).is_some() {
-            if let Err(error) = persist_dimensions_index_locked(root, &state.dimensions) {
-                log::warn!("failed to prune dimensions for self-healed mermaid entry: {error}");
-            }
-        }
-        return;
-    }
-    if let Err(error) = prune_dimensions_keys_locked(root, &[key.to_string()]) {
-        log::warn!("failed to prune dimensions for self-healed mermaid entry: {error}");
-    }
+enum EntryReadOutcome {
+    Valid {
+        entry: MermaidCacheEntry,
+        size_bytes: u64,
+    },
+    Missing,
+    Io(std::io::Error),
+    Invalid {
+        unlink: bool,
+    },
 }
 
-pub(crate) fn read_entry_from(root: &Path, key: &str) -> Result<Option<MermaidCacheEntry>, String> {
-    if !is_valid_key(key) {
-        return Err("invalid Mermaid cache key".into());
-    }
-    let path = entry_path(root, key);
-    let bytes = match read_regular_file_capped(&path, MERMAID_DISK_CACHE_MAX_ENVELOPE_BYTES) {
-        CappedRead::Missing => return Ok(None),
-        CappedRead::Reject { unlink } => {
-            self_heal_entry(root, &path, key, unlink);
-            return Ok(None);
-        }
-        CappedRead::Io(error) => {
-            log::debug!("mermaid cache entry read failed: {error}");
-            return Ok(None);
-        }
+fn try_read_entry_file(path: &Path) -> EntryReadOutcome {
+    let bytes = match read_regular_file_capped(path, MERMAID_DISK_CACHE_MAX_ENVELOPE_BYTES) {
+        CappedRead::Missing => return EntryReadOutcome::Missing,
+        CappedRead::Reject { unlink } => return EntryReadOutcome::Invalid { unlink },
+        CappedRead::Io(error) => return EntryReadOutcome::Io(error),
         CappedRead::Bytes(bytes) => bytes,
     };
-
+    let size_bytes = bytes.len() as u64;
     let Ok(envelope) = serde_json::from_slice::<DiskEnvelope>(&bytes) else {
-        self_heal_entry(root, &path, key, true);
-        return Ok(None);
+        return EntryReadOutcome::Invalid { unlink: true };
     };
     if envelope.schema_version != ENVELOPE_SCHEMA_VERSION {
-        self_heal_entry(root, &path, key, true);
-        return Ok(None);
+        return EntryReadOutcome::Invalid { unlink: true };
     }
     let entry = MermaidCacheEntry {
         id: envelope.id,
@@ -308,10 +282,77 @@ pub(crate) fn read_entry_from(root: &Path, key: &str) -> Result<Option<MermaidCa
         dimensions: envelope.dimensions,
     };
     if validate_entry(&entry).is_err() {
-        self_heal_entry(root, &path, key, true);
-        return Ok(None);
+        return EntryReadOutcome::Invalid { unlink: true };
     }
-    Ok(Some(entry))
+    EntryReadOutcome::Valid { entry, size_bytes }
+}
+
+fn self_heal_entry(root: &Path, path: &Path, key: &str) -> Option<MermaidCacheEntry> {
+    let mut cache_map = cache_write_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root_key = canonical_root(root);
+
+    // Revalidate under the write lock before unlinking or pruning so a
+    // concurrent `write_entry_to` that replaced the corrupt file is preserved.
+    let unlink = match try_read_entry_file(path) {
+        EntryReadOutcome::Valid { entry, size_bytes } => {
+            if let Some(state) = cache_map.get_mut(&root_key) {
+                if !state.entries.contains_key(key) {
+                    state.entries.insert(
+                        key.to_string(),
+                        EntryMeta {
+                            size_bytes,
+                            mtime_ms: next_monotonic_ms() as u128,
+                        },
+                    );
+                    state.total_bytes = state.total_bytes.saturating_add(size_bytes);
+                }
+            }
+            return Some(entry);
+        }
+        EntryReadOutcome::Io(error) => {
+            log::debug!("mermaid cache entry revalidation read failed: {error}");
+            return None;
+        }
+        EntryReadOutcome::Missing => false,
+        EntryReadOutcome::Invalid { unlink } => unlink,
+    };
+
+    if unlink {
+        let _ = fs::remove_file(path);
+    }
+    if let Some(state) = cache_map.get_mut(&root_key) {
+        if let Some(removed) = state.entries.remove(key) {
+            state.total_bytes = state.total_bytes.saturating_sub(removed.size_bytes);
+        }
+        if state.dimensions.remove(key).is_some() {
+            if let Err(error) = persist_dimensions_index_locked(root, &state.dimensions) {
+                log::warn!("failed to prune dimensions for self-healed mermaid entry: {error}");
+            }
+        }
+        return None;
+    }
+    if let Err(error) = prune_dimensions_keys_locked(root, &[key.to_string()]) {
+        log::warn!("failed to prune dimensions for self-healed mermaid entry: {error}");
+    }
+    None
+}
+
+pub(crate) fn read_entry_from(root: &Path, key: &str) -> Result<Option<MermaidCacheEntry>, String> {
+    if !is_valid_key(key) {
+        return Err("invalid Mermaid cache key".into());
+    }
+    let path = entry_path(root, key);
+    match try_read_entry_file(&path) {
+        EntryReadOutcome::Valid { entry, .. } => Ok(Some(entry)),
+        EntryReadOutcome::Missing => Ok(None),
+        EntryReadOutcome::Io(error) => {
+            log::debug!("mermaid cache entry read failed: {error}");
+            Ok(None)
+        }
+        EntryReadOutcome::Invalid { .. } => Ok(self_heal_entry(root, &path, key)),
+    }
 }
 
 pub(crate) fn write_entry_to(

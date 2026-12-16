@@ -667,3 +667,47 @@ fn separate_tempdir_roots_are_strictly_isolated() {
     assert!(dims_b.contains_key(&key_b));
     assert!(!dims_b.contains_key(&key_a));
 }
+
+#[test]
+fn self_heal_revalidates_under_lock_and_preserves_concurrent_valid_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key = sample_key('e');
+    let fresh = sample_entry("fresh-concurrent-write");
+
+    // Simulate a concurrent `write_entry_to` that replaced a previously corrupt
+    // file before a stale reader's `self_heal_entry` acquired `cache_write_lock`.
+    write_entry_to(dir.path(), &key, fresh.clone()).unwrap();
+    let path = entry_path(dir.path(), &key);
+    let expected_size = fs::metadata(&path).unwrap().len();
+
+    let healed = self_heal_entry(dir.path(), &path, &key);
+    assert_eq!(
+        healed,
+        Some(fresh.clone()),
+        "revalidation under lock must return the fresh valid entry"
+    );
+    assert!(
+        path.exists(),
+        "stale self-heal must never unlink a concurrently written valid entry"
+    );
+    assert_eq!(read_entry_from(dir.path(), &key).unwrap(), Some(fresh));
+    assert!(read_dimensions_from(dir.path()).unwrap().contains_key(&key));
+    {
+        let map = cache_write_lock().lock().unwrap();
+        let state = map.get(&canonical_root(dir.path())).expect("hydrated root");
+        assert!(state.entries.contains_key(&key));
+        assert_eq!(state.total_bytes, expected_size);
+    }
+
+    // When the file truly remains corrupt under the lock, self-heal still unlinks and prunes.
+    fs::write(&path, b"{corrupt").unwrap();
+    assert_eq!(self_heal_entry(dir.path(), &path, &key), None);
+    assert!(!path.exists());
+    assert!(!read_dimensions_from(dir.path()).unwrap().contains_key(&key));
+    {
+        let map = cache_write_lock().lock().unwrap();
+        let state = map.get(&canonical_root(dir.path())).expect("hydrated root");
+        assert!(!state.entries.contains_key(&key));
+        assert_eq!(state.total_bytes, 0);
+    }
+}

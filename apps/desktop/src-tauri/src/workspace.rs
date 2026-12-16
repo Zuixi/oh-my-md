@@ -16,7 +16,9 @@ pub use recovery::{
 mod search;
 #[allow(unused_imports)]
 pub use search::SearchHit;
-pub use search::{list_markdown_files, search_markdown, QuickOpenResponse, SearchResponse};
+pub use search::{
+    drop_window_searches, list_markdown_files, search_markdown, QuickOpenResponse, SearchResponse,
+};
 #[cfg(test)]
 pub(crate) use search::{list_markdown_files_sync, search_markdown_sync};
 
@@ -42,7 +44,6 @@ mod test_config;
 #[cfg(test)]
 pub(crate) use test_config::config_env_guard;
 
-const MARKDOWN_EXT: &[&str] = &["md", "markdown", "mdx"];
 const MARKDOWN_FILE_EXTENSION: &str = "md";
 
 const MAX_SEARCH_HITS: usize = 500;
@@ -355,7 +356,7 @@ pub(crate) fn list_dir_sync(
             continue;
         }
         let is_dir = file_type.is_dir();
-        if !is_dir && !is_markdown(&name) {
+        if !is_dir && !has_markdown_extension(Path::new(&name)) {
             continue;
         }
         entries.push(DirEntry {
@@ -366,13 +367,6 @@ pub(crate) fn list_dir_sync(
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
     Ok(entries)
-}
-
-pub(super) fn is_markdown(name: &str) -> bool {
-    name.rsplit('.')
-        .next()
-        .map(|ext| MARKDOWN_EXT.contains(&ext.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -416,11 +410,17 @@ mod tests {
         fs::create_dir_all(root.join("sub")).unwrap();
         fs::write(root.join("note.md"), "hi").unwrap();
         fs::write(root.join("skip.txt"), "no").unwrap();
+        fs::write(root.join("md"), "extensionless").unwrap();
+        fs::write(root.join("mdx"), "extensionless").unwrap();
+        fs::write(root.join("markdown"), "extensionless").unwrap();
         let entries = list_dir_sync(&root.to_string_lossy(), Some("test")).unwrap();
         let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert!(names.contains(&"sub"));
         assert!(names.contains(&"note.md"));
         assert!(!names.contains(&"skip.txt"));
+        assert!(!names.contains(&"md"));
+        assert!(!names.contains(&"mdx"));
+        assert!(!names.contains(&"markdown"));
         fs::remove_dir_all(root).ok();
     }
 

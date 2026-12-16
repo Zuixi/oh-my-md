@@ -143,8 +143,10 @@ fn validate_recent_paths_with_persisted(
 /// otherwise a compromised renderer could seed the menu with arbitrary paths and
 /// rely on the menu item to open them.
 fn validate_recent_paths_on_blocking(window_label: &str, paths: &[String]) -> Result<(), String> {
-    let mut cache = lock();
-    let persisted = cached_persisted(&mut cache);
+    let persisted = {
+        let mut cache = lock();
+        cached_persisted(&mut cache)
+    };
     validate_recent_paths_with_persisted(window_label, paths, &persisted)
 }
 
@@ -156,8 +158,10 @@ pub fn validate_recent_paths_for_menu(window_label: &str, paths: &[String]) -> R
 /// Reads the persisted list and grants every entry to the asking window, so a
 /// recent file opens after a restart without a dialog.
 fn load_for_window(window_label: &str) -> Vec<String> {
-    let mut cache = lock();
-    let paths = cached_persisted(&mut cache);
+    let paths = {
+        let mut cache = lock();
+        cached_persisted(&mut cache)
+    };
     for path in &paths {
         let _ = crate::auth_scope::authorize_document_file(window_label, Path::new(path));
     }
@@ -212,9 +216,12 @@ pub async fn save_recent_files(
 ) -> Result<(), String> {
     let label = window.label().to_string();
     crate::blocked("recent files", move || {
-        let mut cache = lock();
-        let persisted = cached_persisted(&mut cache);
+        let persisted = {
+            let mut cache = lock();
+            cached_persisted(&mut cache)
+        };
         validate_recent_paths_with_persisted(&label, &paths, &persisted)?;
+        let mut cache = lock();
         write_persisted_locked(&mut cache, &paths)
     })
     .await
