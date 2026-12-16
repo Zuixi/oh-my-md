@@ -24,8 +24,14 @@ function fencedCodeSource(node: SyntaxNode, state: EditorState): string {
   return parts.join("")
 }
 
-export function styleCodeblockLines(node: SyntaxNodeRef, state: EditorState, out: DecoSpec[]): void {
-  styleLines(state, out, node.from, node.to, "line:omd-codeblock", "omd-codeblock")
+export function styleCodeblockLines(
+  node: SyntaxNodeRef,
+  state: EditorState,
+  out: DecoSpec[],
+  clipFrom = 0,
+  clipTo = state.doc.length,
+): void {
+  styleLines(state, out, node.from, node.to, "line:omd-codeblock", "omd-codeblock", clipFrom, clipTo)
 }
 
 // Active code-block decoration: replace the opening fence line with `CodeChromeWidget`
@@ -39,6 +45,8 @@ function styleEditingCodeblock(
   langToken: string,
   title: string,
   embed: BlockEmbed,
+  clipFrom = 0,
+  clipTo = state.doc.length,
 ): void {
   const doc = state.doc
   const sel = state.selection.main
@@ -46,9 +54,13 @@ function styleEditingCodeblock(
   const openLine = doc.lineAt(node.from)
   // Locate the real closing `CodeMark`: unclosed fences extend to EOF (CommonMark),
   // so treating `lineAt(node.to)` as the closing fence would swallow the last code line.
+  // Scan backwards from `lastChild` so quoted multi-hundred-line fences stay O(1).
   let closeMark: SyntaxNode | null = null
-  for (let child = node.node.firstChild; child; child = child.nextSibling) {
-    if (child.name === "CodeMark" && child.from > openLine.to) closeMark = child
+  for (let child = node.node.lastChild; child; child = child.prevSibling) {
+    if (child.name === "CodeMark" && child.from > openLine.to) {
+      closeMark = child
+      break
+    }
   }
   const closeLine = closeMark ? doc.lineAt(closeMark.from) : null
   const firstContent = openLine.number + 1
@@ -57,7 +69,12 @@ function styleEditingCodeblock(
   // Block-replace the opening fence line (excluding its newline): inline replace leaves
   // the body line-height strut and creates an unstyled gap above the first code line,
   // whereas including the newline would absorb the first content line's line decorations.
-  if ((closeLine || firstContent <= lastContent) && !overlaps(openLine.from, openLine.to)) {
+  if (
+    (closeLine || firstContent <= lastContent)
+    && openLine.from <= clipTo
+    && openLine.to >= clipFrom
+    && !overlaps(openLine.from, openLine.to)
+  ) {
     out.push({
       from: openLine.from,
       to: openLine.to,
@@ -65,53 +82,62 @@ function styleEditingCodeblock(
       deco: Decoration.replace({ widget: new CodeChromeWidget(langToken, title, embed), block: true }),
     })
   }
-  for (let number = firstContent; number <= lastContent; number++) {
-    const line = doc.line(number)
-    // Inside blockquotes, `> ` marks on content lines are children of `FencedCode`.
-    // Because returning `true` skips the `FencedCode` subtree, fold quote marks here
-    // using the same Route A `cursorInside` rule as `foldQuoteMark`. Outside quotes,
-    // skip `blockPrefixOf` (`syntaxTree.iterate`) on the typing hot path.
-    if (embed.quoteDepth > 0) {
-      const prefix = blockPrefixOf(state, line)
-      for (const mark of prefix?.marks ?? []) {
-        if (mark.kind !== "quote") continue
-        const end = mark.markTo < line.to && line.text[mark.markTo - line.from] === " "
-          ? mark.markTo + 1
-          : mark.markTo
-        if (cursorInside(state, mark.from, end)) continue
-        out.push({ from: mark.from, to: end, tag: "replace:QuoteMark", deco: REPLACE_MARK })
+  if (firstContent <= lastContent) {
+    const startLine = doc.lineAt(Math.max(openLine.to + 1, Math.min(doc.length, clipFrom))).number
+    const endLine = doc.lineAt(Math.max(0, Math.min(doc.length, clipTo))).number
+    const loopStart = Math.max(firstContent, startLine)
+    const loopEnd = Math.min(lastContent, endLine)
+    for (let number = loopStart; number <= loopEnd; number++) {
+      const line = doc.line(number)
+      // Inside blockquotes, `> ` marks on content lines are children of `FencedCode`.
+      // Because returning `true` skips the `FencedCode` subtree, fold quote marks here
+      // using the same Route A `cursorInside` rule as `foldQuoteMark`. Outside quotes,
+      // skip `blockPrefixOf` (`syntaxTree.iterate`) on the typing hot path.
+      if (embed.quoteDepth > 0) {
+        const prefix = blockPrefixOf(state, line)
+        for (const mark of prefix?.marks ?? []) {
+          if (mark.kind !== "quote") continue
+          const end = mark.markTo < line.to && line.text[mark.markTo - line.from] === " "
+            ? mark.markTo + 1
+            : mark.markTo
+          if (cursorInside(state, mark.from, end)) continue
+          out.push({ from: mark.from, to: end, tag: "replace:QuoteMark", deco: REPLACE_MARK })
+        }
+      }
+      out.push({
+        from: line.from, to: line.from, tag: "line:omd-codeblock", deco: lineDeco("omd-codeblock"),
+      })
+      out.push({
+        from: line.from, to: line.from, tag: "line:omd-codeblock-num", deco: lineDeco("omd-codeblock-num"),
+      })
+      if (number === firstContent) {
+        out.push({
+          from: line.from,
+          to: line.from,
+          tag: "line:omd-codeblock-num-first",
+          deco: lineDeco("omd-codeblock-num-first"),
+        })
+      }
+      if (number === lastContent) {
+        out.push({
+          from: line.from,
+          to: line.from,
+          tag: "line:omd-codeblock-num-last",
+          deco: lineDeco("omd-codeblock-num-last"),
+        })
       }
     }
-    out.push({
-      from: line.from, to: line.from, tag: "line:omd-codeblock", deco: lineDeco("omd-codeblock"),
-    })
-    out.push({
-      from: line.from, to: line.from, tag: "line:omd-codeblock-num", deco: lineDeco("omd-codeblock-num"),
-    })
-    if (number === firstContent) {
-      out.push({
-        from: line.from,
-        to: line.from,
-        tag: "line:omd-codeblock-num-first",
-        deco: lineDeco("omd-codeblock-num-first"),
-      })
-    }
-    if (number === lastContent) {
-      out.push({
-        from: line.from,
-        to: line.from,
-        tag: "line:omd-codeblock-num-last",
-        deco: lineDeco("omd-codeblock-num-last"),
-      })
-    }
   }
-  if (closeLine && !overlaps(closeLine.from, closeLine.to)) {
-    out.push({
-      from: closeLine.from,
-      to: Math.min(doc.length, closeLine.to + 1),
-      tag: "replace:CloseFence",
-      deco: REPLACE_BLOCK,
-    })
+  if (closeLine) {
+    const closeTo = Math.min(doc.length, closeLine.to + 1)
+    if (closeLine.from <= clipTo && closeTo >= clipFrom && !overlaps(closeLine.from, closeLine.to)) {
+      out.push({
+        from: closeLine.from,
+        to: closeTo,
+        tag: "replace:CloseFence",
+        deco: REPLACE_BLOCK,
+      })
+    }
   }
 }
 
@@ -132,6 +158,8 @@ export function styleFencedCode(
   state: EditorState,
   out: DecoSpec[],
   embed: BlockEmbed,
+  clipFrom = 0,
+  clipTo = state.doc.length,
 ): boolean {
   const infoNode = node.node.getChild("CodeInfo")
   const infoRaw = infoNode ? state.doc.sliceString(infoNode.from, infoNode.to) : ""
@@ -172,14 +200,14 @@ export function styleFencedCode(
     : isCodeShownAsSource(state, node.from, node.to)
   if (showSource) {
     if (!isMermaid) {
-      styleEditingCodeblock(node, state, out, langToken, title, embed)
+      styleEditingCodeblock(node, state, out, langToken, title, embed, clipFrom, clipTo)
     } else {
-      styleCodeblockLines(node, state, out)
+      styleCodeblockLines(node, state, out, clipFrom, clipTo)
     }
     return true
   }
   if (!langToken) {
-    styleCodeblockLines(node, state, out)
+    styleCodeblockLines(node, state, out, clipFrom, clipTo)
     return false
   }
   out.push({

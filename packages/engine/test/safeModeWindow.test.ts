@@ -326,7 +326,7 @@ describe("safe mode windowed driver", () => {
     expect(safeModeRenderingEnabled()).toBe(false)
     expect(LIVE_WINDOW_CHARS).toBe(262_144)
     expect(LIVE_PRUNE_MARGIN_CHARS).toBe(32_768)
-    expect(LIVE_BUILD_CHUNK_CHARS).toBe(262_144)
+    expect(LIVE_BUILD_CHUNK_CHARS).toBe(65_536)
   })
 
   it("drains pending to completion when windowing is off (Task 2 parity)", async () => {
@@ -337,14 +337,12 @@ describe("safe mode windowed driver", () => {
     setVisible(view, 0, 30)
     const { chunks, prunes } = recordDriverEffects(view)
     await Promise.resolve()
-    tickUntilChunks({ chunks }, 3)                      // 排空：3 片，无裁剪
+    tickUntilChunks({ chunks }, 12)                     // 排空：12 片（64 KiB 上限），无裁剪
     expect(pendingOf(view)).toEqual([])
     expect(prunes).toEqual([])
-    expect(chunks).toEqual([
-      { from: 60501, to: 322644 },                      // 种子尾（line(301).to+1）起
-      { from: 322645, to: 584788 },
-      { from: 584789, to: 803999 },
-    ])
+    expect(chunks[0]).toEqual({ from: 60501, to: 126036 })
+    expect(chunks[1]).toEqual({ from: 126037, to: 191572 })
+    expect(chunks[chunks.length - 1]).toEqual({ from: 781397, to: 803999 })
     cleanup()
   })
 
@@ -357,9 +355,14 @@ describe("safe mode windowed driver", () => {
     setVisible(view, 0, 30)                             // 构建窗口 [0, 262173]
     const { chunks, prunes } = recordDriverEffects(view)
     await Promise.resolve()
-    tickUntilChunks({ chunks }, 1)
+    tickUntilChunks({ chunks }, 4)
     // 只构建窗口内部分；窗口外 pending 原样保留，idle 循环随之自停
-    expect(chunks).toEqual([{ from: 60501, to: 262173 }])
+    expect(chunks).toEqual([
+      { from: 60501, to: 126036 },
+      { from: 126037, to: 191572 },
+      { from: 191573, to: 257108 },
+      { from: 257109, to: 262173 },
+    ])
     expect(pendingOf(view)).toEqual([{ from: 262174, to: 803999 }])
     expect(prunes).toEqual([])                          // plain 文档无 specs → 无裁剪
 
@@ -367,13 +370,13 @@ describe("safe mode windowed driver", () => {
     view.dispatch({ changes: { from: 500000, insert: "0123456789" } })
     await Promise.resolve()
     expect(pendingOf(view)).toEqual([{ from: 262174, to: 804009 }])
-    expect(chunks).toHaveLength(1)
+    expect(chunks).toHaveLength(4)
 
     // 窗口内（已建区）插入：pending 右移，映射正常
     view.dispatch({ changes: { from: 100000, insert: "0123456789" } })
     await Promise.resolve()
     expect(pendingOf(view)).toEqual([{ from: 262184, to: 804019 }])
-    expect(chunks).toHaveLength(1)
+    expect(chunks).toHaveLength(4)
     cleanup()
   })
 
@@ -386,7 +389,7 @@ describe("safe mode windowed driver", () => {
     setVisible(view, 0, 30)                             // 构建窗口 [0, 262173]
     const { chunks, prunes } = recordDriverEffects(view)
     await Promise.resolve()
-    tickUntilChunks({ chunks }, 1)
+    tickUntilChunks({ chunks }, 3)
     expect(pendingOf(view)).toEqual([{ from: 262174, to: 328090 }])
     const topKeys = specKeys(view)
     expect(topKeys.length).toBeGreaterThan(0)           // 引用区（≤ 9029）已建
@@ -396,7 +399,7 @@ describe("safe mode windowed driver", () => {
     setVisible(view, 280000, 280030)
     view.dispatch({ selection: { anchor: 1 } })
     await Promise.resolve()
-    tickUntilChunks({ chunks }, 4)
+    tickUntilChunks({ chunks }, 6)
     expect(prunes).toEqual([])
     expect(specKeys(view)).toEqual(topKeys)
     // 窗口覆盖了其余全部 pending → 排空（这正是「构建窗口已不含已建装饰」的观测点）
@@ -413,8 +416,12 @@ describe("safe mode windowed driver", () => {
     setVisible(view, 0, 30)                             // 构建窗口 [0, 262173]
     const { chunks, prunes } = recordDriverEffects(view)
     await Promise.resolve()
-    tickUntilChunks({ chunks }, 1)
-    expect(chunks[0]).toEqual({ from: 90301, to: 262173 })
+    tickUntilChunks({ chunks }, 3)
+    expect(chunks.slice(0, 3)).toEqual([
+      { from: 90301, to: 155836 },
+      { from: 155837, to: 221372 },
+      { from: 221373, to: 262173 },
+    ])
     expect(pendingOf(view)).toEqual([{ from: 262174, to: 632100 }])
     const topKeys = specKeys(view)
     expect(topKeys.length).toBeGreaterThan(0)
@@ -424,11 +431,12 @@ describe("safe mode windowed driver", () => {
     setVisible(view, doc.length - 30, doc.length)
     view.dispatch({ selection: { anchor: 1 } })
     await Promise.resolve()
-    tickUntilChunks({ chunks }, 4)
+    tickUntilChunks({ chunks }, 9)
     expect(prunes).toEqual([[{ from: 337158, to: 632100 }]])
-    expect(chunks[1]).toEqual({ from: 632070, to: 632099 })   // 可见区分片
-    expect(chunks[2]).toEqual({ from: 369926, to: 632069 })   // idle 窗口剩余
-    expect(chunks[3]).toEqual({ from: 632100, to: 632100 })   // 文末点位
+    expect(chunks[3]).toEqual({ from: 632070, to: 632099 })   // 可见区分片
+    expect(chunks[4]).toEqual({ from: 566534, to: 632069 })   // idle 窗口剩余首片
+    expect(chunks[5]).toEqual({ from: 632100, to: 632100 })   // 随后文末点位距视口最近（1 字符）
+    expect(chunks[8]).toEqual({ from: 369926, to: 435461 })   // 窗口剩余末片
     // 顶部装饰全部归还 pending（引用区行对齐 span [0, 90299]；空行已零装饰不发 spec），specs 清空
     expect(view.state.field(livePreviewField).specs).toHaveLength(0)
     expect(pendingOf(view)).toEqual([
@@ -440,9 +448,12 @@ describe("safe mode windowed driver", () => {
     setVisible(view, 0, 30)
     view.dispatch({ selection: { anchor: 0 } })
     await Promise.resolve()
-    tickUntilChunks({ chunks }, 6)
-    expect(chunks[4]).toEqual({ from: 0, to: 29 })
-    expect(chunks[5]).toEqual({ from: 30, to: 90299 })
+    tickUntilChunks({ chunks }, 12)
+    expect(chunks[9]).toEqual({ from: 0, to: 29 })
+    expect(chunks.slice(10, 12)).toEqual([
+      { from: 30, to: 65565 },
+      { from: 65566, to: 90299 },
+    ])
     expect(specKeys(view)).toEqual(topKeys)
     expect(pendingOf(view)).toEqual([{ from: 262174, to: 369925 }])
     expectFieldConsistency(view)
@@ -454,7 +465,7 @@ describe("safe mode windowed driver", () => {
     view.dispatch({ selection: { anchor: 1 } })
     await Promise.resolve()
     for (let guard = 0; guard < 10; guard++) vi.advanceTimersToNextTimer()
-    expect(chunks).toHaveLength(6)
+    expect(chunks).toHaveLength(12)
     expect(prunes).toHaveLength(2)
     expect(view.state.field(livePreviewField).specs).toHaveLength(0)
     expect(pendingOf(view)).toEqual([
@@ -464,9 +475,12 @@ describe("safe mode windowed driver", () => {
     setVisible(view, 0, 30)
     view.dispatch({ selection: { anchor: 0 } })
     await Promise.resolve()
-    tickUntilChunks({ chunks }, 8)
-    expect(chunks[6]).toEqual({ from: 0, to: 29 })
-    expect(chunks[7]).toEqual({ from: 30, to: 90299 })
+    tickUntilChunks({ chunks }, 15)
+    expect(chunks[12]).toEqual({ from: 0, to: 29 })
+    expect(chunks.slice(13, 15)).toEqual([
+      { from: 30, to: 65565 },
+      { from: 65566, to: 90299 },
+    ])
     expect(specKeys(view)).toEqual(topKeys)
     expect(view.state.field(livePreviewField).specs).toHaveLength(topKeys.length)
     expect(pendingOf(view)).toEqual([{ from: 262174, to: 369925 }])

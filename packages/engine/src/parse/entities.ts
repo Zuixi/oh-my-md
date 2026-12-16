@@ -9,6 +9,10 @@ const NAMED: Record<string, string> = {
   laquo: "«", raquo: "»", times: "×", divide: "÷",
 }
 
+const MAX_NAMED_ENTITY_CACHE = 512
+const namedCache = new Map<string, string | null>()
+let cachedParser: DOMParser | null = null
+
 function fromCodePoint(cp: number): string {
   if (cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return "\uFFFD"
   return String.fromCodePoint(cp)
@@ -17,9 +21,24 @@ function fromCodePoint(cp: number): string {
 function decodeNamed(raw: string, name: string): string | null {
   const mapped = NAMED[name] ?? NAMED[name.toLowerCase()]
   if (mapped) return mapped
-  const text = new DOMParser().parseFromString(raw, "text/html").documentElement.textContent
-  if (text && text !== raw) return text
-  return null
+  const cached = namedCache.get(raw)
+  if (cached !== undefined) {
+    namedCache.delete(raw)
+    namedCache.set(raw, cached)
+    return cached
+  }
+  let decoded: string | null = null
+  if (typeof DOMParser !== "undefined") {
+    cachedParser ??= new DOMParser()
+    const text = cachedParser.parseFromString(raw, "text/html").documentElement.textContent
+    if (text && text !== raw) decoded = text
+  }
+  if (namedCache.size >= MAX_NAMED_ENTITY_CACHE) {
+    const oldest = namedCache.keys().next().value
+    if (oldest !== undefined) namedCache.delete(oldest)
+  }
+  namedCache.set(raw, decoded)
+  return decoded
 }
 
 export function decodeHtmlEntity(raw: string): string | null {

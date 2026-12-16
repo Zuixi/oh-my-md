@@ -88,19 +88,33 @@ export function renderedCodeSelectionRects(
   const clip = body.getBoundingClientRect()
   if (clip.width <= 0 || clip.height <= 0) return []
 
-  const sourceLines = src.split("\n")
-  const openingLine = state.doc.lineAt(clamp(blockRange.from, 0, state.doc.length)).number
   const shikiLines = body.querySelectorAll<HTMLElement>(".line")
   const pre = shikiLines.length === 0 ? body.querySelector<HTMLElement>("pre") : null
-  const out: DOMRect[] = []
-  let plainOffset = 0
+  if (shikiLines.length === 0 && !pre) return []
 
-  for (let i = 0; i < sourceLines.length; i++) {
-    const content = sourceLines[i]
-    const lineStartInPlain = plainOffset
-    plainOffset += content.length + 1
-    const docLineNum = openingLine + 1 + i
+  const firstContentLine = state.doc.lineAt(clamp(blockRange.from, 0, state.doc.length)).number + 1
+  if (firstContentLine > state.doc.lines) return []
+  const selStartLine = state.doc.lineAt(clamp(selRange.from, 0, state.doc.length)).number
+  const selEndLine = state.doc.lineAt(clamp(selRange.to, 0, state.doc.length)).number
+  const startIdx = Math.max(0, selStartLine - firstContentLine)
+  const endIdx = Math.min(state.doc.lines, selEndLine) - firstContentLine
+  if (endIdx < startIdx) return []
+
+  let lineStartInSrc = 0
+  for (let line = 0; line < startIdx; line++) {
+    const nl = src.indexOf("\n", lineStartInSrc)
+    if (nl === -1) return []
+    lineStartInSrc = nl + 1
+  }
+
+  const out: DOMRect[] = []
+  for (let i = startIdx; i <= endIdx; i++) {
+    const docLineNum = firstContentLine + i
     if (docLineNum > state.doc.lines) break
+    const nl = src.indexOf("\n", lineStartInSrc)
+    const lineEndInSrc = nl === -1 ? src.length : nl
+    const content = src.slice(lineStartInSrc, lineEndInSrc)
+    const lineStartInPlain = lineStartInSrc
     const docLine = state.doc.line(docLineNum)
     const lineFrom = contentStart(state, docLine, content)
     const lineTo = lineFrom + content.length
@@ -108,33 +122,37 @@ export function renderedCodeSelectionRects(
     const interFrom = Math.max(selRange.from, lineFrom)
     const interTo = Math.min(selRange.to, lineTo)
     const spansEmpty = content.length === 0 && selRange.from <= lineFrom && selRange.to > lineFrom
-    if (interFrom >= interTo && !spansEmpty) continue
-
-    if (shikiLines.length > 0) {
-      const lineEl = shikiLines[i]
-      if (!lineEl) continue
-      const rect = lineEl.getBoundingClientRect()
-      if (rect.bottom < clip.top || rect.top > clip.bottom) continue
-      if (spansEmpty) {
-        const nub = emptyLineNub(lineEl, clip)
-        if (nub) out.push(nub)
-      } else {
-        collectTextRangeRects(lineEl, interFrom - lineFrom, interTo - lineFrom, clip, out)
-      }
-    } else if (pre) {
-      if (spansEmpty) {
-        const nub = plainEmptyLineNub(pre, i, clip)
-        if (nub) out.push(nub)
-      } else {
-        collectTextRangeRects(
-          pre,
-          lineStartInPlain + (interFrom - lineFrom),
-          lineStartInPlain + (interTo - lineFrom),
-          clip,
-          out,
-        )
+    if (interFrom < interTo || spansEmpty) {
+      if (shikiLines.length > 0) {
+        const lineEl = shikiLines[i]
+        if (lineEl) {
+          const rect = lineEl.getBoundingClientRect()
+          if (rect.bottom >= clip.top && rect.top <= clip.bottom) {
+            if (spansEmpty) {
+              const nub = emptyLineNub(lineEl, clip)
+              if (nub) out.push(nub)
+            } else {
+              collectTextRangeRects(lineEl, interFrom - lineFrom, interTo - lineFrom, clip, out)
+            }
+          }
+        }
+      } else if (pre) {
+        if (spansEmpty) {
+          const nub = plainEmptyLineNub(pre, i, clip)
+          if (nub) out.push(nub)
+        } else {
+          collectTextRangeRects(
+            pre,
+            lineStartInPlain + (interFrom - lineFrom),
+            lineStartInPlain + (interTo - lineFrom),
+            clip,
+            out,
+          )
+        }
       }
     }
+    if (nl === -1) break
+    lineStartInSrc = nl + 1
   }
   return out
 }

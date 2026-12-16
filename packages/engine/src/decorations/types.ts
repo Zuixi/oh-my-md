@@ -20,13 +20,25 @@ export function lineDeco(cssClass: string): Decoration {
   return created
 }
 
-/** Appends one `line:` spec per `lineAt` line across the closed range `[from, to]`. */
+/** Appends one `line:` spec per `lineAt` line across `[from, to]`, optionally clipped to `[clipFrom, clipTo]`. */
 export function styleLines(
-  state: EditorState, out: DecoSpec[], from: number, to: number, tag: string, cssClass: string,
+  state: EditorState,
+  out: DecoSpec[],
+  from: number,
+  to: number,
+  tag: string,
+  cssClass: string,
+  clipFrom = 0,
+  clipTo = state.doc.length,
 ): void {
-  for (let pos = from; pos <= to; ) {
+  const start = Math.max(from, clipFrom)
+  const end = Math.min(to, clipTo)
+  if (start > end) return
+  for (let pos = start; pos <= end; ) {
     const line = state.doc.lineAt(pos)
-    out.push({ from: line.from, to: line.from, tag, deco: lineDeco(cssClass) })
+    if (line.from >= clipFrom && line.from <= clipTo) {
+      out.push({ from: line.from, to: line.from, tag, deco: lineDeco(cssClass) })
+    }
     pos = line.to + 1
   }
 }
