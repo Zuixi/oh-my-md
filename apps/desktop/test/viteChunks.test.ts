@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
 import { CHUNK_SIZE_WARNING_LIMIT, vendorChunkFor } from "../viteChunks"
 
@@ -9,8 +11,8 @@ import { CHUNK_SIZE_WARNING_LIMIT, vendorChunkFor } from "../viteChunks"
  */
 describe("vite vendor chunks", () => {
   it("keeps the warning limit tight enough to catch an eager-graph regression", () => {
-    expect(CHUNK_SIZE_WARNING_LIMIT).toBeLessThanOrEqual(850)
-    // Above every eager chunk, below the largest on-demand grammar chunk.
+    expect(CHUNK_SIZE_WARNING_LIMIT).toBeLessThanOrEqual(800)
+    // Above every eager chunk and the largest on-demand grammar chunk (cpp ~793 kB).
     expect(CHUNK_SIZE_WARNING_LIMIT).toBeGreaterThan(700)
   })
 
@@ -32,6 +34,8 @@ describe("vite vendor chunks", () => {
     expect(vendorChunkFor("/repo/node_modules/@shikijs/vscode-textmate/dist/index.js"))
       .toBe("vendor-shiki-core")
     expect(vendorChunkFor("/repo/node_modules/shiki/dist/core.mjs")).toBe("vendor-shiki-core")
+    expect(vendorChunkFor("/repo/node_modules/lucide-react/dist/esm/icons/x.mjs")).toBe("vendor-icons")
+    expect(vendorChunkFor("/repo/packages/engine/src/parse/emoji.json")).toBe("engine-emoji")
   })
 
   it("leaves app code and on-demand grammar/theme chunks alone", () => {
@@ -58,5 +62,21 @@ describe("vite vendor chunks", () => {
 
   it("normalizes Windows separators", () => {
     expect(vendorChunkFor("C:\\repo\\node_modules\\katex\\dist\\katex.mjs")).toBe("vendor-katex")
+    expect(vendorChunkFor("C:\\repo\\packages\\engine\\src\\parse\\emoji.json")).toBe("engine-emoji")
+  })
+
+  it("keeps export actions and heavy modals out of eager static imports", () => {
+    const appCommands = readFileSync(resolve(process.cwd(), "src/appCommands.ts"), "utf8")
+    const appOverlays = readFileSync(resolve(process.cwd(), "src/AppOverlays.tsx"), "utf8")
+    const conflictRegion = readFileSync(resolve(process.cwd(), "src/ConflictSaveRegion.tsx"), "utf8")
+
+    expect(appCommands).not.toMatch(/^\s*import\s+\{[^}]*\}\s+from\s+["']\.\/appExportActions["']/m)
+    expect(appCommands).toContain('import("./appExportActions")')
+    expect(appOverlays).not.toMatch(/^\s*import\s+\{[^}]*\}\s+from\s+["']\.\/(SettingsModal|AboutDialog|VersionHistoryModal)["']/m)
+    expect(appOverlays).toContain('import("./SettingsModal")')
+    expect(appOverlays).toContain('import("./AboutDialog")')
+    expect(appOverlays).toContain('import("./VersionHistoryModal")')
+    expect(conflictRegion).not.toMatch(/^\s*import\s+\{[^}]*\}\s+from\s+["']\.\/DocumentDiffPanel["']/m)
+    expect(conflictRegion).toContain('import("./DocumentDiffPanel")')
   })
 })

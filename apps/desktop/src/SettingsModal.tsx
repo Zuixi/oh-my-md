@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react"
+import { useState, type KeyboardEvent } from "react"
 import { Activity, FileOutput, SlidersHorizontal, Type, X } from "lucide-react"
 import { Dialog } from "./Dialog"
 import {
@@ -32,6 +32,11 @@ import type { UpdateUiStatus } from "./updateCoordinator"
 export { loggingStatusKind, type LoggingStatusKind }
 
 export type SettingsCategory = "general" | "editor" | "export" | "diagnostics"
+
+type SystemFontsLoader = () => Promise<string[] | null>
+// System font families: fetched once on the first picker open per loader and cached
+// at module scope so conditional unmounting preserves cached fonts across reopens.
+const fontFamiliesCache = new WeakMap<SystemFontsLoader, string[] | null>()
 
 const CATEGORIES: ReadonlyArray<{
   readonly id: SettingsCategory
@@ -75,25 +80,24 @@ export function SettingsModal(props: SettingsModalProps) {
   } = props
   const t = useT()
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>("general")
-  // System font families: fetched once on the first picker open, then cached
-  // (undefined = never requested, null = enumeration failed, array = loaded).
-  // The picker stays mounted while the modal is open, so open/close reuses it.
-  const fontFamiliesCacheRef = useRef<string[] | null | undefined>(undefined)
-  const [fontFamilies, setFontFamilies] = useState<string[] | null>([])
+  const cachedFonts = listSystemFonts ? fontFamiliesCache.get(listSystemFonts) : undefined
+  const [fontFamilies, setFontFamilies] = useState<string[] | null>(() => cachedFonts ?? [])
   const [fontFamiliesLoading, setFontFamiliesLoading] = useState(false)
 
   const handleFontPickerOpen = () => {
-    if (fontFamiliesCacheRef.current !== undefined) return
-    if (!listSystemFonts) {
-      fontFamiliesCacheRef.current = []
+    if (!listSystemFonts) return
+    const cached = fontFamiliesCache.get(listSystemFonts)
+    if (cached !== undefined) {
+      setFontFamilies(cached)
       return
     }
+    const loader = listSystemFonts
     setFontFamiliesLoading(true)
-    void listSystemFonts()
+    void loader()
       .catch(() => null)
       .then(families => {
         const result = families ?? null
-        fontFamiliesCacheRef.current = result
+        fontFamiliesCache.set(loader, result)
         setFontFamilies(result)
         setFontFamiliesLoading(false)
       })

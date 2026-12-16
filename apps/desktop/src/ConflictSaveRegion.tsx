@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { EditorView } from "@codemirror/view"
 import {
   CONFLICT_ACTION_LABELS,
@@ -10,9 +10,12 @@ import { diskSnapshotFromDivergence } from "./conflictActions"
 import { unifiedDiff } from "./documentDiff"
 import type { DocumentErrorCode } from "./desktopServices"
 import type { DocumentSaveState } from "./documentSaveState"
-import { DocumentDiffPanel } from "./DocumentDiffPanel"
 import { SaveConflictBanner } from "./SaveConflictBanner"
 import { useT } from "./i18n"
+
+const DocumentDiffPanel = lazy(() =>
+  import("./DocumentDiffPanel").then(m => ({ default: m.DocumentDiffPanel })),
+)
 
 export const DIFF_RECOMPUTE_MS = 150
 
@@ -110,24 +113,26 @@ export function ConflictSaveRegion(props: ConflictSaveRegionProps) {
     [diffOpen, debouncedLocal, diskContents],
   )
 
-  const diffPanel = diffHunks !== null ? (
-    <DocumentDiffPanel
-      hunks={diffHunks}
-      deleted={false}
-      refreshed={props.diffRefreshed}
-      onJump={line => {
-        const view = props.activeView
-        if (!view) return
-        try {
-          const lineInfo = view.state.doc.line(line)
-          view.dispatch({ selection: { anchor: lineInfo.from } })
-          view.focus()
-        } catch {
-          /* mock views */
-        }
-      }}
-      onClose={props.onDiffClose}
-    />
+  const diffPanel = diffOpen && diffHunks !== null ? (
+    <Suspense fallback={null}>
+      <DocumentDiffPanel
+        hunks={diffHunks}
+        deleted={false}
+        refreshed={props.diffRefreshed}
+        onJump={line => {
+          const view = props.activeView
+          if (!view) return
+          try {
+            const lineInfo = view.state.doc.line(line)
+            view.dispatch({ selection: { anchor: lineInfo.from } })
+            view.focus()
+          } catch {
+            /* mock views */
+          }
+        }}
+        onClose={props.onDiffClose}
+      />
+    </Suspense>
   ) : null
 
   if (!showBanner && !diffPanel) return null

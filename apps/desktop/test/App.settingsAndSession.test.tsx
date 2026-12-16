@@ -92,7 +92,7 @@ describe("App Settings & Session Restore integration", () => {
     // Press Cmd+,
     fireEvent.keyDown(window, { key: ",", metaKey: true })
 
-    expect(screen.getByRole("dialog", { name: "Preferences" })).toBeTruthy()
+    expect(await screen.findByRole("dialog", { name: "Preferences" })).toBeTruthy()
 
     // Switch to Editor tab and change font size input
     fireEvent.click(screen.getByRole("tab", { name: "Editor" }))
@@ -111,6 +111,31 @@ describe("App Settings & Session Restore integration", () => {
     })
   })
 
+  it("reuses cached system fonts when reopening conditionally unmounted Settings", async () => {
+    const harness = createAppHarness(editor)
+    const listSystemFonts = vi.fn(async () => ["Arial", "Menlo"])
+    harness.services.listSystemFonts = listSystemFonts
+    harness.renderApp()
+
+    fireEvent.keyDown(window, { key: ",", metaKey: true })
+    fireEvent.click(await screen.findByRole("tab", { name: "Editor" }))
+    fireEvent.click(screen.getByLabelText("Font Family"))
+    await screen.findByRole("option", { name: "Arial" })
+    expect(listSystemFonts).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }))
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Preferences" })).toBeNull()
+    })
+
+    // Reopening mounts a fresh SettingsModal instance and must hit the module cache.
+    fireEvent.keyDown(window, { key: ",", metaKey: true })
+    fireEvent.click(await screen.findByRole("tab", { name: "Editor" }))
+    fireEvent.click(screen.getByLabelText("Font Family"))
+    await screen.findByRole("option", { name: "Menlo" })
+    expect(listSystemFonts).toHaveBeenCalledTimes(1)
+  })
+
   it("hot-applies an auto pair toggle to every mounted editor view", async () => {
     const harness = createAppHarness(editor)
     harness.renderApp()
@@ -121,7 +146,7 @@ describe("App Settings & Session Restore integration", () => {
     expect(views.length).toBe(2)
 
     fireEvent.keyDown(window, { key: ",", metaKey: true })
-    fireEvent.click(screen.getByRole("tab", { name: "Editor" }))
+    fireEvent.click(await screen.findByRole("tab", { name: "Editor" }))
     fireEvent.click(screen.getByLabelText("Auto pair quotes"))
 
     const expected: AutoPairOptions = { brackets: true, quotes: false, markdownSyntax: true }
@@ -295,7 +320,7 @@ it("waits for the settings save before restarting to apply logging", async () =>
   await act(async () => { await Promise.resolve() })
 
   fireEvent.keyDown(window, { key: ",", metaKey: true })
-  fireEvent.click(screen.getByRole("tab", { name: "Logging" }))
+  fireEvent.click(await screen.findByRole("tab", { name: "Logging" }))
   fireEvent.click(screen.getByLabelText("Save diagnostic logs"))
   fireEvent.click(screen.getByRole("button", { name: "Restart now to apply" }))
 

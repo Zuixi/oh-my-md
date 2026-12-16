@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 describe("ConflictSaveRegion performance and subscription", () => {
-  it("subscribes to store only while diffOpen is true and runs no idle polling interval", () => {
+  it("subscribes to store only while diffOpen is true and runs no idle polling interval", async () => {
     vi.useFakeTimers()
     const store = createDocumentStore()
     store.setTabDoc(1, "local initial")
@@ -95,6 +95,8 @@ describe("ConflictSaveRegion performance and subscription", () => {
     )
 
     expect(subscribeSpy).toHaveBeenCalledTimes(1)
+
+    await act(async () => { await vi.dynamicImportSettled() })
 
     // Store mutation triggers a 150ms trailing debounce update.
     act(() => { store.setTabDoc(1, "local edited") })

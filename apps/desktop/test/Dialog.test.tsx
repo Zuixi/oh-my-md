@@ -148,7 +148,7 @@ describe("global shortcut isolation (UX-01)", () => {
     await harness.openIntoActive("/notes/doc.md", "saved")
 
     fireEvent.keyDown(window, { key: ",", metaKey: true })
-    expect(screen.getByRole("dialog", { name: "Preferences" })).toBeTruthy()
+    expect(await screen.findByRole("dialog", { name: "Preferences" })).toBeTruthy()
 
     fireEvent.keyDown(window, { key: "w", metaKey: true })
 
@@ -180,7 +180,7 @@ describe("global shortcut isolation (UX-01)", () => {
     await harness.openIntoActive("/notes/doc.md", "saved")
 
     fireEvent.keyDown(window, { key: ",", metaKey: true })
-    fireEvent.click(screen.getByRole("button", { name: "Done" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Done" }))
     await act(async () => { await Promise.resolve() })
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
 

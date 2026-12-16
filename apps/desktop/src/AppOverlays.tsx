@@ -1,5 +1,5 @@
+import { lazy, Suspense } from "react"
 import type { MediaInspectTarget } from "@omd/engine"
-import { AboutDialog } from "./AboutDialog"
 import { CommandPalette } from "./CommandPalette"
 import type { AppCommand } from "./commands"
 import type { DesktopServices } from "./desktopServices"
@@ -8,11 +8,19 @@ import type { LogStateView } from "./logging"
 import { MediaLightbox } from "./MediaLightbox"
 import { OpeningOverlay } from "./OpeningOverlay"
 import { QuickOpenModal } from "./QuickOpenModal"
-import { SettingsModal } from "./SettingsModal"
 import type { UserSettings } from "./settings"
 import type { UpdateUiStatus } from "./updateCoordinator"
 import type { SnapshotHistory } from "./useSnapshotHistory"
-import { VersionHistoryModal } from "./VersionHistoryModal"
+
+const AboutDialog = lazy(() =>
+  import("./AboutDialog").then(m => ({ default: m.AboutDialog })),
+)
+const SettingsModal = lazy(() =>
+  import("./SettingsModal").then(m => ({ default: m.SettingsModal })),
+)
+const VersionHistoryModal = lazy(() =>
+  import("./VersionHistoryModal").then(m => ({ default: m.VersionHistoryModal })),
+)
 
 /**
  * Modal layer: the opening overlay, command palette, quick open, version
@@ -68,35 +76,47 @@ export function AppOverlays(props: {
         />
       ) : null}
       {history.state.open ? (
-        <VersionHistoryModal
-          path={history.state.path}
-          entries={history.state.entries}
-          loading={history.state.loading}
-          onRestore={history.restoreCopy}
-          onRestoreInPlace={history.restoreInPlace}
-          onClear={history.clear}
-          onClose={history.close}
-        />
+        <Suspense fallback={null}>
+          <VersionHistoryModal
+            path={history.state.path}
+            entries={history.state.entries}
+            loading={history.state.loading}
+            onRestore={history.restoreCopy}
+            onRestoreInPlace={history.restoreInPlace}
+            onClear={history.clear}
+            onClose={history.close}
+          />
+        </Suspense>
       ) : null}
-      <SettingsModal
-        isOpen={props.settingsOpen}
-        settings={props.settings}
-        onSave={props.onSaveSettings}
-        onClose={props.onCloseSettings}
-        listSystemFonts={props.services.listSystemFonts}
-        logState={props.logState}
-        openUrl={url => { void props.services.openExternal?.(url) }}
-        onRestartToApplyLogging={props.onRestartForLogging}
-        getAppVersion={props.services.appVersion}
-        updateStatus={props.updateStatus}
-        onCheckForUpdates={props.onCheckForUpdates}
-      />
-      <AboutDialog
-        isOpen={props.aboutOpen}
-        services={props.services}
-        onClose={props.onCloseAbout}
-      />
-      <MediaLightbox target={props.lightboxTarget} onClose={props.onCloseLightbox} />
+      {props.settingsOpen ? (
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen={props.settingsOpen}
+            settings={props.settings}
+            onSave={props.onSaveSettings}
+            onClose={props.onCloseSettings}
+            listSystemFonts={props.services.listSystemFonts}
+            logState={props.logState}
+            openUrl={url => { void props.services.openExternal?.(url) }}
+            onRestartToApplyLogging={props.onRestartForLogging}
+            getAppVersion={props.services.appVersion}
+            updateStatus={props.updateStatus}
+            onCheckForUpdates={props.onCheckForUpdates}
+          />
+        </Suspense>
+      ) : null}
+      {props.aboutOpen ? (
+        <Suspense fallback={null}>
+          <AboutDialog
+            isOpen={props.aboutOpen}
+            services={props.services}
+            onClose={props.onCloseAbout}
+          />
+        </Suspense>
+      ) : null}
+      {props.lightboxTarget !== null ? (
+        <MediaLightbox target={props.lightboxTarget} onClose={props.onCloseLightbox} />
+      ) : null}
     </>
   )
 }
