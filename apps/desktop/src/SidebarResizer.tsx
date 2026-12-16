@@ -3,8 +3,8 @@ import { SIDEBAR_KEYBOARD_STEP, SIDEBAR_MIN_WIDTH } from "./constants"
 import { clampSidebarWidth } from "./sidebarResize"
 import { useT } from "./i18n"
 
-/** Applied to <body> while dragging so the sidebar's width transition and
- *  text selection never fight the pointer (see styles.css). */
+/** Applied to <body> while dragging so text selection never fights the pointer
+ *  and the col-resize cursor follows outside the handle (see styles.css). */
 const BODY_RESIZING_CLASS = "omd-resizing-sidebar"
 const PRIMARY_SIDEBAR_ID = "primary-sidebar"
 const SIDEBAR_WIDTH_CSS_VAR = "--omd-sidebar-width"
@@ -48,11 +48,14 @@ export function SidebarResizer(props: {
   const t = useT()
 
   // Collapsing the sidebar (⌘\) unmounts the sash mid-drag; cancel any queued
-  // frame and clear the body class so nothing outlives the drag.
+  // frame, clear the body class, and restore the pre-drag width so
+  // `#primary-sidebar`'s inline CSS variable stays in sync with React state.
   useEffect(() => () => {
-    cancelPendingFrame(dragRef.current)
+    const drag = dragRef.current
+    cancelPendingFrame(drag)
     dragRef.current = null
     document.body.classList.remove(BODY_RESIZING_CLASS)
+    if (drag) applySidebarWidth(drag.startWidth, null)
   }, [])
 
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {

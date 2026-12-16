@@ -368,6 +368,9 @@ describe("useFindReplace unified rope search & safe-mode regex worker", () => {
         result.current.close()
       })
       expect(posted.filter(m => m.type === "clear")).toHaveLength(1)
+      // Closing must drop activeMatch (holding the Text rope) and reset index immediately.
+      expect(result.current.activeMatch).toBeNull()
+      expect(result.current.index).toBe(-1)
 
       // Searching again re-syncs the document.
       await act(async () => {

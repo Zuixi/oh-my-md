@@ -126,7 +126,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
           getWorkspace: () => store.getWorkspace(),
           commitWorkspace: host.commitWorkspace,
           commitRestoredFolder: (folder, entries) => {
-            restoredFolderHandoffFor(host.commitWorkspace)?.primeRestoredFolder(folder, entries)
+            restoredFolderHandoffFor(store)?.primeRestoredFolder(folder, entries, services)
           },
           getContents: tabId => store.getTabDoc(tabId),
           setContents: (tabId, contents) => store.setTabDoc(tabId, contents),
@@ -146,7 +146,20 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
             settingsLoadedRef.current?.resolve(settled && settingsLoadedOk)
           }
         }
-        const pendingOpenPromise = Promise.resolve(services.takePendingOpenFiles?.() ?? [])
+        const readPendingOpenFiles = (): Promise<string[]> => {
+          try {
+            return Promise.resolve(services.takePendingOpenFiles?.() ?? [])
+          } catch (error) {
+            return Promise.reject(error)
+          }
+        }
+        const pendingOpenPromise = readPendingOpenFiles().catch((error: unknown) => {
+          getGlobalLogger().warn(
+            "startup",
+            `takePendingOpenFiles failed: ${error instanceof Error ? error.message : "unknown"}`,
+          )
+          return []
+        })
         const prefetchedSessionPromise = pendingOpenPromise.then(files =>
           files.length === 0 ? (services.getSessionState?.() ?? null) : null,
         )

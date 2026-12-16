@@ -4,7 +4,7 @@
  * scale policy applier, autosave scheduler, document views, tab lifecycle,
  * and recovery adoption.
  */
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { Text } from "@codemirror/state"
 import { setExternalReferences, type MediaInspectTarget } from "@omd/engine"
 import type { EditorStatusStore } from "./editorStatusStore"
@@ -59,15 +59,19 @@ export interface AppWorkspaceRuntimeInput {
 }
 
 export interface RestoredFolderHandoff {
-  readonly primeRestoredFolder: (folder: string, entries: readonly TreeEntry[]) => void
-  readonly isPrimedFolder: (folder: string) => boolean
+  readonly primeRestoredFolder: (
+    folder: string,
+    entries: readonly TreeEntry[],
+    services?: DesktopServices,
+  ) => void
+  readonly isPrimedFolder: (folder: string, services?: DesktopServices) => boolean
   readonly clearPrimedFolder: () => void
 }
 
-const restoredFolderHandoffs = new WeakMap<Function, RestoredFolderHandoff>()
+const restoredFolderHandoffs = new WeakMap<object, RestoredFolderHandoff>()
 
-export function restoredFolderHandoffFor(fn: Function): RestoredFolderHandoff | undefined {
-  return restoredFolderHandoffs.get(fn)
+export function restoredFolderHandoffFor(owner: object): RestoredFolderHandoff | undefined {
+  return restoredFolderHandoffs.get(owner)
 }
 
 export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
@@ -95,7 +99,7 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
 
   const [treeModel, setTreeModel] = useState(emptyFileTree)
   const treeModelRef = useRef(treeModel)
-  const primedFolderRef = useRef<string | null>(null)
+  const primedFolderRef = useRef<{ readonly folder: string; readonly services?: DesktopServices } | null>(null)
   // Cross-render coordination state: the factory-built coordinators are rebuilt
   // per render, so de-duplication/in-flight sets must live in refs.
   const treeErrorSignaturesRef = useRef(new Map<string, string>())
@@ -121,34 +125,46 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
   const openCoordinatorRef = useRef<DocumentOpen | null>(null)
   const expandToPathRef = useRef<(path: string) => Promise<void>>(async () => {})
 
-  function commitWorkspace(next: Workspace): void {
+  const commitWorkspace = useCallback((next: Workspace): void => {
     const previousActiveId = store.getWorkspace().activeId
     if (next.activeId !== previousActiveId) registry.saveScrollTop(previousActiveId)
     store.setWorkspace(next)
     sessionRef.current = activeSession(next)
-  }
+  }, [store, registry, sessionRef])
 
-  function commitTree(next: FileTreeModel): void {
+  const commitTree = useCallback((next: FileTreeModel): void => {
     treeModelRef.current = next
     setTreeModel(next)
-  }
+  }, [])
 
-  const folderHandoff: RestoredFolderHandoff = {
-    primeRestoredFolder: (folder, entries) => {
-      primedFolderRef.current = folder
-      commitTree(setChildren(emptyFileTree(), folder, [...entries]))
-    },
-    isPrimedFolder: folder => {
-      if (primedFolderRef.current === folder) return true
-      primedFolderRef.current = null
-      return false
-    },
-    clearPrimedFolder: () => {
-      primedFolderRef.current = null
-    },
-  }
-  restoredFolderHandoffs.set(commitWorkspace, folderHandoff)
-  restoredFolderHandoffs.set(commitTree, folderHandoff)
+  // Allocated once per mount and registered on mount-stable owners (`store` and
+  // memoized `commitTree`), eliminating per-render WeakMap writes and callback drift.
+  const restoredFolderHandoff = useMemo<RestoredFolderHandoff>(() => {
+    const handoff: RestoredFolderHandoff = {
+      primeRestoredFolder: (folder, entries, primedServices) => {
+        primedFolderRef.current = { folder, services: primedServices }
+        commitTree(setChildren(emptyFileTree(), folder, [...entries]))
+      },
+      isPrimedFolder: (folder, currentServices) => {
+        const primed = primedFolderRef.current
+        if (
+          primed
+          && primed.folder === folder
+          && (primed.services === undefined || currentServices === undefined || primed.services === currentServices)
+        ) {
+          return true
+        }
+        primedFolderRef.current = null
+        return false
+      },
+      clearPrimedFolder: () => {
+        primedFolderRef.current = null
+      },
+    }
+    restoredFolderHandoffs.set(store, handoff)
+    restoredFolderHandoffs.set(commitTree, handoff)
+    return handoff
+  }, [store, commitTree])
 
   function commitNormalization(next: NormalizationByTab): void {
     store.setNormalizationByTab(next)
@@ -324,6 +340,7 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
     expandToPathRef,
     commitWorkspace,
     commitTree,
+    restoredFolderHandoff,
     commitNormalization,
     commitSaveState,
     tabById,

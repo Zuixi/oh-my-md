@@ -75,18 +75,28 @@ describe("SidebarResizer", () => {
     expect(document.body.classList.contains("omd-resizing-sidebar")).toBe(false)
   })
 
-  it("cancels any pending rAF on unmount without committing", () => {
+  it("cancels any pending rAF and restores startWidth on unmount mid-drag without committing", () => {
     vi.useFakeTimers()
     const cancelSpy = vi.spyOn(window, "cancelAnimationFrame")
-    const { sash, onCommit, unmount } = renderSash(230)
+    const { sidebar, sash, onCommit, rerender } = renderSash(230)
 
     fireEvent.pointerDown(sash, { pointerId: 7, clientX: 230 })
     fireEvent.pointerMove(sash, { pointerId: 7, clientX: 320 })
-    unmount()
+    // Advance one frame so `#primary-sidebar` already has inline width 320px.
+    vi.advanceTimersByTime(16)
+    expect(sidebar.style.getPropertyValue("--omd-sidebar-width")).toBe("320px")
+
+    // Queue another frame then collapse the sidebar mid-drag (unmounting only
+    // SidebarResizer while `#primary-sidebar` remains in the DOM, matching AppSidebar).
+    fireEvent.pointerMove(sash, { pointerId: 7, clientX: 350 })
+    rerender(
+      <aside id="primary-sidebar" style={{ "--omd-sidebar-width": "230px" } as React.CSSProperties} />,
+    )
 
     expect(cancelSpy).toHaveBeenCalled()
     expect(onCommit).not.toHaveBeenCalled()
     expect(document.body.classList.contains("omd-resizing-sidebar")).toBe(false)
+    expect(sidebar.style.getPropertyValue("--omd-sidebar-width")).toBe("230px")
   })
 
   it("clamps drag widths to 60% of the window", () => {

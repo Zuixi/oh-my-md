@@ -8,6 +8,7 @@ import { emptyFileTree, setChildren, toggleExpand, type FileTreeModel, type Tree
 import type { RecoveryWriter } from "../src/recoveryWriter"
 import { createFileSession, markSaved, type EditorSession } from "../src/session"
 import { useWorkspaceWatcher, type WorkspaceTreeActions } from "../src/useWorkspaceWatcher"
+import type { RestoredFolderHandoff } from "../src/useAppWorkspaceRuntime"
 import { createWorkspace, type Workspace } from "../src/workspace"
 import { versionFor } from "./fakeDisk"
 
@@ -83,6 +84,74 @@ describe("useWorkspaceWatcher watchPaths deduplication", () => {
     rerender(createElement(Harness, { folder: "/notes", tabs: [soloSaved, tab1Saved] }))
     await act(async () => { await Promise.resolve() })
     expect(watchPaths).not.toHaveBeenCalled()
+  })
+
+  it("re-authorizes and re-lists the same folder when services changes, clearing cached auth and primed handoff", async () => {
+    const allowA = vi.fn(async (_dir: string) => undefined)
+    const listA = vi.fn(async (_dir: string) => [{ name: "a.md", path: "/notes/a.md", is_dir: false }])
+    const watchA = vi.fn(async (_paths: string[]) => undefined)
+    const servicesA: DesktopServices = {
+      ...defaultServices,
+      allowWorkspaceDir: allowA,
+      listDir: listA,
+      watchPaths: watchA,
+      listenWorkspaceChange: undefined,
+    }
+
+    const allowB = vi.fn(async (_dir: string) => undefined)
+    const listB = vi.fn(async (_dir: string) => [{ name: "b.md", path: "/notes/b.md", is_dir: false }])
+    const watchB = vi.fn(async (_paths: string[]) => undefined)
+    const servicesB: DesktopServices = {
+      ...defaultServices,
+      allowWorkspaceDir: allowB,
+      listDir: listB,
+      watchPaths: watchB,
+      listenWorkspaceChange: undefined,
+    }
+
+    let primed: { folder: string; services?: DesktopServices } | null = {
+      folder: "/notes",
+      services: servicesA,
+    }
+    const handoff: RestoredFolderHandoff = {
+      primeRestoredFolder: (folder, _entries, svc) => { primed = { folder, services: svc } },
+      isPrimedFolder: (folder, svc) => Boolean(primed && primed.folder === folder && primed.services === svc),
+      clearPrimedFolder: () => { primed = null },
+    }
+    const treeActions: WorkspaceTreeActions = {
+      refreshTree: async () => {},
+      clearTreeError: () => {},
+      reportTreeError: () => {},
+    }
+
+    function Harness(props: { services: DesktopServices }) {
+      useWorkspaceWatcher({
+        services: props.services,
+        watchMs: 0,
+        folder: "/notes",
+        tabs: [],
+        searchOpen: false,
+        treeActions,
+        commitTree: () => {},
+        restoredFolderHandoff: handoff,
+        pollFileTabs: async () => {},
+      })
+      return null
+    }
+
+    const { rerender } = render(createElement(Harness, { services: servicesA }))
+    await waitFor(() => expect(watchA).toHaveBeenCalledWith(["/notes"]))
+    // Primed under servicesA: skipped duplicate allow/list on servicesA.
+    expect(allowA).not.toHaveBeenCalled()
+    expect(listA).not.toHaveBeenCalled()
+
+    // Swapping services with the SAME folder must clear cached auth & primed folder
+    // and authorize + list against servicesB.
+    rerender(createElement(Harness, { services: servicesB }))
+    await waitFor(() => expect(listB).toHaveBeenCalledWith("/notes"))
+    expect(allowB).toHaveBeenCalledWith("/notes")
+    expect(watchB).toHaveBeenCalledWith(["/notes"])
+    expect(primed).toBeNull()
   })
 })
 
@@ -210,5 +279,36 @@ describe("fileTreeActions refreshTree & expandToPath", () => {
     expect(fx.commitTree).toHaveBeenCalledTimes(2)
     expect(fx.getModel().expanded.has("/notes/a/b/c/d")).toBe(true)
     expect(fx.getModel().childrenByPath["/notes/a/b/c/d"]).toHaveLength(1)
+  })
+
+  it("does not repopulate children for a directory collapsed while refreshTree is in flight", async () => {
+    const fx = makeTreeActionsHarness("/notes")
+    let seeded = setChildren(emptyFileTree(), "/notes", [
+      { name: "sub", path: "/notes/sub", is_dir: true },
+    ])
+    seeded = toggleExpand(seeded, "/notes/sub")
+    seeded = setChildren(seeded, "/notes/sub", [
+      { name: "old.md", path: "/notes/sub/old.md", is_dir: false },
+    ])
+    fx.setModel(seeded)
+
+    const subGate = deferred<TreeEntry[]>()
+    const refreshing = fx.actions.refreshTree(async path => {
+      if (path === "/notes/sub") return subGate.promise
+      return seeded.childrenByPath["/notes"]! as TreeEntry[]
+    })
+
+    // Collapse /notes/sub and clear its cached children while its listing is still pending.
+    const collapsed = toggleExpand(fx.getModel(), "/notes/sub")
+    const { ["/notes/sub"]: _dropped, ...remainingChildren } = collapsed.childrenByPath
+    fx.setModel({ ...collapsed, childrenByPath: remainingChildren })
+    fx.commitTree.mockClear()
+
+    subGate.resolve([{ name: "zombie.md", path: "/notes/sub/zombie.md", is_dir: false }])
+    await refreshing
+
+    expect(fx.getModel().expanded.has("/notes/sub")).toBe(false)
+    expect(fx.getModel().childrenByPath["/notes/sub"]).toBeUndefined()
+    expect(fx.commitTree).not.toHaveBeenCalled()
   })
 })

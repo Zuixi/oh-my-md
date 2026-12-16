@@ -10,7 +10,7 @@ import type { DesktopServices } from "./desktopServices"
 import type { EditorSession } from "./session"
 import { sessionContentLoaded, sessionPath } from "./session"
 import { emptyFileTree, setChildren, type FileTreeModel, type TreeEntry } from "./fileTreeState"
-import { restoredFolderHandoffFor } from "./useAppWorkspaceRuntime"
+import { restoredFolderHandoffFor, type RestoredFolderHandoff } from "./useAppWorkspaceRuntime"
 import { pathWithinDir } from "./workspace"
 
 export interface WorkspaceTreeActions {
@@ -29,11 +29,14 @@ export interface WorkspaceWatcherHost {
   readonly treeActions: WorkspaceTreeActions
   /** Commits a fresh tree model (App keeps the model in React state). */
   readonly commitTree: (next: FileTreeModel) => void
+  /** Optional explicit handoff for startup-restored folders (falls back to mount-stable lookup). */
+  readonly restoredFolderHandoff?: RestoredFolderHandoff
   /** Reads every open file tab and reconciles conflicts/disk changes. */
   readonly pollFileTabs: () => Promise<void>
 }
 
 interface FolderAuthEntry {
+  readonly services: DesktopServices
   readonly folder: string
   readonly ready: Promise<void>
 }
@@ -54,18 +57,22 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
   const prevServicesRef = useRef(services)
   const lastWatchKeyRef = useRef<{ services: DesktopServices; key: string } | null>(null)
 
+  const resolveHandoff = (): RestoredFolderHandoff | undefined =>
+    latest.current.restoredFolderHandoff ?? restoredFolderHandoffFor(latest.current.commitTree)
+
   const ensureFolderAuthorized = (targetFolder: string): Promise<void> => {
     const cached = folderAuthRef.current
-    if (cached?.folder === targetFolder) return cached.ready
+    if (cached?.services === services && cached.folder === targetFolder) return cached.ready
     if (
       prevServicesRef.current === services
-      && restoredFolderHandoffFor(latest.current.commitTree)?.isPrimedFolder(targetFolder)
+      && resolveHandoff()?.isPrimedFolder(targetFolder, services)
     ) {
-      const entry: FolderAuthEntry = { folder: targetFolder, ready: Promise.resolve() }
+      const entry: FolderAuthEntry = { services, folder: targetFolder, ready: Promise.resolve() }
       folderAuthRef.current = entry
       return entry.ready
     }
     const entry: FolderAuthEntry = {
+      services,
       folder: targetFolder,
       // A rejected grant must not stay cached: keeping it would both hide the
       // error and block every retry until this window is destroyed. Evict only
@@ -99,8 +106,12 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
   }
 
   useEffect(() => {
-    const handoff = restoredFolderHandoffFor(latest.current.commitTree)
+    const handoff = resolveHandoff()
     const sameServices = prevServicesRef.current === services
+    if (!sameServices) {
+      folderAuthRef.current = null
+      handoff?.clearPrimedFolder()
+    }
     prevServicesRef.current = services
     if (!folder) {
       handoff?.clearPrimedFolder()
@@ -108,9 +119,9 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
       return
     }
     if (!services.listDir) return
-    if (sameServices && handoff?.isPrimedFolder(folder)) {
-      if (folderAuthRef.current?.folder !== folder) {
-        folderAuthRef.current = { folder, ready: Promise.resolve() }
+    if (sameServices && handoff?.isPrimedFolder(folder, services)) {
+      if (folderAuthRef.current?.services !== services || folderAuthRef.current.folder !== folder) {
+        folderAuthRef.current = { services, folder, ready: Promise.resolve() }
       }
       latest.current.treeActions.clearTreeError(folder)
       return

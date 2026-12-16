@@ -1,9 +1,10 @@
-import { useState } from "react"
+import { lazy, useState } from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { EditorView } from "@codemirror/view"
 import type { CreateEditorOptions } from "../src/Editor"
-import { Dialog, isAnyModalOpen } from "../src/Dialog"
+import { CommandPalette } from "../src/CommandPalette"
+import { Dialog, isAnyModalOpen, LazyDialogBoundary } from "../src/Dialog"
 import { createAppHarness, expectPathShown, resetMountedApps } from "./appHarness"
 
 vi.mock("@omd/engine", async importOriginal => {
@@ -138,6 +139,125 @@ describe("Dialog primitive", () => {
     })
 
     expect(screen.getByRole("dialog")).toBeTruthy()
+  })
+
+  it("keeps background inert and closes on Escape while a lazy dialog chunk is still loading", async () => {
+    let resolveChunk!: (mod: { default: React.ComponentType<{ onClose: () => void }> }) => void
+    const LazyModal = lazy(() => new Promise<{ default: React.ComponentType<{ onClose: () => void }> }>(res => {
+      resolveChunk = res
+    }))
+
+    function SuspendedHost() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <div className="topbar">
+            <button type="button" onClick={() => setOpen(true)}>Open lazy</button>
+          </div>
+          <div className="workspace-body" />
+          {open ? (
+            <LazyDialogBoundary onClose={() => setOpen(false)}>
+              <LazyModal onClose={() => setOpen(false)} />
+            </LazyDialogBoundary>
+          ) : null}
+        </>
+      )
+    }
+
+    render(<SuspendedHost />)
+    const trigger = screen.getByRole("button", { name: "Open lazy" })
+    trigger.focus()
+    fireEvent.click(trigger)
+
+    // Chunk has not resolved yet, but modal guard + inert + Escape must be active.
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(isAnyModalOpen()).toBe(true)
+    expect(document.querySelector(".topbar")?.getAttribute("data-modal-inert")).toBe("true")
+    expect(document.querySelector(".workspace-body")?.getAttribute("data-modal-inert")).toBe("true")
+
+    fireEvent.keyDown(document, { key: "Escape" })
+
+    expect(isAnyModalOpen()).toBe(false)
+    expect(document.querySelector(".topbar")?.hasAttribute("data-modal-inert")).toBe(false)
+    expect(document.querySelector(".workspace-body")?.hasAttribute("data-modal-inert")).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+
+    // Cleanly settle the unused promise so nothing leaks after unmount.
+    resolveChunk({ default: () => null })
+  })
+
+  it("preserves the original opener across CommandPalette -> deferred React.lazy Dialog handoff", async () => {
+    let resolveChunk!: (mod: { default: React.ComponentType<{ onClose: () => void }> }) => void
+    const LazySettings = lazy(() => new Promise<{ default: React.ComponentType<{ onClose: () => void }> }>(res => {
+      resolveChunk = res
+    }))
+
+    function DeferredSettings(props: { onClose: () => void }) {
+      return (
+        <Dialog isOpen={true} onClose={props.onClose} ariaLabel="Lazy Settings" className="test-dialog">
+          <button type="button" onClick={props.onClose}>Done</button>
+        </Dialog>
+      )
+    }
+
+    function PaletteToLazyHost() {
+      const [paletteOpen, setPaletteOpen] = useState(false)
+      const [settingsOpen, setSettingsOpen] = useState(false)
+      return (
+        <>
+          <div className="topbar">
+            <button type="button" onClick={() => setPaletteOpen(true)}>Launch palette</button>
+          </div>
+          <div className="workspace-body" />
+          {paletteOpen ? (
+            <CommandPalette
+              commands={[
+                {
+                  id: "preferences",
+                  label: "Preferences",
+                  run: () => setSettingsOpen(true),
+                },
+              ]}
+              onClose={() => setPaletteOpen(false)}
+            />
+          ) : null}
+          {settingsOpen ? (
+            <LazyDialogBoundary onClose={() => setSettingsOpen(false)}>
+              <LazySettings onClose={() => setSettingsOpen(false)} />
+            </LazyDialogBoundary>
+          ) : null}
+        </>
+      )
+    }
+
+    render(<PaletteToLazyHost />)
+    const launcher = screen.getByRole("button", { name: "Launch palette" })
+    launcher.focus()
+    fireEvent.click(launcher)
+    expect(document.activeElement).toBe(screen.getByRole("combobox"))
+
+    // Triggering Preferences closes CommandPalette and suspends LazySettings in one commit.
+    fireEvent.click(screen.getByRole("option", { name: "Preferences" }))
+    expect(screen.queryByRole("combobox")).toBeNull()
+    expect(isAnyModalOpen()).toBe(true)
+    expect(document.querySelector(".topbar")?.getAttribute("data-modal-inert")).toBe("true")
+
+    // Simulate Chromium dropping focus to document.body while inert blocks rAF restore.
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    document.body.focus()
+
+    await act(async () => {
+      resolveChunk({ default: DeferredSettings })
+      await Promise.resolve()
+    })
+
+    const doneButton = await screen.findByRole("button", { name: "Done" })
+    expect(document.activeElement).toBe(doneButton)
+
+    fireEvent.click(doneButton)
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(isAnyModalOpen()).toBe(false)
+    expect(document.activeElement).toBe(launcher)
   })
 })
 

@@ -467,4 +467,52 @@ describe("editor registry settings catch-up and deferred revive", () => {
     registry.flushPendingRevive(2)
     expect(run).toHaveBeenCalledTimes(1)
   })
+
+  it("notifies subscribeActiveView listeners on active-view transitions without duplicate fires", () => {
+    const registry = createEditorRegistry()
+    const host1 = fakeHost()
+    const host2 = fakeHost()
+    host2.hidden = true
+    registry.bindHost(1, host1)
+    registry.bindHost(2, host2)
+    const v1 = fakeView("one").view
+    const v2 = fakeView("two").view
+    registry.add(1, v1)
+    registry.add(2, v2)
+
+    const snapshots: (EditorView | null)[] = []
+    const unsubscribe = registry.subscribeActiveView(() => {
+      snapshots.push(registry.getActiveView())
+    })
+
+    registry.setActiveView(1)
+    // Repeating setActiveView on the same live view is a no-op.
+    registry.setActiveView(1)
+    expect(snapshots).toEqual([v1])
+
+    registry.evictOverBudget({
+      activeTabId: 1,
+      isEvictable: () => true,
+      flush: vi.fn(),
+      maxLiveViews: 1,
+    })
+    const revivedView = fakeView("two-revived").view
+    registry.scheduleRevive(2, () => {
+      registry.revive(2, () => revivedView)
+      registry.setActiveView(2)
+      return undefined
+    })
+    expect(snapshots).toEqual([v1, null])
+
+    host2.hidden = false
+    registry.flushPendingRevive(2)
+    expect(snapshots).toEqual([v1, null, revivedView])
+
+    registry.clearActiveView()
+    expect(snapshots).toEqual([v1, null, revivedView, null])
+
+    unsubscribe()
+    registry.setActiveView(1)
+    expect(snapshots).toHaveLength(4)
+  })
 })

@@ -1,9 +1,12 @@
-import { act, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
+import { EditorState } from "@codemirror/state"
+import { EditorView } from "@codemirror/view"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ConflictSaveRegion, DIFF_RECOMPUTE_MS } from "../src/ConflictSaveRegion"
 import * as documentDiffModule from "../src/documentDiff"
 import { initialSaveState, type DocumentSaveState } from "../src/documentSaveState"
 import { createDocumentStore } from "../src/documentStore"
+import { createEditorRegistry } from "../src/editorRegistry"
 
 function conflictSaveState(diskContents: string, fingerprint = "v1:disk"): DocumentSaveState {
   return {
@@ -172,5 +175,52 @@ describe("ConflictSaveRegion performance and subscription", () => {
     )
 
     expect(diffSpy).not.toHaveBeenCalled()
+  })
+
+  it("reads the live active view via getActiveView on diff jump even when render-time activeView prop was stale null", async () => {
+    const store = createDocumentStore()
+    store.setTabDoc(1, "line one\nlocal two\n")
+    const registry = createEditorRegistry()
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({ doc: "line one\nlocal two\n" }),
+      parent,
+    })
+    const focusSpy = vi.spyOn(view, "focus")
+    try {
+      render(
+        <ConflictSaveRegion
+          bannerKind="conflict"
+          activeTabId={1}
+          activeSaveState={conflictSaveState("line one\ndisk two\n")}
+          localContents=""
+          getLocalContents={() => store.getTabDoc(1)}
+          subscribeDoc={store.subscribe}
+          diffOpenTabId={1}
+          diffRefreshed={false}
+          conflictFocusToken={0}
+          activeView={null}
+          getActiveView={() => registry.getActiveView()}
+          onConflictAction={vi.fn()}
+          onDiffClose={vi.fn()}
+          onDiskFingerprintChange={vi.fn()}
+        />,
+      )
+      await act(async () => { await vi.dynamicImportSettled() })
+
+      // Revive / lazy-load completes without re-rendering ConflictSaveRegion.
+      registry.add(1, view)
+      registry.setActiveView(1)
+
+      const jumpButton = screen.getByRole("button", { name: "Go to line 2" })
+      fireEvent.click(jumpButton)
+
+      expect(view.state.selection.main.anchor).toBe(view.state.doc.line(2).from)
+      expect(focusSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
   })
 })

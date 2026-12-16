@@ -24,12 +24,20 @@ export interface FileTabWatcherHost {
   readonly logReadRecovered?: (tab: EditorSession) => void
 }
 
-interface PendingDivergence {
-  readonly tabId: number
-  readonly key: string
-  readonly generation: number
-  readonly divergence: Exclude<DiskDivergence, { kind: "none" }>
-}
+type PendingProbeOutcome =
+  | {
+      readonly kind: "deletedExternally" | "pathChanged"
+      readonly tabId: number
+      readonly key: string
+      readonly generation: number
+    }
+  | {
+      readonly kind: "diskChanged"
+      readonly tabId: number
+      readonly key: string
+      readonly generation: number
+      readonly disk: Extract<DiskSnapshot, { kind: "existing" }>
+    }
 
 async function mapConcurrent<T, R>(
   items: readonly T[],
@@ -58,7 +66,7 @@ export function createFileTabWatcher(
     host.getWorkspace().tabs.some(item => item.id === tabId && documentKey(item) === key)
     && isFreshObservation(tabSaveState(host.getSaveStates(), tabId), generation)
 
-  const probeTab = async (tab: EditorSession): Promise<PendingDivergence | null> => {
+  const probeTab = async (tab: EditorSession): Promise<PendingProbeOutcome | null> => {
     const path = sessionPath(tab)
     if (!path || !sessionContentLoaded(tab)) return null
     const key = documentKey(tab)
@@ -88,17 +96,13 @@ export function createFileTabWatcher(
       recovered()
       return null
     }
-    const contents = host.getContents(tab.id)
     if (intent.kind === "deleted" || intent.kind === "pathChanged") {
       recovered()
       return {
+        kind: intent.kind === "deleted" ? "deletedExternally" : "pathChanged",
         tabId: tab.id,
         key,
         generation,
-        divergence: {
-          kind: intent.kind === "deleted" ? "deletedExternally" : "pathChanged",
-          localSnapshot: contents,
-        },
       }
     }
     let disk: DiskSnapshot
@@ -111,12 +115,12 @@ export function createFileTabWatcher(
     if (!current()) return null
     recovered()
     if (disk.kind !== "existing") return null
-    const latestContents = host.getContents(tab.id)
     return {
+      kind: "diskChanged",
       tabId: tab.id,
       key,
       generation,
-      divergence: divergenceFromSnapshot(disk, sessionDirty(tab, latestContents), latestContents),
+      disk,
     }
   }
 
@@ -127,16 +131,27 @@ export function createFileTabWatcher(
     for (const [id, identity] of unreadable) {
       if (!tabs.some(tab => tab.id === id && identity === documentKey(tab))) unreadable.delete(id)
     }
-    const updates = await mapConcurrent(tabs, TAB_PROBE_CONCURRENCY, probeTab)
+    const outcomes = await mapConcurrent(tabs, TAB_PROBE_CONCURRENCY, probeTab)
     let nextStates = host.getSaveStates()
     let changed = false
-    for (const update of updates) {
-      if (!update) continue
-      if (!isTabCurrent(update.tabId, update.key, update.generation)) continue
+    for (const outcome of outcomes) {
+      if (!outcome) continue
+      const currentTab = host.getWorkspace().tabs.find(
+        item => item.id === outcome.tabId && documentKey(item) === outcome.key,
+      )
+      if (!currentTab) continue
+      if (!isFreshObservation(tabSaveState(nextStates, outcome.tabId), outcome.generation)) continue
+      // Read local contents and classify dirty/conflict synchronously at commit
+      // time so edits made while slower sibling tabs probed are never lost to a
+      // stale clean-file snapshot.
+      const latestContents = host.getContents(outcome.tabId)
+      const divergence: Exclude<DiskDivergence, { kind: "none" }> = outcome.kind === "diskChanged"
+        ? divergenceFromSnapshot(outcome.disk, sessionDirty(currentTab, latestContents), latestContents)
+        : { kind: outcome.kind, localSnapshot: latestContents }
       nextStates = updateTabSaveState(
         nextStates,
-        update.tabId,
-        applyDivergence(tabSaveState(nextStates, update.tabId), update.divergence),
+        outcome.tabId,
+        applyDivergence(tabSaveState(nextStates, outcome.tabId), divergence),
       )
       changed = true
     }
