@@ -1,3 +1,4 @@
+import { BoundedLru } from "../cache/boundedLru"
 import { normalizePasteUrl } from "../paste/urlPolicy"
 
 export type ComplexTableInline =
@@ -63,6 +64,21 @@ const INLINE_WRAPPERS: Readonly<Record<string, InlineWrapperKind>> = {
 }
 
 const SECTION_TAGS: ReadonlySet<string> = new Set(["thead", "tbody", "tfoot"])
+const COMPLEX_TABLE_CACHE_MAX_ENTRIES = 128
+const COMPLEX_TABLE_CACHE_MAX_CELLS = 32_768
+
+function countModelCells(model: ComplexTableModel | null): number {
+  if (!model) return 1
+  let cells = 0
+  for (const row of model.rows) cells += row.length
+  return Math.max(1, cells)
+}
+
+const complexTableCache = new BoundedLru<string, ComplexTableModel | null>({
+  maxEntries: COMPLEX_TABLE_CACHE_MAX_ENTRIES,
+  maxSize: COMPLEX_TABLE_CACHE_MAX_CELLS,
+  sizeOf: countModelCells,
+})
 
 /**
  * Persisted `HTMLBlock` source → closed `ComplexTableModel`.
@@ -72,11 +88,20 @@ const SECTION_TAGS: ReadonlySet<string> = new Set(["thead", "tbody", "tfoot"])
  * or invalid/overlapping rowspan/colspan grid geometry.
  */
 export function parseComplexTableBlock(source: string): ComplexTableModel | null {
+  const cached = complexTableCache.get(source)
+  if (cached !== undefined) return cached
+
   const normalized = source.replace(/\r\n/g, "\n").trim()
   if (normalized.includes("\r")) return null
   if (!ENVELOPE_RE.test(normalized)) return null
   if (BLANK_LINE_RE.test(normalized)) return null
 
+  const model = parseValidatedComplexTable(normalized)
+  complexTableCache.set(source, model)
+  return model
+}
+
+function parseValidatedComplexTable(normalized: string): ComplexTableModel | null {
   const doc = new DOMParser().parseFromString(normalized, "text/html")
   const body = doc.body
   if (!body) return null

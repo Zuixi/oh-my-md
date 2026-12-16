@@ -3,7 +3,7 @@ import { EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { history } from "@codemirror/commands"
 import type { SyntaxNode } from "@lezer/common"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 // 先经 helpers→build 进入模块图：decoration 层有既有 ESM 环（blockWidget ↔ blockSelectionOverlay
 // ↔ build ↔ blocks ↔ widgets），从 table.ts 直接进入会在 widgets.ts 里拿到未初始化的
 // BlockWidget（"Class extends value undefined"）。现有 tables.test.ts 同序。
@@ -170,6 +170,32 @@ describe("table widget in-place updateDOM", () => {
     expect(plain.updateDOM(dom, view as never, quoteInList)).toBe(true)
     expect(dom.className).toBe("omd-block omd-table")
     expect(dom.style.getPropertyValue("--omd-list-depth")).toBe("")
+  })
+
+  it("skips unchanged style.textAlign writes and querySelectorAll cell scans during updateDOM", async () => {
+    const src = "| a | b |\n| :--- | ---: |\n| 1 | 2 |"
+    const { view } = fakeView(src)
+    const before = new TableWidget(src, 0, tableData(src))
+    const dom = await mount(before, view)
+    const header0 = cellOf(dom, 0, 0)
+    const body1 = cellOf(dom, 1, 1)
+    const removeSpy = vi.spyOn(header0.style, "removeProperty")
+    const alignSpy = vi.spyOn(body1.style, "textAlign", "set")
+    const qsaSpy = vi.spyOn(dom.querySelector(".omd-block-body")!, "querySelectorAll")
+
+    try {
+      const nextSrc = "| a | b |\n| :--- | ---: |\n| 1x | 2 |"
+      const after = new TableWidget(nextSrc, 0, tableData(nextSrc))
+      expect(after.updateDOM(dom, view as never, before)).toBe(true)
+
+      expect(removeSpy).not.toHaveBeenCalled()
+      expect(alignSpy).not.toHaveBeenCalled()
+      expect(qsaSpy).not.toHaveBeenCalled()
+    } finally {
+      removeSpy.mockRestore()
+      alignSpy.mockRestore()
+      qsaSpy.mockRestore()
+    }
   })
 
 })

@@ -1,3 +1,4 @@
+import type { EditorView } from "@codemirror/view"
 import {
   parseComplexTableBlock,
   type ComplexTableCell,
@@ -5,6 +6,7 @@ import {
   type ComplexTableModel,
 } from "../../parse/complexTable"
 import { BlockWidget, type BlockEmbed } from "../blockWidget"
+import { withinRenderBudget } from "../renderBudget"
 import { estimateComplexTableHeightPx } from "../widgetHeights"
 import type { ResolveSrc } from "./tableCell"
 
@@ -56,7 +58,13 @@ export class ComplexTableWidget extends BlockWidget {
     return target instanceof Element && target.closest("td, th") !== null
   }
 
-  protected renderInto(container: HTMLElement): Promise<void> | void {
+  protected override renderPlaceholder(el: HTMLElement, view: EditorView): boolean {
+    if (view && !withinRenderBudget(view, this.pos)) return false
+    this.renderInto(el)
+    return true
+  }
+
+  protected renderInto(container: HTMLElement): void {
     const tableEl = document.createElement("table")
     const { headRows, bodyRows } = splitDisplayRows(this.model.rows)
 
@@ -168,11 +176,11 @@ function renderInline(
     }
     case "image": {
       const img = document.createElement("img")
-      img.src = resolveSrc ? resolveSrc(node.src) : node.src
       img.alt = node.alt
       if (node.title !== null) img.title = node.title
       img.className = "omd-image"
       img.decoding = "async"
+      img.loading = "lazy"
       img.dataset.omdSrc = node.src
       img.onerror = () => {
         img.replaceWith(
@@ -182,6 +190,7 @@ function renderInline(
           }),
         )
       }
+      img.src = resolveSrc ? resolveSrc(node.src) : node.src
       parent.appendChild(img)
       return
     }

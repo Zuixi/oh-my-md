@@ -1,5 +1,6 @@
 import { Language } from "@codemirror/language"
 import type { SyntaxNode } from "@lezer/common"
+import { BoundedLru } from "../cache/boundedLru"
 import { markdownLanguageSupport } from "./markdown"
 import { decodeHtmlEntity } from "./entities"
 import { resolveEmoji } from "./emoji"
@@ -209,6 +210,53 @@ function cellChildren(
   return out
 }
 
+const CELL_CACHE_MAX_ENTRIES = 1024
+const CELL_CACHE_MAX_NODES = 16_384
+
+type ResolveReference = NonNullable<CellParseOptions["resolveReference"]>
+type CellParseCache = BoundedLru<string, CellNode[]>
+
+function countCellNodes(nodes: readonly CellNode[]): number {
+  let count = 0
+  for (const node of nodes) {
+    count++
+    if ("children" in node) count += countCellNodes(node.children)
+  }
+  return count
+}
+
+function createCellCache(): CellParseCache {
+  return new BoundedLru({
+    maxEntries: CELL_CACHE_MAX_ENTRIES,
+    maxSize: CELL_CACHE_MAX_NODES,
+    sizeOf: nodes => Math.max(1, countCellNodes(nodes)),
+  })
+}
+
+const defaultCellCache = createCellCache()
+const refCellCaches = new WeakMap<ResolveReference, CellParseCache>()
+
+function cellCacheFor(resolveReference?: ResolveReference): CellParseCache {
+  if (!resolveReference) return defaultCellCache
+  let cache = refCellCaches.get(resolveReference)
+  if (!cache) {
+    cache = createCellCache()
+    refCellCaches.set(resolveReference, cache)
+  }
+  return cache
+}
+
 export function parseCell(source: string, options?: CellParseOptions): CellNode[] {
-  return cellChildren(cellLanguage().parser.parse(source).topNode, source, cellContext(source, options))
+  if (!source) return []
+  const cache = cellCacheFor(options?.resolveReference)
+  const key = `${options?.pipeEscapes ?? "markdown"}\0${source}`
+  const cached = cache.get(key)
+  if (cached !== undefined) return cached
+  const nodes = cellChildren(
+    cellLanguage().parser.parse(source).topNode,
+    source,
+    cellContext(source, options),
+  )
+  cache.set(key, nodes)
+  return nodes
 }

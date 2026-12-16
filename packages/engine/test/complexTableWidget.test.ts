@@ -1,13 +1,14 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { EditorState } from "@codemirror/state"
 import { EditorView, type WidgetType } from "@codemirror/view"
 import { forceParsing } from "@codemirror/language"
-import { editorExtensions, imageResolver } from "../src/index"
+import { editorExtensions, imageResolver, setBlockRenderBudget } from "../src/index"
 import { collectDecorationSpecs, drainPendingLiveBuild, livePreviewField } from "../src/decorations/build"
 import { ComplexTableWidget } from "../src/decorations/widgets/complexTable"
 import { estimateComplexTableHeightPx } from "../src/decorations/widgetHeights"
 import { blockEntryPosition } from "../src/navigation/blockEntry"
 import { measureBlockWidget } from "../src/decorations/widgetMeasure"
+import { parseComplexTableBlock } from "../src/parse/complexTable"
 import { makeState } from "./helpers"
 
 const COMPLEX_TABLE_DOC = [
@@ -186,5 +187,113 @@ describe("ComplexTableWidget", () => {
     const to = COMPLEX_TABLE_DOC.indexOf("</table>") + "</table>".length
     expect(blockEntryPosition(state, from, to, 1)).toBe(from)
     expect(blockEntryPosition(state, from, to, -1)).toBe(COMPLEX_TABLE_DOC.indexOf("</table>"))
+  })
+
+  it("caches parseComplexTableBlock results (including null) without re-running DOMParser", () => {
+    const valid = "<table>\n<tbody>\n<tr>\n<td>cache_valid_cell</td>\n</tr>\n</tbody>\n</table>"
+    const invalid = "<table>\n<tbody>\n<tr>\n<td onclick=\"alert(1)\">bad_cell</td>\n</tr>\n</tbody>\n</table>"
+    const parseSpy = vi.spyOn(DOMParser.prototype, "parseFromString")
+    try {
+      const m1 = parseComplexTableBlock(valid)
+      expect(m1).not.toBeNull()
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+      const m2 = parseComplexTableBlock(valid)
+      expect(m2).toBe(m1)
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+
+      expect(parseComplexTableBlock(invalid)).toBeNull()
+      expect(parseSpy).toHaveBeenCalledTimes(2)
+      expect(parseComplexTableBlock(invalid)).toBeNull()
+      expect(parseSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      parseSpy.mockRestore()
+    }
+  })
+
+  it("renders <table> synchronously inside toDOM() with zero measureBlockWidget dispatches when within budget", async () => {
+    const src = "<table>\n<tbody>\n<tr>\n<td>sync</td>\n</tr>\n</tbody>\n</table>"
+    const model = parseComplexTableBlock(src)!
+    const dispatches: unknown[] = []
+    const view = {
+      requestMeasure: () => {},
+      state: { readOnly: false },
+      dispatch: (spec: unknown) => dispatches.push(spec),
+    } as unknown as EditorView
+    const widget = new ComplexTableWidget(src, 0, model)
+    const dom = widget.toDOM(view)
+    try {
+      expect(dom.querySelector("table")).toBeTruthy()
+      await Promise.resolve()
+      await Promise.resolve()
+      const measureCalls = dispatches.filter(spec => {
+        const effects = (spec as { effects?: unknown })?.effects
+        const list = Array.isArray(effects) ? effects : effects ? [effects] : []
+        return list.some(e => typeof (e as { is?: unknown }).is === "function"
+          && (e as { is: (t: unknown) => boolean }).is(measureBlockWidget))
+      })
+      expect(measureCalls).toHaveLength(0)
+    } finally {
+      widget.destroy(dom)
+    }
+  })
+
+  it("defers offscreen ComplexTableWidget rendering when Safe Mode block render budget is exceeded", async () => {
+    const prefix = "line\n".repeat(120)
+    const src = "<table>\n<tbody>\n<tr>\n<td>deferred</td>\n</tr>\n</tbody>\n</table>"
+    const doc = `${prefix}${src}\n\ntail`
+    const pos = doc.indexOf(src)
+    const model = parseComplexTableBlock(src)!
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    setBlockRenderBudget(5)
+    const view = new EditorView({
+      state: EditorState.create({ doc, selection: { anchor: 0 }, extensions: [editorExtensions()] }),
+      parent,
+    })
+    try {
+      const widget = new ComplexTableWidget(src, pos, model)
+      const dom = widget.toDOM(view)
+      expect(dom.querySelector("table")).toBeNull()
+
+      view.dispatch({ selection: { anchor: pos } })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(dom.querySelector("table")).toBeTruthy()
+      widget.destroy(dom)
+    } finally {
+      setBlockRenderBudget(Infinity)
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("sets decoding, loading, and onerror before img.src inside complex table cells", () => {
+    const src = '<table>\n<tbody>\n<tr>\n<td><img src="./pic.png" alt="a"></td>\n</tr>\n</tbody>\n</table>'
+    const model = parseComplexTableBlock(src)!
+    const proto = HTMLImageElement.prototype
+    const desc = Object.getOwnPropertyDescriptor(proto, "src")!
+    let decodingAtSrcSet = ""
+    let loadingAtSrcSet = ""
+    let hasOnErrorAtSrcSet = false
+    Object.defineProperty(proto, "src", {
+      configurable: true,
+      get() { return desc.get!.call(this) },
+      set(val: string) {
+        decodingAtSrcSet = this.decoding
+        loadingAtSrcSet = this.loading
+        hasOnErrorAtSrcSet = typeof this.onerror === "function"
+        desc.set!.call(this, val)
+      },
+    })
+    const widget = new ComplexTableWidget(src, 0, model)
+    const dom = widget.toDOM({ requestMeasure: () => {}, state: { readOnly: false } } as never)
+    try {
+      expect(decodingAtSrcSet).toBe("async")
+      expect(loadingAtSrcSet).toBe("lazy")
+      expect(hasOnErrorAtSrcSet).toBe(true)
+    } finally {
+      Object.defineProperty(proto, "src", desc)
+      widget.destroy(dom)
+    }
   })
 })
