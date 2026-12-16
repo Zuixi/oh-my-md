@@ -32,12 +32,12 @@ const VERSION_PROBE_BUFFER_BYTES: usize = 64 * 1024;
 /// have nanosecond or 100 ns granularity.
 #[derive(Clone, Default)]
 pub struct DocumentVersionCache {
-    pub(crate) entries: Arc<Mutex<HashMap<PathBuf, CachedVersionStat>>>,
-    access: Arc<Mutex<LruState>>,
+    pub(crate) inner: Arc<Mutex<VersionCacheInner>>,
 }
 
 #[derive(Default)]
-struct LruState {
+pub(crate) struct VersionCacheInner {
+    pub(crate) entries: HashMap<PathBuf, CachedVersionStat>,
     clock: u64,
     stamps: HashMap<PathBuf, u64>,
 }
@@ -59,27 +59,24 @@ impl DocumentVersionCache {
         size: u64,
         version: DocumentVersion,
     ) {
-        let mut entries = self
-            .entries
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut access = self
-            .access
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        access.clock = access.clock.wrapping_add(1);
-        let stamp = access.clock;
-        if !entries.contains_key(path) && entries.len() >= MAX_VERSION_CACHE_ENTRIES {
-            if let Some(evict_key) = entries
+        inner.clock = inner.clock.wrapping_add(1);
+        let stamp = inner.clock;
+        if !inner.entries.contains_key(path) && inner.entries.len() >= MAX_VERSION_CACHE_ENTRIES {
+            if let Some(evict_key) = inner
+                .entries
                 .keys()
-                .min_by_key(|key| access.stamps.get(*key).copied().unwrap_or(0))
+                .min_by_key(|key| inner.stamps.get(*key).copied().unwrap_or(0))
                 .cloned()
             {
-                entries.remove(&evict_key);
-                access.stamps.remove(&evict_key);
+                inner.entries.remove(&evict_key);
+                inner.stamps.remove(&evict_key);
             }
         }
-        entries.insert(
+        inner.entries.insert(
             path.to_path_buf(),
             CachedVersionStat {
                 mtime_ns,
@@ -87,7 +84,7 @@ impl DocumentVersionCache {
                 version,
             },
         );
-        access.stamps.insert(path.to_path_buf(), stamp);
+        inner.stamps.insert(path.to_path_buf(), stamp);
     }
 
     pub(crate) fn get_if_fresh(
@@ -96,36 +93,30 @@ impl DocumentVersionCache {
         mtime_ns: i128,
         size: u64,
     ) -> Option<DocumentVersion> {
-        let entries = self
-            .entries
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let entry = entries.get(path)?;
-        if !version_stat_matches(entry, mtime_ns, size) {
-            return None;
-        }
-        let version = entry.version.clone();
-        let mut access = self
-            .access
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        access.clock = access.clock.wrapping_add(1);
-        let stamp = access.clock;
-        access.stamps.insert(path.to_path_buf(), stamp);
+        let version = {
+            let entry = inner.entries.get(path)?;
+            if !version_stat_matches(entry, mtime_ns, size) {
+                return None;
+            }
+            entry.version.clone()
+        };
+        inner.clock = inner.clock.wrapping_add(1);
+        let stamp = inner.clock;
+        inner.stamps.insert(path.to_path_buf(), stamp);
         Some(version)
     }
 
     pub(crate) fn evict(&self, path: &Path) {
-        let mut entries = self
-            .entries
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut access = self
-            .access
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        entries.remove(path);
-        access.stamps.remove(path);
+        inner.entries.remove(path);
+        inner.stamps.remove(path);
     }
 
     /// Primes the cache after a full read only when pre-read and post-read

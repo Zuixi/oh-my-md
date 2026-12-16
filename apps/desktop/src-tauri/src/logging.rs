@@ -499,6 +499,14 @@ pub struct LogStateView {
     pub destination: LogDestination,
 }
 
+fn should_log_startup_environment(state: &LogState) -> bool {
+    state.level != log::LevelFilter::Off
+        && matches!(
+            state.destination,
+            LogDestination::Directory | LogDestination::Fallback
+        )
+}
+
 /// Version, OS, arch and the resolved logging destination. One line each so
 /// the header is greppable.
 ///
@@ -507,10 +515,10 @@ pub struct LogStateView {
 /// plugin was configured with (see [`LogState::level`]).
 pub fn log_startup_header(state: &LogState) {
     log::info!("app started {}", env!("CARGO_PKG_VERSION"));
-    let level = state.level;
-    if level == log::LevelFilter::Off {
+    if !should_log_startup_environment(state) {
         return;
     }
+    let level = state.level;
     let dir = state.dir.clone();
     let degraded = state.degraded;
     let destination = state.destination;
@@ -617,6 +625,52 @@ pub(crate) fn install_webview_termination_hook<R: tauri::Runtime>(
             webview.label()
         );
     })
+}
+
+#[cfg(test)]
+mod startup_header_tests {
+    use super::*;
+
+    fn state_with(destination: LogDestination, level: log::LevelFilter) -> LogState {
+        LogState {
+            degraded: matches!(
+                destination,
+                LogDestination::Fallback | LogDestination::Disabled
+            ),
+            dir: PathBuf::new(),
+            file_stem: String::new(),
+            destination,
+            level,
+        }
+    }
+
+    #[test]
+    fn skips_os_info_spawn_when_logging_is_disabled_or_off() {
+        assert!(!should_log_startup_environment(&state_with(
+            LogDestination::Disabled,
+            log::LevelFilter::Info
+        )));
+        assert!(!should_log_startup_environment(&state_with(
+            LogDestination::Off,
+            log::LevelFilter::Off
+        )));
+        assert!(!should_log_startup_environment(&state_with(
+            LogDestination::LevelOff,
+            log::LevelFilter::Off
+        )));
+        assert!(!should_log_startup_environment(&state_with(
+            LogDestination::Directory,
+            log::LevelFilter::Off
+        )));
+        assert!(should_log_startup_environment(&state_with(
+            LogDestination::Directory,
+            log::LevelFilter::Info
+        )));
+        assert!(should_log_startup_environment(&state_with(
+            LogDestination::Fallback,
+            log::LevelFilter::Debug
+        )));
+    }
 }
 
 #[cfg(test)]

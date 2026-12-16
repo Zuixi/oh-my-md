@@ -5,7 +5,7 @@ use super::{
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass, MainThreadOnly, Message};
+use objc2::{define_class, msg_send, ClassType, DefinedClass, MainThreadOnly, Message};
 use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
 use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -540,11 +540,16 @@ fn rasterize_pdf_to_png_scaled(
         }
         .ok_or("failed to create export graphics context")?;
         let rect = CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64));
+        let media_box = CGPDFPage::box_rect(Some(&page), CGPDFBox::MediaBox);
+        let transform = pdf_raster_transform(media_box, width as f64, height as f64)?;
         CGContext::set_rgb_fill_color(Some(&context), 1.0, 1.0, 1.0, 1.0);
         CGContext::fill_rect(Some(&context), rect);
-        let transform =
-            CGPDFPage::drawing_transform(Some(&page), CGPDFBox::MediaBox, rect, 0, true);
-        CGContext::concat_ctm(Some(&context), transform);
+        // `CGPDFPage::drawing_transform` caps scale at 1.0 (never scales up),
+        // which leaves 2x/3x retina exports centered inside a white margin.
+        // In CoreGraphics CTM order, `scale_ctm` followed by `translate_ctm`
+        // maps `(x, y)` -> `((x - origin.x) * sx, (y - origin.y) * sy)`.
+        CGContext::scale_ctm(Some(&context), transform.scale_x, transform.scale_y);
+        CGContext::translate_ctm(Some(&context), transform.translate_x, transform.translate_y);
         CGContext::draw_pdf_page(Some(&context), Some(&page));
     }
 
@@ -565,6 +570,39 @@ fn rasterize_pdf_to_png_scaled(
     } else {
         Err("image export did not produce PNG".into())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PdfRasterTransform {
+    scale_x: f64,
+    scale_y: f64,
+    translate_x: f64,
+    translate_y: f64,
+}
+
+fn pdf_raster_transform(
+    media_box: CGRect,
+    target_width: f64,
+    target_height: f64,
+) -> Result<PdfRasterTransform, String> {
+    if !media_box.size.width.is_finite()
+        || !media_box.size.height.is_finite()
+        || media_box.size.width <= 0.0
+        || media_box.size.height <= 0.0
+        || !media_box.origin.x.is_finite()
+        || !media_box.origin.y.is_finite()
+    {
+        return Err(format!(
+            "exported PDF page has invalid media box: origin=({}, {}) size=({}, {})",
+            media_box.origin.x, media_box.origin.y, media_box.size.width, media_box.size.height
+        ));
+    }
+    Ok(PdfRasterTransform {
+        scale_x: target_width / media_box.size.width,
+        scale_y: target_height / media_box.size.height,
+        translate_x: -media_box.origin.x,
+        translate_y: -media_box.origin.y,
+    })
 }
 
 fn pdf_bytes(data: *mut NSData, error: *mut NSError) -> Result<Vec<u8>, String> {

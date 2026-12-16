@@ -67,15 +67,15 @@ fn version_cache_lru_eviction_retains_recently_accessed_entries() {
         },
     );
 
-    let entries = cache.entries.lock().unwrap();
-    assert_eq!(entries.len(), MAX_VERSION_CACHE_ENTRIES);
+    let inner = cache.inner.lock().unwrap();
+    assert_eq!(inner.entries.len(), MAX_VERSION_CACHE_ENTRIES);
     assert!(
-        entries.contains_key(&first),
+        inner.entries.contains_key(&first),
         "recently accessed tab must stay cached"
     );
-    assert!(entries.contains_key(&overflow));
+    assert!(inner.entries.contains_key(&overflow));
     assert!(
-        !entries.contains_key(&second),
+        !inner.entries.contains_key(&second),
         "least-recently-used tab must be evicted"
     );
 }
@@ -96,8 +96,9 @@ fn read_document_primes_cache_for_stat_only_version_probe() {
     // Replace the cached fingerprint with a sentinel while keeping disk stat:
     // an immediate version probe must hit the primed entry without re-reading.
     {
-        let mut entries = cache.entries.lock().unwrap();
-        let entry = entries
+        let mut inner = cache.inner.lock().unwrap();
+        let entry = inner
+            .entries
             .get_mut(&file)
             .expect("read_document must prime cache");
         assert_eq!(entry.version, version);
@@ -125,8 +126,9 @@ fn streaming_read_primes_cache_for_stat_only_version_probe() {
     };
 
     {
-        let mut entries = cache.entries.lock().unwrap();
-        let entry = entries
+        let mut inner = cache.inner.lock().unwrap();
+        let entry = inner
+            .entries
             .get_mut(&file)
             .expect("streaming read must prime cache");
         assert_eq!(entry.version, version);
@@ -166,8 +168,9 @@ fn save_document_primes_cache_for_existing_and_new_files() {
         panic!("expected Saved for new file");
     };
     {
-        let mut entries = cache.entries.lock().unwrap();
-        let entry = entries
+        let mut inner = cache.inner.lock().unwrap();
+        let entry = inner
+            .entries
             .get_mut(&created)
             .expect("create save must prime cache");
         assert_eq!(entry.version, created_ver);
@@ -199,8 +202,9 @@ fn save_document_primes_cache_for_existing_and_new_files() {
         panic!("expected Saved for replace");
     };
     {
-        let mut entries = cache.entries.lock().unwrap();
-        let entry = entries
+        let mut inner = cache.inner.lock().unwrap();
+        let entry = inner
+            .entries
             .get_mut(&created)
             .expect("replace save must prime cache");
         assert_eq!(entry.version, updated_ver);
@@ -247,4 +251,31 @@ fn read_and_save_reject_priming_when_post_stat_or_size_mismatches() {
 
     // Identical staged file verifies cleanly.
     assert!(super::save::verify_published_metadata(&staged_file, &staged_id, 8).is_some());
+
+    // When post-publish verification fails, any pre-save cache entry must be
+    // evicted rather than left stale.
+    let cache = DocumentVersionCache::default();
+    let pre_save_version = DocumentVersion {
+        resolved_path: path_string(&tampered),
+        fingerprint: "v1:stale-pre-save".into(),
+    };
+    let (mtime_ns, size) = stat_cache_key(&fs::metadata(&tampered).unwrap()).unwrap();
+    cache.record_verified(&tampered, mtime_ns, size, pre_save_version);
+    assert!(cache.inner.lock().unwrap().entries.contains_key(&tampered));
+
+    let post_save_version = DocumentVersion {
+        resolved_path: path_string(&tampered),
+        fingerprint: "v1:new-post-save".into(),
+    };
+    super::save::update_version_cache_after_publish(
+        Some(&cache),
+        &tampered,
+        &staged_id,
+        8,
+        &post_save_version,
+    );
+    assert!(
+        !cache.inner.lock().unwrap().entries.contains_key(&tampered),
+        "failed post-publish metadata verification must evict any stale pre-save entry"
+    );
 }

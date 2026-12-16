@@ -7,20 +7,21 @@
 //! per-window generation cancellation for in-flight searches.
 
 use std::collections::{BinaryHeap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use regex::RegexBuilder;
 use serde::Serialize;
 
-use crate::auth_scope::{assert_dir_authorized, reject_traversal};
+use crate::auth_scope::{assert_dir_authorized, has_markdown_extension, reject_traversal};
 
-use super::{is_markdown, MAX_SEARCH_HITS};
+use super::MAX_SEARCH_HITS;
 
 const MAX_LINE_BYTES: usize = 200;
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_QUICK_OPEN_FILES: usize = 5000;
+const MAX_IDLE_SEARCH_SLOTS: usize = 64;
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
@@ -148,23 +149,78 @@ impl SearchCoordinator {
     }
 }
 
-static SEARCH_GENERATIONS: OnceLock<Mutex<HashMap<String, Arc<AtomicU64>>>> = OnceLock::new();
+type SearchSlotKey = (String, PathBuf);
 
-fn generation_slot(window_label: Option<&str>, dir: &Path) -> Arc<AtomicU64> {
-    let key = format!("{}\0{}", window_label.unwrap_or(""), dir.display());
-    let map = SEARCH_GENERATIONS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        guard
-            .entry(key)
-            .or_insert_with(|| Arc::new(AtomicU64::new(0))),
-    )
+static SEARCH_GENERATIONS: OnceLock<Mutex<HashMap<SearchSlotKey, Arc<AtomicU64>>>> =
+    OnceLock::new();
+
+struct SearchGenerationGuard {
+    key: SearchSlotKey,
+    slot: Arc<AtomicU64>,
+    generation: u64,
 }
 
-fn begin_search_generation(window_label: Option<&str>, dir: &Path) -> (Arc<AtomicU64>, u64) {
-    let slot = generation_slot(window_label, dir);
-    let my_gen = slot.fetch_add(1, Ordering::AcqRel) + 1;
-    (slot, my_gen)
+impl SearchGenerationGuard {
+    fn is_active(&self) -> bool {
+        self.slot.load(Ordering::Acquire) == self.generation
+    }
+}
+
+impl Drop for SearchGenerationGuard {
+    fn drop(&mut self) {
+        let Some(map) = SEARCH_GENERATIONS.get() else {
+            return;
+        };
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(current) = guard.get(&self.key) {
+            // Remove only when this exact slot is still installed, no newer
+            // search superseded us, and no other active search holds a clone
+            // (strong_count == 2 means only the map entry and `self.slot`).
+            if Arc::ptr_eq(current, &self.slot)
+                && self.slot.load(Ordering::Acquire) == self.generation
+                && Arc::strong_count(current) == 2
+            {
+                guard.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn begin_search_generation(window_label: Option<&str>, dir: &Path) -> SearchGenerationGuard {
+    let key = (window_label.unwrap_or("").to_owned(), dir.to_path_buf());
+    let map = SEARCH_GENERATIONS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= MAX_IDLE_SEARCH_SLOTS {
+        guard.retain(|_, slot| Arc::strong_count(slot) > 1);
+    }
+    let slot = Arc::clone(
+        guard
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+    );
+    let generation = slot.fetch_add(1, Ordering::AcqRel) + 1;
+    SearchGenerationGuard {
+        key,
+        slot,
+        generation,
+    }
+}
+
+/// Cancels any in-flight Markdown searches for `window_label` by bumping their
+/// generation counters and removes all slots belonging to that window.
+pub fn drop_window_searches(window_label: &str) {
+    let Some(map) = SEARCH_GENERATIONS.get() else {
+        return;
+    };
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|(label, _), slot| {
+        if label == window_label {
+            slot.fetch_add(1, Ordering::AcqRel);
+            false
+        } else {
+            true
+        }
+    });
 }
 
 fn build_workspace_walker(dir: &Path) -> ignore::WalkParallel {
@@ -229,14 +285,14 @@ pub(crate) fn search_markdown_with_hook(
     }
     let dir = &assert_dir_authorized(window_label, Path::new(root))?;
     let matcher = build_matcher(query, case_sensitive)?;
-    let (gen_slot, my_gen) = begin_search_generation(window_label, dir);
+    let gen_guard = begin_search_generation(window_label, dir);
 
     let walker = build_workspace_walker(dir);
     let coordinator = SearchCoordinator::new();
 
     walker.run(|| {
         Box::new(|entry| {
-            if gen_slot.load(Ordering::Acquire) != my_gen {
+            if !gen_guard.is_active() {
                 return ignore::WalkState::Quit;
             }
             let entry = match entry {
@@ -247,13 +303,12 @@ pub(crate) fn search_markdown_with_hook(
                 return ignore::WalkState::Continue;
             }
             let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !is_markdown(name) {
+            if !has_markdown_extension(path) {
                 return ignore::WalkState::Continue;
             }
             if let Some(hook) = on_entry {
                 hook(path);
-                if gen_slot.load(Ordering::Acquire) != my_gen {
+                if !gen_guard.is_active() {
                     return ignore::WalkState::Quit;
                 }
             }
@@ -271,7 +326,7 @@ pub(crate) fn search_markdown_with_hook(
                 Ok(bytes) => bytes,
                 Err(_) => return ignore::WalkState::Continue,
             };
-            if gen_slot.load(Ordering::Acquire) != my_gen {
+            if !gen_guard.is_active() {
                 return ignore::WalkState::Quit;
             }
             let content = match std::str::from_utf8(&content) {
@@ -301,7 +356,7 @@ pub(crate) fn search_markdown_with_hook(
     if coordinator.synchronization_failed.load(Ordering::Acquire) {
         return Err("workspace search result lock poisoned".into());
     }
-    if gen_slot.load(Ordering::Acquire) != my_gen {
+    if !gen_guard.is_active() {
         return Ok(SearchResponse {
             hits: vec![],
             truncated: false,
@@ -390,8 +445,7 @@ pub(crate) fn list_markdown_files_sync(
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 return ignore::WalkState::Continue;
             }
-            let name = entry.file_name().to_str().unwrap_or("");
-            if !is_markdown(name) {
+            if !has_markdown_extension(entry.path()) {
                 return ignore::WalkState::Continue;
             }
             if !entry

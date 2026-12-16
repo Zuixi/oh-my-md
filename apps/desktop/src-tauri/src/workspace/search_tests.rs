@@ -437,3 +437,149 @@ fn collect_file_hits_preserves_utf16_offsets_and_truncated_text() {
         .collect();
     assert_eq!(selected, "needle".encode_utf16().collect::<Vec<_>>());
 }
+
+#[test]
+fn drop_window_searches_cancels_active_generation_and_preserves_other_windows() {
+    let root = tmp("search-drop-window");
+    reset_dir(&root);
+    for i in 0..16 {
+        fs::write(root.join(format!("f{i:02}.md")), "needle").unwrap();
+    }
+    crate::auth_scope::authorize_workspace_root("drop-win-a", &root).unwrap();
+    crate::auth_scope::authorize_workspace_root("drop-win-b", &root).unwrap();
+
+    // Hold an active slot for window B so we can assert it stays untouched.
+    let canonical_root = fs::canonicalize(&root).unwrap();
+    let other_guard = begin_search_generation(Some("drop-win-b"), &canonical_root);
+    assert!(other_guard.is_active());
+
+    #[derive(Default)]
+    struct Gate {
+        entered: bool,
+        resumed: bool,
+    }
+    let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
+    let visited = Arc::new(AtomicUsize::new(0));
+
+    let root_bg = path_string(&root);
+    let gate_bg = Arc::clone(&gate);
+    let visited_bg = Arc::clone(&visited);
+    let handle = std::thread::spawn(move || {
+        let hook = |_: &Path| {
+            visited_bg.fetch_add(1, Ordering::Relaxed);
+            let (lock, cvar) = &*gate_bg;
+            let mut state = lock.lock().unwrap();
+            if !state.entered {
+                state.entered = true;
+                cvar.notify_all();
+            }
+            while !state.resumed {
+                state = cvar.wait(state).unwrap();
+            }
+        };
+        search_markdown_with_hook(&root_bg, "needle", false, Some("drop-win-a"), Some(&hook))
+    });
+
+    {
+        let (lock, cvar) = &*gate;
+        let mut state = lock.lock().unwrap();
+        while !state.entered {
+            state = cvar.wait(state).unwrap();
+        }
+    }
+
+    drop_window_searches("drop-win-a");
+
+    // Window A's slots are removed immediately; window B's active slot is unaffected.
+    {
+        let map = SEARCH_GENERATIONS.get().unwrap().lock().unwrap();
+        assert!(!map.keys().any(|(label, _)| label == "drop-win-a"));
+        assert!(map.keys().any(|(label, _)| label == "drop-win-b"));
+    }
+    assert!(
+        other_guard.is_active(),
+        "dropping window A must not cancel window B's active search"
+    );
+
+    {
+        let (lock, cvar) = &*gate;
+        let mut state = lock.lock().unwrap();
+        state.resumed = true;
+        cvar.notify_all();
+    }
+
+    let cancelled = handle.join().unwrap().unwrap();
+    assert!(cancelled.hits.is_empty());
+    assert!(!cancelled.truncated);
+    assert!(
+        visited.load(Ordering::Relaxed) < 16,
+        "dropped window's walker should quit early"
+    );
+
+    drop(other_guard);
+    {
+        let map = SEARCH_GENERATIONS.get().unwrap().lock().unwrap();
+        assert!(
+            !map.keys().any(|(label, _)| label == "drop-win-b"),
+            "completed search guard must remove its uncontested slot"
+        );
+    }
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn completed_searches_do_not_leak_generation_slots_across_folder_switches() {
+    let dir_a = tmp("search-slot-a");
+    let dir_b = tmp("search-slot-b");
+    reset_dir(&dir_a);
+    reset_dir(&dir_b);
+    fs::write(dir_a.join("a.md"), "needle").unwrap();
+    fs::write(dir_b.join("b.md"), "needle").unwrap();
+    crate::auth_scope::authorize_workspace_root("slot-leak-win", &dir_a).unwrap();
+    crate::auth_scope::authorize_workspace_root("slot-leak-win", &dir_b).unwrap();
+
+    assert_eq!(
+        search_markdown_sync(&path_string(&dir_a), "needle", false, Some("slot-leak-win"))
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(
+        search_markdown_sync(&path_string(&dir_b), "needle", false, Some("slot-leak-win"))
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    let map = SEARCH_GENERATIONS.get().unwrap().lock().unwrap();
+    assert!(
+        !map.keys().any(|(label, _)| label == "slot-leak-win"),
+        "completed searches must not retain idle generation slots"
+    );
+
+    fs::remove_dir_all(dir_a).ok();
+    fs::remove_dir_all(dir_b).ok();
+}
+
+#[test]
+fn search_and_quick_open_skip_extensionless_files_named_like_markdown_extensions() {
+    let root = tmp("search-extensionless-md");
+    reset_dir(&root);
+    fs::write(root.join("md"), "needle").unwrap();
+    fs::write(root.join("mdx"), "needle").unwrap();
+    fs::write(root.join("markdown"), "needle").unwrap();
+    fs::write(root.join("real.md"), "needle").unwrap();
+
+    let search = search_markdown_sync(&path_string(&root), "needle", false, Some("test")).unwrap();
+    assert_eq!(search.hits.len(), 1);
+    assert!(search.hits[0].path.ends_with("real.md"));
+
+    let listed = list_markdown_files_sync(&path_string(&root), Some("test")).unwrap();
+    assert_eq!(listed.paths.len(), 1);
+    assert!(listed.paths[0].ends_with("real.md"));
+
+    fs::remove_dir_all(root).ok();
+}

@@ -591,6 +591,7 @@ pub fn run() {
                     let paste_state = app.state::<paste_assets::PasteAssetState>();
                     paste_assets::discard_window_batches(&paste_state, window.label());
                     windows::drop_pending(window.label());
+                    workspace::drop_window_searches(window.label());
                     watcher::drop_window_watches(app, window.label());
                     menu::drop_window_state(app, window.label());
                     app.state::<updates::UpdateManager>()

@@ -23,10 +23,21 @@ pub const MAX_WATCHED_PATHS: usize = 64;
 
 #[derive(Default)]
 struct WatcherState {
+    /// Fast in-memory per-window watch sets and destroyed-window tombstones.
+    /// Never held across OS watcher syscalls so `WindowEvent::Destroyed` on
+    /// the main thread can synchronously record teardown without blocking.
+    /// Lock ordering is always `os` -> `sets` (never `sets` -> `os`).
+    sets: Mutex<PureWatchSets>,
+    /// Serializes OS watcher creation and `watch`/`unwatch` syscalls off
+    /// the main thread.
+    os: Mutex<OsWatcherState>,
+}
+
+#[derive(Default)]
+struct OsWatcherState {
     watcher: Option<notify::RecommendedWatcher>,
     watched: Vec<PathBuf>,
     watched_snapshot: Arc<RwLock<Vec<PathBuf>>>,
-    sets: PureWatchSets,
 }
 
 /// Pure per-window watch-set bookkeeping. The OS watcher never sees windows;
@@ -35,22 +46,32 @@ struct WatcherState {
 #[derive(Default)]
 pub struct PureWatchSets {
     per_window: HashMap<String, Vec<PathBuf>>,
+    closed_windows: HashSet<String>,
 }
 
 impl PureWatchSets {
-    /// Replace one window's set. Oversize input is clamped to
-    /// `MAX_WATCHED_PATHS` defensively; the command boundary rejects it
-    /// before this runs, and the cap is per window because every invoke
-    /// carries exactly one window's paths.
-    pub fn set(&mut self, window: &str, paths: Vec<PathBuf>) {
+    /// Replace one window's set. Returns `false` and installs nothing if the
+    /// window has already been destroyed, closing the race between an in-flight
+    /// `watch_paths` task and `WindowEvent::Destroyed`.
+    ///
+    /// Oversize input is clamped to `MAX_WATCHED_PATHS` defensively; the
+    /// command boundary rejects it before this runs, and the cap is per window
+    /// because every invoke carries exactly one window's paths.
+    pub fn set(&mut self, window: &str, paths: Vec<PathBuf>) -> bool {
+        if self.closed_windows.contains(window) {
+            return false;
+        }
         let mut paths = paths;
         paths.truncate(MAX_WATCHED_PATHS);
         self.per_window.insert(window.to_string(), paths);
+        true
     }
 
-    /// Remove a destroyed window's set entirely.
+    /// Remove a destroyed window's set and record its tombstone so a racing
+    /// `watch_paths` cannot re-insert watches for a dead window.
     pub fn drop_window(&mut self, window: &str) {
         self.per_window.remove(window);
+        self.closed_windows.insert(window.to_string());
     }
 
     /// Sorted, deduplicated union of every window's set: exactly what the OS
@@ -72,9 +93,10 @@ impl PureWatchSets {
             let paths: Vec<String> = batch
                 .iter()
                 .filter(|path| {
-                    watched
-                        .iter()
-                        .any(|root| path.starts_with(root) || root.starts_with(path))
+                    watched.iter().any(|root| {
+                        strip_prefix_normalized(path, root).is_some()
+                            || strip_prefix_normalized(root, path).is_some()
+                    })
                 })
                 .filter_map(|path| {
                     let text = path.to_string_lossy().into_owned();
@@ -94,7 +116,7 @@ impl PureWatchSets {
 }
 
 pub fn install(app: &AppHandle) {
-    app.manage(Mutex::new(WatcherState::default()));
+    app.manage(WatcherState::default());
 }
 
 /// Pure watch-set diff so the transition stays unit-testable.
@@ -128,11 +150,11 @@ fn spawn_event_loop(app: AppHandle, receiver: Receiver<PathBuf>) {
             }
         }
         let deliveries = {
-            let state_guard = app.state::<Mutex<WatcherState>>();
-            let Ok(state) = state_guard.lock() else {
+            let state = app.state::<WatcherState>();
+            let Ok(sets) = state.sets.lock() else {
                 continue;
             };
-            state.sets.deliveries_for(&batch)
+            sets.deliveries_for(&batch)
         };
         for (label, paths) in deliveries {
             let _ = app.emit_to(&label, WORKSPACE_CHANGED_EVENT, paths);
@@ -148,52 +170,121 @@ pub fn set_watched_paths(
     window_label: &str,
     paths: &[PathBuf],
 ) -> Result<(), String> {
-    let state_guard = app.state::<Mutex<WatcherState>>();
-    let mut state = state_guard.lock().map_err(|e| e.to_string())?;
-    state.sets.set(window_label, paths.to_vec());
+    let state = app.state::<WatcherState>();
+    let accepted = {
+        let mut sets = state.sets.lock().map_err(|e| e.to_string())?;
+        sets.set(window_label, paths.to_vec())
+    };
+    if !accepted {
+        return Ok(());
+    }
+    let mut os = state.os.lock().map_err(|e| e.to_string())?;
     // The caller only needs the outcome; the target union a failure carries is
     // `drop_window_watches`' business, where it is the logged diagnostic.
-    apply_union(app, &mut state).map_err(|(e, _)| e).map(|_| ())
+    apply_union(app, &state.sets, &mut os)
+        .map_err(|(e, _)| e)
+        .map(|_| ())
 }
 
-/// Remove a destroyed window's set and reconcile off the main thread: a watch
-/// is released only when no surviving window still needs it. Best-effort like
-/// every watcher path — a failed reconcile is logged, never fatal to teardown.
+/// Synchronously removes a destroyed window's watch set and tombstones its
+/// label before reconciling the OS watcher off the main thread. A late
+/// in-flight `watch_paths` therefore cannot re-insert watches for a dead
+/// window, and the main thread never blocks on OS `unwatch` syscalls.
 pub fn drop_window_watches(app: &AppHandle, label: &str) {
+    {
+        let state = app.state::<WatcherState>();
+        let mut sets = state.sets.lock().unwrap_or_else(|e| e.into_inner());
+        sets.drop_window(label);
+    }
     let app = app.clone();
     let label = label.to_string();
     tauri::async_runtime::spawn_blocking(move || {
-        drop_window_watches_blocking(&app, &label);
+        reconcile_after_window_drop(&app, &label);
     });
 }
 
-fn drop_window_watches_blocking(app: &AppHandle, label: &str) {
-    let state_guard = app.state::<Mutex<WatcherState>>();
-    let mut state = match state_guard.lock() {
-        Ok(state) => state,
+fn reconcile_after_window_drop(app: &AppHandle, label: &str) {
+    let state = app.state::<WatcherState>();
+    let mut os = match state.os.lock() {
+        Ok(os) => os,
         Err(_) => return,
     };
-    state.sets.drop_window(label);
-    if state.watcher.is_none() {
+    if os.watcher.is_none() {
         // The watcher is created lazily on first use, so no OS watches exist
         // to reconcile; syncing the bookkeeping is enough on a destroy path.
-        let union = state.sets.union();
-        *state
-            .watched_snapshot
+        let union = state.sets.lock().unwrap_or_else(|e| e.into_inner()).union();
+        *os.watched_snapshot
             .write()
             .unwrap_or_else(|e| e.into_inner()) = union.clone();
-        state.watched = union;
+        os.watched = union;
         return;
     }
-    if let Err((e, target)) = apply_union(app, &mut state) {
-        // Log the *target* union, not `state.watched`: a failed reconcile
-        // returns before assigning, so `state.watched` is the previous set — it
-        // still holds the just-dropped window's paths and omits exactly the
-        // paths this reconcile failed to add. The field is therefore the
-        // desired watch set at the time of failure; the error names what failed.
+    if let Err((e, target)) = apply_union(app, &state.sets, &mut os) {
         let fields = crate::logging::paths_field(&target);
         log::warn!("failed to reconcile watches after dropping window {label}: {e} {fields}");
     }
+}
+
+#[cfg(windows)]
+fn os_str_eq_ignore_case(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
+    if let (Some(sa), Some(sb)) = (a.to_str(), b.to_str()) {
+        if sa.is_ascii() && sb.is_ascii() {
+            return sa.eq_ignore_ascii_case(sb);
+        }
+    }
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+#[cfg(windows)]
+fn prefix_matches(a: std::path::Prefix<'_>, b: std::path::Prefix<'_>) -> bool {
+    use std::path::Prefix;
+
+    match (a, b) {
+        (
+            Prefix::VerbatimDisk(d1) | Prefix::Disk(d1),
+            Prefix::VerbatimDisk(d2) | Prefix::Disk(d2),
+        ) => d1.eq_ignore_ascii_case(&d2),
+        (
+            Prefix::VerbatimUNC(s1, sh1) | Prefix::UNC(s1, sh1),
+            Prefix::VerbatimUNC(s2, sh2) | Prefix::UNC(s2, sh2),
+        ) => os_str_eq_ignore_case(s1, s2) && os_str_eq_ignore_case(sh1, sh2),
+        (Prefix::Verbatim(s1), Prefix::Verbatim(s2))
+        | (Prefix::DeviceNS(s1), Prefix::DeviceNS(s2)) => os_str_eq_ignore_case(s1, s2),
+        _ => a == b,
+    }
+}
+
+fn component_matches(a: Component<'_>, b: Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        match (a, b) {
+            (Component::Prefix(pa), Component::Prefix(pb)) => prefix_matches(pa.kind(), pb.kind()),
+            (Component::Normal(na), Component::Normal(nb)) => os_str_eq_ignore_case(na, nb),
+            _ => a == b,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+/// Component-wise `strip_prefix` that tolerates Windows `\\?\` verbatim
+/// prefixes and case differences between `fs::canonicalize` roots and `notify`
+/// event paths.
+fn strip_prefix_normalized<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+    let mut path_components = path.components();
+    for root_component in root.components() {
+        let path_component = path_components.next()?;
+        if !component_matches(path_component, root_component) {
+            return None;
+        }
+    }
+    Some(path_components.as_path())
+}
+
+fn paths_equal_normalized(path: &Path, root: &Path) -> bool {
+    strip_prefix_normalized(path, root).is_some_and(|rel| rel.as_os_str().is_empty())
 }
 
 fn is_ignored_watch_component(name: &str) -> bool {
@@ -207,26 +298,32 @@ fn is_ignored_watch_component(name: &str) -> bool {
 }
 
 fn is_dir_event(path: &Path, kind: notify::EventKind) -> bool {
-    if matches!(
-        kind,
-        notify::EventKind::Create(notify::event::CreateKind::Folder)
-            | notify::EventKind::Remove(notify::event::RemoveKind::Folder)
-    ) {
-        return true;
+    use notify::event::{CreateKind, ModifyKind, RemoveKind};
+    use notify::EventKind;
+
+    match kind {
+        EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder) => true,
+        // File-only events for non-Markdown files cannot affect the Markdown
+        // sidebar tree; reject them before issuing a `stat()` on the notify thread.
+        EventKind::Create(CreateKind::File)
+        | EventKind::Remove(RemoveKind::File)
+        | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
+        | EventKind::Access(_) => false,
+        // Deleted or renamed directories no longer exist on disk and may carry
+        // dots in their name (e.g. `v1.0`); forward regardless of extension
+        // (hidden and ignored segments were already filtered above).
+        EventKind::Remove(RemoveKind::Any | RemoveKind::Other)
+        | EventKind::Modify(ModifyKind::Name(_)) => true,
+        // Ambiguous events (`Any`, `Other`, `Create(Any|Other)`, `Modify(Any|Other)`):
+        // keep extensionless paths without statting, and fall back to `is_dir()`
+        // for existing dot-named directories.
+        EventKind::Any
+        | EventKind::Other
+        | EventKind::Create(CreateKind::Any | CreateKind::Other)
+        | EventKind::Modify(ModifyKind::Any | ModifyKind::Other) => {
+            path.extension().is_none() || path.is_dir()
+        }
     }
-    if path.is_dir() {
-        return true;
-    }
-    // Deleted/renamed directories no longer exist on disk and often arrive as
-    // `Remove(Any)` or `Modify(Name(_))`; keep extensionless non-file events.
-    path.extension().is_none()
-        && !matches!(
-            kind,
-            notify::EventKind::Create(notify::event::CreateKind::File)
-                | notify::EventKind::Remove(notify::event::RemoveKind::File)
-                | notify::EventKind::Modify(notify::event::ModifyKind::Data(_))
-                | notify::EventKind::Modify(notify::event::ModifyKind::Metadata(_))
-        )
 }
 
 /// Returns whether a raw `notify` event path should enter the debouncer.
@@ -234,12 +331,15 @@ fn is_dir_event(path: &Path, kind: notify::EventKind) -> bool {
 /// directories while keeping explicitly watched standalone files, directory
 /// mutations, and Markdown files flowing.
 pub fn should_forward_path(path: &Path, kind: notify::EventKind, watched: &[PathBuf]) -> bool {
-    if watched.iter().any(|root| root == path) {
+    if watched
+        .iter()
+        .any(|root| paths_equal_normalized(path, root))
+    {
         return true;
     }
     let components_to_check = watched
         .iter()
-        .filter_map(|root| path.strip_prefix(root).ok())
+        .filter_map(|root| strip_prefix_normalized(path, root))
         .min_by_key(|rel| rel.components().count())
         .unwrap_or(path);
     for component in components_to_check.components() {
@@ -253,20 +353,30 @@ pub fn should_forward_path(path: &Path, kind: notify::EventKind, watched: &[Path
 }
 
 /// Reconcile the OS watcher to the union of all window sets via the pure
-/// diff, then record that union as watched.
+/// diff, then publish the actually-watched set to `os.watched` and
+/// `os.watched_snapshot`.
 ///
-/// The failure carries the target union as well as the error: `state.watched`
-/// is only advanced on full success, so on failure it is the previous set and
-/// cannot answer "what was this reconcile trying to sync?".
+/// The failure carries the desired target union as well as the error so
+/// callers can log what this reconcile was trying to sync, while `os.watched`
+/// and `os.watched_snapshot` always match what the OS watcher actually holds.
 fn apply_union(
     app: &AppHandle,
-    state: &mut WatcherState,
+    sets: &Mutex<PureWatchSets>,
+    os: &mut OsWatcherState,
 ) -> Result<Vec<PathBuf>, (String, Vec<PathBuf>)> {
-    let union = state.sets.union();
+    let union = sets.lock().unwrap_or_else(|e| e.into_inner()).union();
 
-    if state.watcher.is_none() {
+    if os.watcher.is_none() {
+        if union.is_empty() {
+            os.watched.clear();
+            os.watched_snapshot
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            return Ok(union);
+        }
         let (sender, receiver) = channel();
-        let watched_snapshot = Arc::clone(&state.watched_snapshot);
+        let watched_snapshot = Arc::clone(&os.watched_snapshot);
         let watcher =
             notify::recommended_watcher(move |result: Result<notify::Event, notify::Error>| {
                 if let Ok(event) = result {
@@ -283,28 +393,40 @@ fn apply_union(
             })
             .map_err(|e| (e.to_string(), union.clone()))?;
         spawn_event_loop(app.clone(), receiver);
-        state.watcher = Some(watcher);
-        state.watched = Vec::new();
+        os.watcher = Some(watcher);
+        os.watched = Vec::new();
     }
 
-    *state
-        .watched_snapshot
-        .write()
-        .unwrap_or_else(|e| e.into_inner()) = union.clone();
-    let (to_unwatch, to_watch) = diff_watches(&state.watched, &union);
-    let watcher = state
+    let (to_unwatch, to_watch) = diff_watches(&os.watched, &union);
+    let watcher = os
         .watcher
         .as_mut()
         .expect("watcher was just created or already present");
+    let mut actual_watched = os.watched.clone();
     for path in &to_unwatch {
         let _ = watcher.unwatch(path);
+        actual_watched.retain(|existing| existing != path);
     }
+    let mut first_error: Option<String> = None;
     for path in &to_watch {
-        watcher
-            .watch(path, RecursiveMode::Recursive)
-            .map_err(|e| (e.to_string(), union.clone()))?;
+        match watcher.watch(path, RecursiveMode::Recursive) {
+            Ok(()) => actual_watched.push(path.clone()),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error.to_string());
+                }
+            }
+        }
     }
-    state.watched = union.clone();
+    actual_watched.sort();
+    actual_watched.dedup();
+    os.watched = actual_watched.clone();
+    *os.watched_snapshot
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = actual_watched;
+    if let Some(error) = first_error {
+        return Err((error, union));
+    }
     Ok(union)
 }
 
@@ -454,5 +576,149 @@ mod tests {
 
         assert!(should_forward_path(&sub, notify::EventKind::Any, &watched));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn late_set_after_drop_window_is_rejected_and_installs_zero_watches() {
+        let mut state = PureWatchSets::default();
+        assert!(state.set("editor-2", vec![p("/a")]));
+        state.drop_window("editor-2");
+        assert!(state.union().is_empty());
+
+        // A racing `watch_paths` arriving after `WindowEvent::Destroyed` must
+        // be rejected so dead windows never re-insert OS watches.
+        assert!(!state.set("editor-2", vec![p("/a"), p("/b")]));
+        assert!(state.union().is_empty());
+        assert!(state.deliveries_for(&[p("/a/doc.md")]).is_empty());
+
+        // Other live windows are unaffected.
+        assert!(state.set("main", vec![p("/c")]));
+        assert_eq!(state.union(), vec![p("/c")]);
+    }
+
+    #[test]
+    fn path_filter_forwards_deleted_and_renamed_dot_named_directories() {
+        use notify::event::{ModifyKind, RemoveKind, RenameMode};
+        use notify::EventKind;
+
+        let watched = vec![p("/notes")];
+        let dot_dir = Path::new("/notes/v1.0");
+        for kind in [
+            EventKind::Remove(RemoveKind::Any),
+            EventKind::Remove(RemoveKind::Other),
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+        ] {
+            assert!(
+                should_forward_path(dot_dir, kind, &watched),
+                "expected dot-named dir event to be forwarded: {kind:?}"
+            );
+            // Hidden and ignored segments must still be dropped even for delete/rename.
+            for ignored in [
+                "/notes/.git/v1.0",
+                "/notes/node_modules/v1.0",
+                "/notes/.hidden/v1.0",
+                "/notes/.omd-save-123.tmp",
+            ] {
+                assert!(
+                    !should_forward_path(Path::new(ignored), kind, &watched),
+                    "expected ignored path {ignored} to be dropped for {kind:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn path_filter_fast_rejects_file_only_non_markdown_events() {
+        use notify::event::{
+            AccessKind, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind,
+        };
+        use notify::EventKind;
+
+        let dir = std::env::temp_dir().join(format!("omd-watch-fast-{}", std::process::id()));
+        let sub = dir.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        let watched = vec![dir.clone()];
+
+        for kind in [
+            EventKind::Create(CreateKind::File),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime)),
+            EventKind::Access(AccessKind::Any),
+        ] {
+            assert!(
+                !should_forward_path(&dir.join("image.png"), kind, &watched),
+                "expected non-md file event dropped: {kind:?}"
+            );
+            assert!(
+                !should_forward_path(&dir.join("Makefile"), kind, &watched),
+                "expected extensionless non-md file event dropped: {kind:?}"
+            );
+            // Even when the path happens to be an existing directory on disk,
+            // file-only EventKinds return false before `path.is_dir()`.
+            assert!(
+                !should_forward_path(&sub, kind, &watched),
+                "file-only event should reject before stat(): {kind:?}"
+            );
+            // Markdown files still pass regardless of EventKind.
+            assert!(
+                should_forward_path(&dir.join("note.md"), kind, &watched),
+                "expected markdown file event kept: {kind:?}"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_verbatim_and_case_mismatched_roots_strip_hidden_ancestors_and_deliver() {
+        use notify::event::{DataChange, ModifyKind};
+        use notify::EventKind;
+
+        let canonical_root = p(r"\\?\C:\Users\Dev\.worktrees\ws");
+        let standalone = p(r"\\?\C:\Users\Dev\.worktrees\solo.txt");
+        let watched = vec![canonical_root.clone(), standalone.clone()];
+
+        let doc_event = Path::new(r"c:\users\dev\.worktrees\ws\doc.md");
+        assert!(
+            should_forward_path(
+                doc_event,
+                EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+                &watched
+            ),
+            "Windows non-verbatim, case-mismatched event inside hidden ancestor must forward"
+        );
+        assert!(
+            !should_forward_path(
+                Path::new(r"C:\Users\Dev\.worktrees\ws\.git\HEAD"),
+                EventKind::Any,
+                &watched
+            ),
+            "hidden segment inside workspace must still be dropped"
+        );
+        assert!(
+            should_forward_path(
+                Path::new(r"c:\users\dev\.worktrees\solo.txt"),
+                EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+                &watched
+            ),
+            "explicitly watched standalone file must match across verbatim/case differences"
+        );
+
+        let mut sets = PureWatchSets::default();
+        assert!(sets.set("main", vec![canonical_root]));
+        let deliveries = sets.deliveries_for(&[
+            doc_event.to_path_buf(),
+            p(r"C:\Users\Dev\.worktrees\ws-other\doc.md"),
+        ]);
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].0, "main");
+        assert_eq!(
+            deliveries[0].1,
+            vec![doc_event.to_string_lossy().into_owned()]
+        );
     }
 }
