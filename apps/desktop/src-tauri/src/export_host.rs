@@ -11,17 +11,24 @@ use crate::export::{
     EXPORT_READY_TIMEOUT_SECS,
 };
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::http::{header, Response, StatusCode};
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+const PROBE_INITIAL_DELAY_MS: u64 = 25;
+const PROBE_STEADY_DELAY_MS: u64 = 50;
+const PROBE_UNREGISTERED_TIMEOUT_MS: u64 = 250;
+const PROBE_STEADY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// HTML documents are addressed by an unguessable token. The entry is removed
 /// when the export window closes; a reload after that gets a 404.
 #[derive(Default)]
 pub struct ExportProtocolState {
-    documents: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    documents: Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>,
 }
 
 impl ExportProtocolState {
@@ -29,7 +36,7 @@ impl ExportProtocolState {
         self.documents
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(token.to_owned(), html);
+            .insert(token.to_owned(), Arc::new(html));
     }
 
     fn remove(&self, token: &str) {
@@ -75,14 +82,15 @@ pub fn serve<R: Runtime>(
     request: tauri::http::Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let token = request.uri().path().trim_start_matches('/');
-    let body = ctx
-        .app_handle()
-        .state::<ExportProtocolState>()
-        .documents
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(token)
-        .cloned();
+    let entry = {
+        let state = ctx.app_handle().state::<ExportProtocolState>();
+        let documents = state
+            .documents
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        documents.get(token).cloned()
+    };
+    let body = entry.map(|bytes| (*bytes).clone());
     match body {
         Some(body) => Response::builder()
             .status(StatusCode::OK)
@@ -102,9 +110,41 @@ pub fn serve<R: Runtime>(
     }
 }
 
-pub(crate) type ProbeFn = fn(&WebviewWindow) -> Result<Option<Probe>, String>;
+pub(crate) type ProbeFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Probe>, String>> + Send + 'a>>;
+pub(crate) type CaptureFuture = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>>;
+pub(crate) type ProbeFn = fn(&WebviewWindow, Duration) -> ProbeFuture<'_>;
 pub(crate) type CaptureFn =
-    Box<dyn Fn(&WebviewWindow, &ExportSpec, &Probe) -> Result<Vec<u8>, String> + Send>;
+    Box<dyn Fn(WebviewWindow, ExportSpec, Probe) -> CaptureFuture + Send + Sync>;
+
+type ReplySlot<T> = Arc<Mutex<Option<tokio::sync::oneshot::Sender<Result<T, String>>>>>;
+
+/// One-shot callback bridge from WebView platform threads to async Tokio tasks.
+pub(crate) struct Reply<T>(ReplySlot<T>);
+
+impl<T> Clone for Reply<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Reply<T> {
+    pub(crate) fn new() -> (Self, tokio::sync::oneshot::Receiver<Result<T, String>>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        (Self(Arc::new(Mutex::new(Some(tx)))), rx)
+    }
+
+    pub(crate) fn send(&self, value: Result<T, String>) {
+        if let Some(tx) = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            let _ = tx.send(value);
+        }
+    }
+}
 
 /// One export document's protocol token: 128 CSPRNG bits, hex encoded. It is
 /// the only thing standing between a serving page and an attacker guessing the
@@ -223,6 +263,22 @@ fn partial_warning(probe: &Probe) -> Option<ExportWarning> {
     })
 }
 
+fn probe_delay(attempt: u32) -> Duration {
+    if attempt == 0 {
+        Duration::from_millis(PROBE_INITIAL_DELAY_MS)
+    } else {
+        Duration::from_millis(PROBE_STEADY_DELAY_MS)
+    }
+}
+
+fn probe_timeout(registered: bool, _attempt: u32, steady: Duration) -> Duration {
+    if registered {
+        steady
+    } else {
+        steady.min(Duration::from_millis(PROBE_UNREGISTERED_TIMEOUT_MS))
+    }
+}
+
 pub(crate) async fn render_with_window(
     app: tauri::AppHandle,
     html: String,
@@ -243,55 +299,84 @@ pub(crate) async fn render_with_window(
         state.insert(&token, html.into_bytes());
     }
 
-    let window = match build_window(&app, &label, &token, &spec) {
-        Ok(window) => window,
-        Err(error) => {
+    let app_for_build = app.clone();
+    let label_for_build = label.clone();
+    let token_for_build = token.clone();
+    let window = match tauri::async_runtime::spawn_blocking(move || {
+        build_window(&app_for_build, &label_for_build, &token_for_build, &spec)
+    })
+    .await
+    {
+        Ok(Ok(window)) => window,
+        Ok(Err(error)) => {
             app.state::<ExportProtocolState>().remove(&token);
             return Err(error);
         }
+        Err(error) => {
+            app.state::<ExportProtocolState>().remove(&token);
+            return Err(format!("export window task failed: {error}"));
+        }
     };
-
-    // Windows WebView2 creation is asynchronous even though the window builder
-    // has returned; give the webview a moment to register before the first
-    // `with_webview` dispatch (a message sent before registration is dropped).
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    if cancel.load(Ordering::SeqCst) {
-        let _ = window.close();
-        app.state::<ExportProtocolState>().remove(&token);
-        return Err(super::export_cancel::EXPORT_CANCELLED.into());
-    }
-    #[cfg(feature = "export-smoke")]
-    eprintln!(
-        "[export-smoke] after delay windows={:?} url={:?} visible={:?} size={:?}",
-        app.webview_windows().keys().collect::<Vec<_>>(),
-        window.url(),
-        window.is_visible(),
-        window.inner_size()
-    );
 
     let cleanup = |window: &WebviewWindow| {
         let _ = window.close();
         app.state::<ExportProtocolState>().remove(&token);
     };
 
+    if cancel.load(Ordering::SeqCst) {
+        cleanup(&window);
+        return Err(super::export_cancel::EXPORT_CANCELLED.into());
+    }
+
+    // Windows WebView2 creation completes asynchronously after `build_window`
+    // returns. Probe with a short initial backoff and bounded registration
+    // timeout so ready windows proceed immediately without risking a 2-5 s
+    // callback stall if the first dispatch races registration.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(EXPORT_READY_TIMEOUT_MS);
     let mut last_error = None;
+    let mut attempt: u32 = 0;
+    let mut registered = false;
     let measured = loop {
+        let delay = probe_delay(attempt);
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = wait_for_cancel(cancel.clone()) => {
+                cleanup(&window);
+                return Err(super::export_cancel::EXPORT_CANCELLED.into());
+            }
+        }
         if cancel.load(Ordering::SeqCst) {
             cleanup(&window);
             return Err(super::export_cancel::EXPORT_CANCELLED.into());
         }
-        match probe_page(&window) {
+        let timeout = probe_timeout(registered, attempt, PROBE_STEADY_TIMEOUT);
+        attempt = attempt.saturating_add(1);
+        let probe_res = tokio::select! {
+            res = probe_page(&window, timeout) => res,
+            () = wait_for_cancel(cancel.clone()) => {
+                cleanup(&window);
+                return Err(super::export_cancel::EXPORT_CANCELLED.into());
+            }
+        };
+        match probe_res {
             Ok(Some(probe)) => break probe,
-            Ok(None) => {}
+            Ok(None) => registered = true,
             Err(error) => last_error = Some(error),
         }
         if tokio::time::Instant::now() >= deadline {
             cleanup(&window);
             return Err(last_error.unwrap_or_else(|| "export-ready-timeout".into()));
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
     };
+
+    #[cfg(feature = "export-smoke")]
+    eprintln!(
+        "[export-smoke] ready windows={:?} url={:?} visible={:?} size={:?}",
+        app.webview_windows().keys().collect::<Vec<_>>(),
+        window.url(),
+        window.is_visible(),
+        window.inner_size()
+    );
 
     // Paginated printing consumes the document directly and has no bitmap height limit.
     let (measured, clamp_warning) = if format == ExportFormat::Png {
@@ -319,28 +404,19 @@ pub(crate) async fn render_with_window(
     #[cfg(not(windows))]
     let scale_warning: Option<ExportWarning> = None;
 
-    let window_for_capture = window.clone();
-    let capture_spec = spec;
-    let capture_probe = measured.clone();
-    let capture_task = tauri::async_runtime::spawn_blocking(move || {
-        capture(&window_for_capture, &capture_spec, &capture_probe)
-    });
+    let capture_task = capture(window.clone(), spec, measured.clone());
     tokio::pin!(capture_task);
     let bytes = tokio::select! {
         result = &mut capture_task => match result {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(error)) => {
-                cleanup(&window);
-                return Err(error);
-            }
+            Ok(bytes) => bytes,
             Err(error) => {
                 cleanup(&window);
-                return Err(error.to_string());
+                return Err(error);
             }
         },
         () = wait_for_cancel(cancel.clone()) => {
             // Closing the window aborts the platform capture; the detached
-            // blocking task observes a closed/dead webview and exits.
+            // callback observes a closed/dead webview and exits.
             cleanup(&window);
             return Err(super::export_cancel::EXPORT_CANCELLED.into());
         }
@@ -402,5 +478,20 @@ mod tests {
         assert_eq!(directive(&csp, "default-src"), "default-src 'none'");
         assert_eq!(directive(&csp, "base-uri"), "base-uri 'none'");
         assert_eq!(directive(&csp, "form-action"), "form-action 'none'");
+    }
+
+    #[test]
+    fn probe_backoff_starts_short_and_caps_at_50ms() {
+        assert_eq!(probe_delay(0), Duration::from_millis(25));
+        assert_eq!(probe_delay(1), Duration::from_millis(50));
+        assert_eq!(probe_delay(4), Duration::from_millis(50));
+    }
+
+    #[test]
+    fn probe_timeout_prevents_multi_second_stall_before_registration() {
+        let steady = Duration::from_secs(2);
+        assert!(probe_timeout(false, 0, steady) <= Duration::from_millis(250));
+        assert_eq!(probe_timeout(true, 0, steady), steady);
+        assert_eq!(probe_timeout(true, 3, steady), steady);
     }
 }

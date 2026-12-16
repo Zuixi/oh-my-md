@@ -517,4 +517,89 @@ describe("exportRichHtml", () => {
     expect(customPos).toBeGreaterThan(printPos)
     expect(html).toContain("<title>Spec &amp; Notes</title>")
   })
+
+  it("assigns deterministic heading IDs even when an earlier heading resolves slower than a later duplicate", async () => {
+    const doc = [
+      "# ![icon](./slow.png) Heading",
+      "",
+      "# ![icon](./fast.png) Heading",
+      "",
+      "# ![icon](./medium.png) Heading",
+    ].join("\n")
+    const html = await exportRichHtml(makeState(doc), {
+      resolveImageSrc: async (src) => {
+        if (src.includes("slow")) await new Promise(resolve => setTimeout(resolve, 40))
+        if (src.includes("medium")) await new Promise(resolve => setTimeout(resolve, 15))
+        return `data:image/png;base64,${src}`
+      },
+    })
+    const ids = [...html.matchAll(/<h1 id="([^"]+)">/g)].map(match => match[1])
+    expect(ids).toEqual(["icon-heading", "icon-heading-1", "icon-heading-2"])
+  })
+
+  it("embeds KaTeX CSS when the only math in the document is inside a GFM table cell", async () => {
+    const doc = [
+      "| formula |",
+      "|---------|",
+      "| $a^2 + b^2 = c^2$ |",
+    ].join("\n")
+    const html = await exportRichHtml(makeState(doc))
+    expect(html).toContain(".katex")
+    expect(html).toContain("data:font/woff2;base64,")
+  })
+
+  it("bounds async sibling task concurrency without serializing every task", async () => {
+    const images = Array.from({ length: 18 }, (_, i) => `![img${i}](./img-${i}.png)`).join("\n\n")
+    let inFlight = 0
+    let maxInFlight = 0
+    const html = await exportRichHtml(makeState(images), {
+      resolveImageSrc: async (src) => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await new Promise(resolve => setTimeout(resolve, 10))
+        inFlight -= 1
+        return `data:image/png;base64,${src}`
+      },
+    })
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect(maxInFlight).toBeLessThanOrEqual(8)
+    expect(html).toContain("data:image/png;base64,./img-17.png")
+  })
+
+  it("prepareExportDocumentAsync matches prepareExportDocument and yields across time slices", async () => {
+    const { prepareExportDocument, prepareExportDocumentAsync } = await import("../src/export/exportDoc")
+    const { EditorState } = await import("@codemirror/state")
+    const { markdownLanguageSupport } = await import("../src/parse/markdown")
+    const doc = Array.from({ length: 120 }, (_, i) =>
+      `## Section ${i}\n\nParagraph with [link][r${i}] and **bold**.\n\n[r${i}]: https://example.com/${i}`,
+    ).join("\n\n")
+    // Create state without forcing full syntaxTree so detached parse runs.
+    const state = EditorState.create({ doc, extensions: [markdownLanguageSupport()] })
+    const syncCtx = prepareExportDocument(state)
+    let ticks = 0
+    let yields = 0
+    const asyncCtx = await prepareExportDocumentAsync(state, {
+      budgetMs: 1,
+      now: () => {
+        ticks += 2
+        return ticks
+      },
+      yieldSlice: async () => {
+        yields += 1
+      },
+    })
+    expect(yields).toBeGreaterThan(0)
+    expect(asyncCtx.topNode.toString()).toBe(syncCtx.topNode.toString())
+    expect(asyncCtx.refs.resolveReference("r42")?.href).toBe("https://example.com/42")
+  })
+
+  it("tracks ctx.hasMath only on non-fallback KaTeX markup", async () => {
+    const { prepareExportDocumentAsync } = await import("../src/export/exportDoc")
+    const ctx = await prepareExportDocumentAsync(makeState("plain"))
+    expect(ctx.hasMath()).toBe(false)
+    ctx.markMathFromHtml("<code>$bad$</code>")
+    expect(ctx.hasMath()).toBe(false)
+    ctx.markMathFromHtml('<span class="katex">x</span>')
+    expect(ctx.hasMath()).toBe(true)
+  })
 })

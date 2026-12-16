@@ -1,18 +1,59 @@
 #[cfg(target_os = "macos")]
 use objc2_core_foundation::{CFArray, CFString, CFType};
 #[cfg(target_os = "macos")]
-use objc2_core_text::{kCTFontFamilyNameAttribute, CTFontCollection, CTFontDescriptor};
+use objc2_core_text::CTFontManagerCopyAvailableFontFamilyNames;
 #[cfg(windows)]
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteLocalizedStrings,
     DWRITE_FACTORY_TYPE_SHARED,
 };
 
+const FONT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+struct FontCache {
+    ttl: std::time::Duration,
+    entry: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
+}
+
+impl FontCache {
+    const fn new(ttl: std::time::Duration) -> Self {
+        Self {
+            ttl,
+            entry: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn get_or_insert_with(
+        &self,
+        now: std::time::Instant,
+        collect: impl FnOnce() -> Vec<String>,
+    ) -> Vec<String> {
+        let mut guard = self
+            .entry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_at, families)) = guard.as_ref() {
+            if now.saturating_duration_since(*cached_at) < self.ttl {
+                return families.clone();
+            }
+        }
+        let families = collect();
+        *guard = Some((now, families.clone()));
+        families
+    }
+}
+
+static FONT_CACHE: FontCache = FontCache::new(FONT_CACHE_TTL);
+
 #[tauri::command]
 pub async fn list_system_fonts() -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(collect_families)
+    tauri::async_runtime::spawn_blocking(cached_families)
         .await
         .map_err(|error| format!("font listing task failed: {error}"))
+}
+
+fn cached_families() -> Vec<String> {
+    FONT_CACHE.get_or_insert_with(std::time::Instant::now(), collect_families)
 }
 
 fn collect_families() -> Vec<String> {
@@ -34,22 +75,17 @@ fn normalize_families(raw: Vec<String>) -> Vec<String> {
 
 #[cfg(target_os = "macos")]
 fn raw_families() -> Vec<String> {
-    // SAFETY: both calls only pass their own retained arguments (and an
-    // immortal attribute-name static); no borrowed pointers outlive the calls.
-    let collection = unsafe { CTFontCollection::from_available_fonts(None) };
-    let Some(descriptors) = (unsafe { collection.matching_font_descriptors() }) else {
-        return Vec::new();
-    };
+    // SAFETY: `CTFontManagerCopyAvailableFontFamilyNames` takes no caller
+    // pointers and returns an owned CFArray of CFString family names.
+    let names = unsafe { CTFontManagerCopyAvailableFontFamilyNames() };
     // SAFETY: every element of a CFArray is a CFType, so viewing the opaque
     // array as CFArray<CFType> is always valid; each entry is then checked
     // with a typed downcast before use.
-    let entries: &CFArray<CFType> = unsafe { descriptors.cast_unchecked::<CFType>() };
+    let entries: &CFArray<CFType> = unsafe { names.cast_unchecked::<CFType>() };
     entries
         .iter()
         .filter_map(|entry| {
-            let descriptor = entry.downcast::<CTFontDescriptor>().ok()?;
-            let family = unsafe { descriptor.attribute(kCTFontFamilyNameAttribute) }?;
-            family
+            entry
                 .downcast::<CFString>()
                 .ok()
                 .map(|name| name.to_string())
@@ -213,5 +249,30 @@ mod tests {
         let families = collect_families();
         assert!(!families.is_empty(), "expected fc-list to report fonts");
         assert_normalized(&families);
+    }
+
+    #[test]
+    fn font_cache_reuses_entries_within_ttl_and_refreshes_after_expiry() {
+        let cache = FontCache::new(std::time::Duration::from_secs(60));
+        let start = std::time::Instant::now();
+        let mut calls = 0usize;
+
+        let first = cache.get_or_insert_with(start, || {
+            calls += 1;
+            vec!["Inter".to_string()]
+        });
+        let second = cache.get_or_insert_with(start + std::time::Duration::from_secs(30), || {
+            calls += 1;
+            vec!["Changed".to_string()]
+        });
+        let third = cache.get_or_insert_with(start + std::time::Duration::from_secs(60), || {
+            calls += 1;
+            vec!["Refreshed".to_string()]
+        });
+
+        assert_eq!(first, vec!["Inter".to_string()]);
+        assert_eq!(second, vec!["Inter".to_string()]);
+        assert_eq!(third, vec!["Refreshed".to_string()]);
+        assert_eq!(calls, 2);
     }
 }

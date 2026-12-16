@@ -353,11 +353,24 @@ pub async fn export_preview(
     page: export_page::PageSetupDto,
 ) -> Result<Option<ExportWarning>, String> {
     let fmt = ExportFormat::parse(&format)?;
-    let target = validate_export(&path, fmt, &html)?;
-    crate::auth_scope::assert_export_target_authorized(Some(window.label()), &target)?;
-    export_preview_unchecked(app, html, path, format, scale, width, request_id, page).await
+    if html.len() > MAX_EXPORT_HTML_BYTES {
+        return Err(format!(
+            "export HTML exceeds the {MAX_EXPORT_HTML_BYTES} byte size limit"
+        ));
+    }
+    let label = window.label().to_owned();
+    let path_for_check = path;
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        let target = reject_export_path(&path_for_check, fmt)?;
+        crate::auth_scope::assert_export_target_authorized(Some(&label), &target)?;
+        Ok::<_, String>(target)
+    })
+    .await
+    .map_err(|error| format!("export authorization check failed: {error}"))??;
+    export_preview_with_target(app, html, target, fmt, scale, width, request_id, page).await
 }
 
+#[cfg_attr(not(feature = "export-smoke"), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn export_preview_unchecked(
     app: tauri::AppHandle,
@@ -370,9 +383,32 @@ pub(crate) async fn export_preview_unchecked(
     page: export_page::PageSetupDto,
 ) -> Result<Option<ExportWarning>, String> {
     let fmt = ExportFormat::parse(&format)?;
+    if html.len() > MAX_EXPORT_HTML_BYTES {
+        return Err(format!(
+            "export HTML exceeds the {MAX_EXPORT_HTML_BYTES} byte size limit"
+        ));
+    }
+    let path_for_check = path;
+    let target =
+        tauri::async_runtime::spawn_blocking(move || reject_export_path(&path_for_check, fmt))
+            .await
+            .map_err(|error| format!("export validation task failed: {error}"))??;
+    export_preview_with_target(app, html, target, fmt, scale, width, request_id, page).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn export_preview_with_target(
+    app: tauri::AppHandle,
+    html: String,
+    target: PathBuf,
+    fmt: ExportFormat,
+    scale: u32,
+    width: u32,
+    request_id: String,
+    page: export_page::PageSetupDto,
+) -> Result<Option<ExportWarning>, String> {
     let spec = ExportSpec::new(width, scale)?;
     let page = export_page::PageSetup::from_dto(page)?;
-    let target = validate_export(&path, fmt, &html)?;
     let styled = styled_export_html(&html, &page);
     if !self::export_cancel::valid_request_id(&request_id) {
         return Err("invalid export request id".into());
