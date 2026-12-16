@@ -355,10 +355,30 @@ pub(crate) fn read_entry_from(root: &Path, key: &str) -> Result<Option<MermaidCa
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CacheQuota {
+    pub(crate) max_entries: usize,
+    pub(crate) max_total_bytes: u64,
+}
+
+const DEFAULT_CACHE_QUOTA: CacheQuota = CacheQuota {
+    max_entries: MERMAID_DISK_CACHE_MAX_ENTRIES,
+    max_total_bytes: MERMAID_DISK_CACHE_MAX_TOTAL_BYTES,
+};
+
 pub(crate) fn write_entry_to(
     root: &Path,
     key: &str,
     entry: MermaidCacheEntry,
+) -> Result<(), String> {
+    write_entry_to_with_quota(root, key, entry, DEFAULT_CACHE_QUOTA)
+}
+
+pub(crate) fn write_entry_to_with_quota(
+    root: &Path,
+    key: &str,
+    entry: MermaidCacheEntry,
+    quota: CacheQuota,
 ) -> Result<(), String> {
     if !is_valid_key(key) {
         return Err("invalid Mermaid cache key".into());
@@ -405,7 +425,7 @@ pub(crate) fn write_entry_to(
     state.total_bytes = state.total_bytes.saturating_add(entry_size);
 
     let mut dimensions_dirty = update_dimensions_in_state(state, key, entry.dimensions);
-    if evict_to_quota_locked(root, state, key) {
+    if evict_to_quota_locked(root, state, key, quota) {
         dimensions_dirty = true;
     }
     if dimensions_dirty {
@@ -614,10 +634,13 @@ fn prune_dimensions_keys_locked(root: &Path, keys: &[String]) -> Result<(), Stri
 
 /// Evicts oldest entries from `state` until within both entry and byte caps,
 /// never evicting `keep_key`. Returns `true` if `state.dimensions` was modified.
-fn evict_to_quota_locked(root: &Path, state: &mut RootCacheState, keep_key: &str) -> bool {
-    if state.entries.len() <= MERMAID_DISK_CACHE_MAX_ENTRIES
-        && state.total_bytes <= MERMAID_DISK_CACHE_MAX_TOTAL_BYTES
-    {
+fn evict_to_quota_locked(
+    root: &Path,
+    state: &mut RootCacheState,
+    keep_key: &str,
+    quota: CacheQuota,
+) -> bool {
+    if state.entries.len() <= quota.max_entries && state.total_bytes <= quota.max_total_bytes {
         return false;
     }
 
@@ -633,9 +656,7 @@ fn evict_to_quota_locked(root: &Path, state: &mut RootCacheState, keep_key: &str
 
     let mut dimensions_dirty = false;
     for (victim_key, victim_size, _) in candidates {
-        if state.entries.len() <= MERMAID_DISK_CACHE_MAX_ENTRIES
-            && state.total_bytes <= MERMAID_DISK_CACHE_MAX_TOTAL_BYTES
-        {
+        if state.entries.len() <= quota.max_entries && state.total_bytes <= quota.max_total_bytes {
             break;
         }
         match fs::remove_file(entry_path(root, &victim_key)) {

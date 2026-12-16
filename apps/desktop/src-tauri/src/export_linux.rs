@@ -320,12 +320,14 @@ fn extract_snapshot_pixels(
     let expected_len = (height as usize)
         .checked_mul(stride as usize)
         .ok_or_else(|| "snapshot buffer dimensions overflowed".to_string())?;
-    let mut data = Vec::new();
+    let mut copied: Result<Vec<u8>, String> = Ok(Vec::new());
     mapped
         .with_data(|slice| {
-            data = slice.get(..expected_len).unwrap_or(slice).to_vec();
+            let target = slice.get(..expected_len).unwrap_or(slice);
+            copied = crate::scoped_io::try_copy_slice(target, "snapshot pixel buffer");
         })
         .map_err(|error| format!("failed to read snapshot pixels: {error}"))?;
+    let data = copied?;
     if data.len() < expected_len {
         return Err("WebKitGTK returned a truncated pixel buffer".into());
     }

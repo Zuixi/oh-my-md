@@ -66,16 +66,19 @@ describe("vite vendor chunks", () => {
   })
 
   it("keeps export actions and heavy modals out of eager static imports", () => {
+    const appShell = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8")
     const appCommands = readFileSync(resolve(process.cwd(), "src/appCommands.ts"), "utf8")
     const appOverlays = readFileSync(resolve(process.cwd(), "src/AppOverlays.tsx"), "utf8")
     const conflictRegion = readFileSync(resolve(process.cwd(), "src/ConflictSaveRegion.tsx"), "utf8")
 
+    expect(appShell).not.toMatch(/^\s*import\s+\{[^}]*\}\s+from\s+["']\.\/MediaLightbox["']/m)
     expect(appCommands).not.toMatch(/^\s*import\s+\{[^}]*\}\s+from\s+["']\.\/appExportActions["']/m)
     expect(appCommands).toContain('import("./appExportActions")')
-    expect(appOverlays).not.toMatch(/^\s*import\s+\{[^}]*\}\s+from\s+["']\.\/(SettingsModal|AboutDialog|VersionHistoryModal)["']/m)
+    expect(appOverlays).not.toMatch(/^\s*import\s+\{[^}]*\}\s+from\s+["']\.\/(SettingsModal|AboutDialog|VersionHistoryModal|MediaLightbox)["']/m)
     expect(appOverlays).toContain('import("./SettingsModal")')
     expect(appOverlays).toContain('import("./AboutDialog")')
     expect(appOverlays).toContain('import("./VersionHistoryModal")')
+    expect(appOverlays).toContain('import("./MediaLightbox")')
     expect(conflictRegion).not.toMatch(/^\s*import\s+\{[^}]*\}\s+from\s+["']\.\/DocumentDiffPanel["']/m)
     expect(conflictRegion).toContain('import("./DocumentDiffPanel")')
   })

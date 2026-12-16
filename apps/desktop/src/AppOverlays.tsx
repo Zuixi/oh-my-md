@@ -6,7 +6,6 @@ import type { AppCommand } from "./commands"
 import type { DesktopServices } from "./desktopServices"
 import type { DocumentOpen, QuickOpenState } from "./documentOpen"
 import type { LogStateView } from "./logging"
-import { MediaLightbox } from "./MediaLightbox"
 import { OpeningOverlay } from "./OpeningOverlay"
 import { QuickOpenModal } from "./QuickOpenModal"
 import type { UserSettings } from "./settings"
@@ -15,6 +14,9 @@ import type { SnapshotHistory } from "./useSnapshotHistory"
 
 const AboutDialog = lazy(() =>
   import("./AboutDialog").then(m => ({ default: m.AboutDialog })),
+)
+const MediaLightbox = lazy(() =>
+  import("./MediaLightbox").then(m => ({ default: m.MediaLightbox })),
 )
 const SettingsModal = lazy(() =>
   import("./SettingsModal").then(m => ({ default: m.SettingsModal })),
@@ -116,7 +118,9 @@ export function AppOverlays(props: {
         </LazyDialogBoundary>
       ) : null}
       {props.lightboxTarget !== null ? (
-        <MediaLightbox target={props.lightboxTarget} onClose={props.onCloseLightbox} />
+        <LazyDialogBoundary onClose={props.onCloseLightbox}>
+          <MediaLightbox target={props.lightboxTarget} onClose={props.onCloseLightbox} />
+        </LazyDialogBoundary>
       ) : null}
     </>
   )

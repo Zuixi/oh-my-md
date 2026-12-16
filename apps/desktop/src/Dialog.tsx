@@ -283,6 +283,16 @@ export function LazyDialogBoundary(props: {
   )
 }
 
+/**
+ * Resolve the opener captured synchronously by an enclosing `LazyDialogBoundary`
+ * (or `null` when mounted outside one). Native `<dialog>` overlays like
+ * `MediaLightbox` read this so focus restoration survives chunk suspension.
+ */
+export function useLazyDialogOpener(): HTMLElement | null {
+  const boundary = useContext(DialogBoundaryContext)
+  return boundary?.getOpener() ?? null
+}
+
 export function Dialog(props: DialogProps) {
   const boundary = useContext(DialogBoundaryContext)
   const dialogRef = useRef<HTMLDivElement | null>(null)

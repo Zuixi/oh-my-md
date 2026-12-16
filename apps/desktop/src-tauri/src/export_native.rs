@@ -525,7 +525,7 @@ fn rasterize_pdf_to_png_scaled(
     let page = CGPDFDocument::page(Some(&doc), 1).ok_or("exported PDF has no pages")?;
     let color_space = CGColorSpace::new_device_rgb().ok_or("failed to create RGB color space")?;
 
-    let mut rgba = vec![0u8; byte_len];
+    let mut rgba = crate::scoped_io::try_alloc_zeroed(byte_len, "export bitmap")?;
     {
         let context = unsafe {
             CGBitmapContextCreate(

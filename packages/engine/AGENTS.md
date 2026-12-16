@@ -40,7 +40,7 @@ packages/engine/
 │   ├── math/                    # service.ts (CM6-free KaTeX render, lazy CSS loader, deferred height capture), htmlCache.ts (shared 512/8 MiB LRU), popupEditor.ts (inner CM6 popup + lazy stex Compartment)
 │   ├── shared/                  # renderScheduler.ts (microtask-batched priority/coalescing/abort queue + ScrollerVisibilityTracker shared by Mermaid & Shiki)
 │   ├── mermaid/                 # renderer.ts (facade + typography-matched off-screen scratch host + persistent cache), scheduler.ts (re-export of shared/renderScheduler.ts), cache.ts (SVG LRU + dimension table + version pin + host adapter), svgSafety.ts (structural DOM SVG trust validator), sha256.ts (sync SHA-256), theme.ts (shared data-theme observer), palette.ts (WCAG light/dark base theme + opaque .labelBkg themeCSS), svgSize.ts (intrinsic viewBox normalization)
-│   ├── shiki/ · highlight/      # service.ts (single lazy HighlighterCore, single-flight grammar loads, shared codeHtmlCache), languages.ts (null-prototype ES2020-safe resolver) + code syntax highlighting
+│   ├── shiki/ · highlight/      # service.ts (shared codeHtmlCache + idle-reclaiming off-thread shiki.worker.ts with in-process fallback), workerCore.ts (single lazy HighlighterCore + single-flight grammar loads), workerClient.ts, languages.ts (null-prototype ES2020-safe resolver) + code syntax highlighting
 │   └── cache/boundedLru.ts      # Bounded LRU cache
 └── test/                        # Vitest suite + fixtures/
 ```

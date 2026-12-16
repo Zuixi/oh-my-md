@@ -695,8 +695,7 @@ fn probe_disk_raw(path: &Path) -> Result<RawDiskProbe, DocumentError> {
     let resolved_path = path_to_string(&resolved)?;
     let (mut file, pre_metadata) = open_regular_document(&resolved, path)?;
     let pre_stat = stat_cache_key(&pre_metadata);
-    let mut bytes = Vec::with_capacity(usize::try_from(pre_metadata.len()).unwrap_or(0));
-    file.read_to_end(&mut bytes)
+    let bytes = crate::scoped_io::read_all_fallible(&mut file, pre_metadata.len())
         .map_err(|error| map_read_io_error(path, error))?;
     Ok(RawDiskProbe::Existing {
         requested_path,

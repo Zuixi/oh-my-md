@@ -7,7 +7,18 @@ import {
   type RenderPriority,
   type ScheduledRenderJob,
 } from "../shared/renderScheduler"
-import { getLanguageLoader, resolveCodeLanguage } from "./languages"
+import { resolveCodeLanguage } from "./languages"
+import {
+  createShikiWorkerClient,
+  ShikiWorkerTransportError,
+  type ShikiWorkerClient,
+  type ShikiWorkerClientOptions,
+} from "./workerClient"
+import {
+  createShikiRuntime,
+  SHIKI_DARK_THEME,
+  SHIKI_LIGHT_THEME,
+} from "./workerCore"
 
 export interface RenderCodeOptions {
   readonly priority?: RenderPriority
@@ -25,15 +36,13 @@ interface IdleGlobal {
   cancelIdleCallback?: (handle: number) => void
 }
 
-const SHIKI_LIGHT_THEME = "github-light"
-const SHIKI_DARK_THEME = "github-dark"
 const CODE_ABORT_MESSAGE = "Code render aborted"
 const WARMUP_IDLE_TIMEOUT_MS = 300
 
 const codeHtmlCache = createCodeHtmlCache()
-const languageLoads = new Map<string, Promise<void>>()
+const inProcessRuntime = createShikiRuntime()
 
-let highlighterPromise: Promise<HighlighterCore> | null = null
+let workerClient: ShikiWorkerClient = createShikiWorkerClient()
 let cancelWarmupIdle: (() => void) | null = null
 let cacheEpoch = 0
 let targetCounter = 0
@@ -48,52 +57,37 @@ function codeCacheKey(canonicalLang: string, src: string): string {
   return `${canonicalLang}\0${src}`
 }
 
-async function createCodeHighlighter(): Promise<HighlighterCore> {
-  const [core, engine, light, dark] = await Promise.all([
-    import("shiki/core"),
-    import("shiki/engine/javascript"),
-    import("shiki/themes/github-light.mjs"),
-    import("shiki/themes/github-dark.mjs"),
-  ])
-
-  return core.createHighlighterCore({
-    themes: [light.default, dark.default],
-    langs: [],
-    engine: engine.createJavaScriptRegexEngine(),
-  })
+function clearWarmupTimer(): void {
+  if (!cancelWarmupIdle) return
+  cancelWarmupIdle()
+  cancelWarmupIdle = null
 }
 
 /**
- * Return the shared lazy Shiki highlighter singleton (`github-light` + `github-dark`,
- * JS regex engine). Resets the cached promise on rejection so transient load
- * failures never poison the session.
+ * Return the shared lazy in-process Shiki highlighter singleton (`github-light`
+ * + `github-dark`, JS regex engine). Resets the cached promise on rejection so
+ * transient load failures never poison the session.
  */
 export function getCodeHighlighter(): Promise<HighlighterCore> {
-  if (cancelWarmupIdle) {
-    cancelWarmupIdle()
-    cancelWarmupIdle = null
-  }
-  if (!highlighterPromise) {
-    highlighterPromise = createCodeHighlighter().catch(error => {
-      highlighterPromise = null
-      throw error
-    })
-  }
-  return highlighterPromise
+  clearWarmupTimer()
+  return inProcessRuntime.getHighlighter()
 }
 
 export function isShikiWarm(): boolean {
-  return highlighterPromise !== null
+  return workerClient.isAlive() || inProcessRuntime.isWarm()
 }
 
 /**
- * Idle-warm the shared `HighlighterCore` without blocking the current turn.
+ * Idle-warm Shiki without blocking the current turn. Prefers warming the
+ * dedicated off-main-thread Worker when available; falls back to in-process
+ * warmup in environments without Web Workers.
  */
 export function warmupShiki(): void {
-  if (highlighterPromise || cancelWarmupIdle) return
+  if (isShikiWarm() || cancelWarmupIdle) return
   const start = () => {
     cancelWarmupIdle = null
-    void getCodeHighlighter().catch(() => {})
+    if (workerClient.isAvailable() && workerClient.warmup()) return
+    void inProcessRuntime.getHighlighter().catch(() => {})
   }
   const idle = globalThis as IdleGlobal
   if (typeof idle.requestIdleCallback === "function" && typeof idle.cancelIdleCallback === "function") {
@@ -105,66 +99,26 @@ export function warmupShiki(): void {
   cancelWarmupIdle = () => clearTimeout(handle)
 }
 
-function ensureLanguageLoaded(hl: HighlighterCore, lang: string): Promise<void> {
-  const canonicalLang = resolveCodeLanguage(lang)
-  if (!canonicalLang) {
-    return Promise.reject(new Error(`Unsupported code language: ${lang}`))
-  }
-  if (hl.getLoadedLanguages().includes(canonicalLang)) {
-    return Promise.resolve()
-  }
-  const existing = languageLoads.get(canonicalLang)
-  if (existing) return existing
-
-  const loader = getLanguageLoader(canonicalLang)
-  if (!loader) {
-    return Promise.reject(new Error(`Unsupported code language: ${canonicalLang}`))
-  }
-
-  const loadPromise = (async () => {
-    const grammar = await loader()
-    if (!hl.getLoadedLanguages().includes(canonicalLang)) {
-      await hl.loadLanguage(grammar.default as never)
-    }
-  })().finally(() => {
-    if (languageLoads.get(canonicalLang) === loadPromise) {
-      languageLoads.delete(canonicalLang)
-    }
-  })
-
-  languageLoads.set(canonicalLang, loadPromise)
-  return loadPromise
-}
-
 /**
- * Acquire the shared `HighlighterCore` with `lang` loaded via the single-flight
- * grammar loader. Unknown or prototype-property names are ignored safely.
+ * Acquire the shared in-process `HighlighterCore` with `lang` loaded via the
+ * single-flight grammar loader. Unknown or prototype-property names are ignored.
  */
 export async function getHighlighterForLanguage(lang: string): Promise<HighlighterCore> {
   const hl = await getCodeHighlighter()
   const canonical = resolveCodeLanguage(lang)
   if (canonical) {
-    await ensureLanguageLoaded(hl, canonical)
+    await inProcessRuntime.ensureLanguage(hl, canonical)
   }
   return hl
 }
 
-async function executeCodeJob(
+async function highlightInProcess(
   job: ScheduledRenderJob<CodeJobPayload, string>,
 ): Promise<JobExecutionMetrics> {
-  job.running = true
-  const cached = codeHtmlCache.get(job.key)
-  if (cached !== undefined) {
-    for (const waiter of scheduler.takeWaiters(job)) {
-      waiter.resolve(cached)
-    }
-    return { didRender: false, renderMs: 0 }
-  }
-
   let hl: HighlighterCore
   try {
     hl = await getCodeHighlighter()
-    await ensureLanguageLoaded(hl, job.payload.lang)
+    await inProcessRuntime.ensureLanguage(hl, job.payload.lang)
   } catch (error) {
     for (const waiter of scheduler.takeWaiters(job)) {
       waiter.reject(error)
@@ -200,6 +154,53 @@ async function executeCodeJob(
   }
 }
 
+async function executeCodeJob(
+  job: ScheduledRenderJob<CodeJobPayload, string>,
+): Promise<JobExecutionMetrics> {
+  job.running = true
+  const cached = codeHtmlCache.get(job.key)
+  if (cached !== undefined) {
+    for (const waiter of scheduler.takeWaiters(job)) {
+      waiter.resolve(cached)
+    }
+    return { didRender: false, renderMs: 0 }
+  }
+
+  if (job.waiters.size === 0) {
+    scheduler.takeWaiters(job)
+    return { didRender: false, renderMs: 0 }
+  }
+
+  if (workerClient.isAvailable()) {
+    const epoch = cacheEpoch
+    try {
+      const html = await workerClient.highlight(job.payload.lang, job.payload.src)
+      if (epoch === cacheEpoch) {
+        codeHtmlCache.set(job.key, html)
+      }
+      for (const waiter of scheduler.takeWaiters(job)) {
+        waiter.resolve(html)
+      }
+      // Worker execution incurs zero main-thread highlighting CPU time.
+      return { didRender: false, renderMs: 0 }
+    } catch (error) {
+      if (!(error instanceof ShikiWorkerTransportError)) {
+        for (const waiter of scheduler.takeWaiters(job)) {
+          waiter.reject(error)
+        }
+        return { didRender: false, renderMs: 0 }
+      }
+      // Transport failure/timeout/crash: degrade seamlessly to in-process highlighting.
+      if (job.waiters.size === 0) {
+        scheduler.takeWaiters(job)
+        return { didRender: false, renderMs: 0 }
+      }
+    }
+  }
+
+  return highlightInProcess(job)
+}
+
 const scheduler = createRenderScheduler<CodeJobPayload, string>(executeCodeJob, {
   abortMessage: CODE_ABORT_MESSAGE,
 })
@@ -214,9 +215,10 @@ export function peekCodeHtml(lang: string, src: string): string | undefined {
 }
 
 /**
- * Render Shiki HTML for `(lang, src)` through the shared priority scheduler with
- * single-flight grammar loading, in-flight coalescing, pre-execution abort, and
- * 16 ms frame-budget yielding.
+ * Render Shiki HTML for `(lang, src)` through the shared priority scheduler
+ * backed by an idle-reclaiming off-main-thread Web Worker (with automatic
+ * in-process fallback), single-flight grammar loading, in-flight coalescing,
+ * and pre-execution abort.
  */
 export async function renderCodeHtml(
   lang: string,
@@ -246,12 +248,28 @@ export async function renderCodeHtml(
 }
 
 /**
- * Highlight code for export using the shared bounded HTML cache, single
- * `HighlighterCore`, and single-flight grammar loader at visible priority so
- * large rich exports yield cleanly between frames.
+ * Highlight code for export using the shared bounded HTML cache and worker/
+ * highlighter service at visible priority.
  */
 export function highlightCodeForExport(src: string, canonicalLang: string): Promise<string> {
   return renderCodeHtml(canonicalLang, src, { priority: "visible" })
+}
+
+/**
+ * Terminate any live Shiki worker and cancel pending idle warmup timers.
+ */
+export function disposeShikiWorker(): void {
+  clearWarmupTimer()
+  workerClient.dispose()
+}
+
+/**
+ * Replace the Shiki worker client (intended for deterministic unit tests).
+ */
+export function configureShikiWorkerForTests(options?: ShikiWorkerClientOptions): void {
+  clearWarmupTimer()
+  workerClient.dispose()
+  workerClient = createShikiWorkerClient(options)
 }
 
 /**

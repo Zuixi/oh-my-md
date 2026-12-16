@@ -11,6 +11,8 @@ import {
   type RenderedMermaid,
 } from "@omd/engine"
 import { useT } from "./i18n"
+import { useLazyDialogOpener } from "./Dialog"
+export { useMediaLightbox } from "./useMediaLightbox"
 import {
   IDENTITY_TRANSFORM,
   LIGHTBOX_CLICK_DRAG_THRESHOLD_PX,
@@ -69,18 +71,6 @@ function measureSvgUnscaled(content: HTMLElement | null, svg: Element): BoxSize 
   return rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : null
 }
 
-/**
- * Bind lightbox state to the active tab/document identity so switching tabs,
- * closing a tab, or reloading a document automatically dismisses any stale
- * inspection overlay and its `editSource` closure.
- */
-export function useMediaLightbox(activeTabId: number, activeDocumentId: number) {
-  const [target, setTarget] = useState<MediaInspectTarget | null>(null)
-  useEffect(() => { setTarget(null) }, [activeTabId, activeDocumentId])
-  const close = useCallback(() => setTarget(null), [])
-  return { target, open: setTarget, close }
-}
-
 export function MediaLightbox(props: {
   target: MediaInspectTarget | null
   onClose: () => void
@@ -99,6 +89,8 @@ function MediaLightboxDialog(props: {
   const svgPrefix = useMemo(() => `omd-lb-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [rawId])
   const dialogRef = useRef<HTMLDialogElement | null>(null)
   const closeBtnRef = useRef<HTMLButtonElement | null>(null)
+  const boundaryOpenerRef = useRef<HTMLElement | null>(null)
+  boundaryOpenerRef.current = useLazyDialogOpener()
   const openerRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
@@ -189,9 +181,8 @@ function MediaLightboxDialog(props: {
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
-    openerRef.current = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
+    openerRef.current = boundaryOpenerRef.current
+      ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     if (!dialog.open) {
       if (typeof dialog.showModal === "function") dialog.showModal()
       else dialog.setAttribute("open", "")
@@ -200,7 +191,13 @@ function MediaLightboxDialog(props: {
     const restoreOpenerFocus = () => {
       const opener = openerRef.current
       openerRef.current = null
-      if (opener?.isConnected) opener.focus()
+      if (!opener?.isConnected) return
+      opener.focus()
+      if (document.activeElement !== opener && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (opener.isConnected) opener.focus()
+        })
+      }
     }
     const handleClose = () => {
       onCloseRef.current()

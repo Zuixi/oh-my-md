@@ -487,25 +487,37 @@ fn sweeps_stale_staging_files_from_cache_root_and_entries_dir() {
 #[test]
 fn steady_state_overflow_evicts_deterministically_and_prunes_dimensions_via_memory_index() {
     let dir = tempfile::tempdir().expect("tempdir");
+    const TEST_MAX_ENTRIES: usize = 12;
+    let entry_quota = CacheQuota {
+        max_entries: TEST_MAX_ENTRIES,
+        max_total_bytes: MERMAID_DISK_CACHE_MAX_TOTAL_BYTES,
+    };
 
-    // Fill to exact entry cap using write_entry_to directly.
-    for i in 1..=MERMAID_DISK_CACHE_MAX_ENTRIES {
+    // Fill to exact entry cap using write_entry_to_with_quota directly.
+    for i in 1..=TEST_MAX_ENTRIES {
         let key = format!("{i:064x}");
-        write_entry_to(dir.path(), &key, sample_entry(&format!("e{i}"))).unwrap();
+        write_entry_to_with_quota(
+            dir.path(),
+            &key,
+            sample_entry(&format!("e{i}")),
+            entry_quota,
+        )
+        .unwrap();
     }
 
     // Overwriting an existing key must keep entry count at cap and total_bytes exact.
     let updated_key = format!("{:064x}", 2usize);
-    write_entry_to(
+    write_entry_to_with_quota(
         dir.path(),
         &updated_key,
         sample_entry(&"updated-".repeat(20)),
+        entry_quota,
     )
     .unwrap();
     {
         let map = cache_write_lock().lock().unwrap();
         let state = map.get(&canonical_root(dir.path())).expect("hydrated root");
-        assert_eq!(state.entries.len(), MERMAID_DISK_CACHE_MAX_ENTRIES);
+        assert_eq!(state.entries.len(), TEST_MAX_ENTRIES);
         let disk_sum: u64 = state
             .entries
             .keys()
@@ -520,10 +532,16 @@ fn steady_state_overflow_evicts_deterministically_and_prunes_dimensions_via_memo
         );
     }
 
-    // Writing one new entry overflows MAX_ENTRIES and evicts key 1 (oldest, since key 2 was overwritten).
+    // Writing one new entry overflows TEST_MAX_ENTRIES and evicts key 1 (oldest, since key 2 was overwritten).
     let oldest_key = format!("{:064x}", 1usize);
-    let overflow_key = format!("{:064x}", MERMAID_DISK_CACHE_MAX_ENTRIES + 1);
-    write_entry_to(dir.path(), &overflow_key, sample_entry("overflow")).unwrap();
+    let overflow_key = format!("{:064x}", TEST_MAX_ENTRIES + 1);
+    write_entry_to_with_quota(
+        dir.path(),
+        &overflow_key,
+        sample_entry("overflow"),
+        entry_quota,
+    )
+    .unwrap();
 
     assert!(!entry_path(dir.path(), &oldest_key).exists());
     assert!(entry_path(dir.path(), &updated_key).exists());
@@ -532,13 +550,17 @@ fn steady_state_overflow_evicts_deterministically_and_prunes_dimensions_via_memo
         .unwrap()
         .contains_key(&oldest_key));
 
-    // Steady-state byte-cap overflow via write_entry_to (~900 KiB valid SVGs).
+    // Steady-state byte-cap overflow via write_entry_to_with_quota (~8 KiB valid SVGs, 24 KiB cap).
     clear_cache_dir(dir.path()).unwrap();
-    let payload = "x".repeat(900 * 1024);
+    let payload = "x".repeat(8 * 1024);
     let large_svg = format!("<svg><text>{payload}</text></svg>");
-    for i in 1..=37usize {
+    let byte_quota = CacheQuota {
+        max_entries: MERMAID_DISK_CACHE_MAX_ENTRIES,
+        max_total_bytes: 24 * 1024,
+    };
+    for i in 1..=6usize {
         let key = format!("{i:064x}");
-        write_entry_to(
+        write_entry_to_with_quota(
             dir.path(),
             &key,
             MermaidCacheEntry {
@@ -549,16 +571,17 @@ fn steady_state_overflow_evicts_deterministically_and_prunes_dimensions_via_memo
                     height: 400.0,
                 }),
             },
+            byte_quota,
         )
         .unwrap();
     }
     {
         let map = cache_write_lock().lock().unwrap();
         let state = map.get(&canonical_root(dir.path())).expect("hydrated root");
-        assert!(state.total_bytes <= MERMAID_DISK_CACHE_MAX_TOTAL_BYTES);
+        assert!(state.total_bytes <= byte_quota.max_total_bytes);
     }
     let first_large = format!("{:064x}", 1usize);
-    let last_large = format!("{:064x}", 37usize);
+    let last_large = format!("{:064x}", 6usize);
     assert!(!entry_path(dir.path(), &first_large).exists());
     assert!(entry_path(dir.path(), &last_large).exists());
     assert!(!read_dimensions_from(dir.path())
@@ -627,10 +650,16 @@ fn external_deletion_and_corrupt_self_heal_reconcile_tracked_state() {
     }
 
     // Externally delete k_deleted, then fill to cap + 1 so eviction encounters missing file.
+    const TEST_MAX_ENTRIES: usize = 8;
+    let quota = CacheQuota {
+        max_entries: TEST_MAX_ENTRIES,
+        max_total_bytes: MERMAID_DISK_CACHE_MAX_TOTAL_BYTES,
+    };
     fs::remove_file(entry_path(dir.path(), &k_deleted)).unwrap();
-    for i in 4..=(MERMAID_DISK_CACHE_MAX_ENTRIES + 2) {
+    for i in 4..=(TEST_MAX_ENTRIES + 2) {
         let key = format!("{i:064x}");
-        write_entry_to(dir.path(), &key, sample_entry(&format!("fill-{i}"))).unwrap();
+        write_entry_to_with_quota(dir.path(), &key, sample_entry(&format!("fill-{i}")), quota)
+            .unwrap();
     }
     {
         let map = cache_write_lock().lock().unwrap();

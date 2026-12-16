@@ -24,6 +24,11 @@ export default defineConfig(async () => ({
       output: { manualChunks: vendorChunkFor },
     },
   },
+  worker: {
+    // Module workers allow Rollup code-splitting for lazy Shiki language grammars
+    // inside `shiki.worker.ts` without duplicating grammar chunks.
+    format: "es",
+  },
   // 3. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 9420,
