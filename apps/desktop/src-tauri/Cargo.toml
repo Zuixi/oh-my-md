@@ -1,6 +1,6 @@
 [package]
 name = "omd"
-version = "0.1.10"
+version = "0.1.11"
 description = "Cross-platform Markdown editor with CodeMirror 6 live preview"
 authors = ["Qing Zee"]
 license = "Apache-2.0"

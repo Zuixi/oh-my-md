@@ -2,6 +2,46 @@
 
 All notable changes to this project are documented here, generated from conventional commits.
 
+## v0.1.11 - 2026-12-17
+
+### Features
+
+- **Persistent Mermaid SVG cache & zero-flash pipeline**: Added a content-addressed, structurally SVG-validated Rust disk cache (`mermaid-svg-v1`, disposable atomic writes with an in-memory LRU and dimensions index) plus shared visibility-prioritized scheduling so cached Mermaid diagrams render synchronously on reopen without flicker (#109, #111).
+- **Off-main-thread Shiki highlighting worker**: Moved cold Shiki grammar loading and code tokenization into a lazily spawned, idle-reclaiming Web Worker (`shiki.worker`, 30 s idle termination, 15 s request timeout, automatic in-process fallback) while preserving 0 ms synchronous warm cache hits shared between Live Preview and rich HTML/PDF/PNG export (#111).
+- **Author & publisher metadata alignment**: Unified author (`Qing Zee`), copyright, and Apache-2.0 license metadata across the About dialog, native macOS panel, installers, and manifests with cross-layer drift guards, added legacy-publisher MSI remnant detection in the Windows NSIS installer, and fixed WinGet silent installs by dropping `/P` (#110).
+
+### Performance
+
+- **Faster cold startup & lower steady-state memory**: Skipped eager `EditorView` creation for unloaded lazy tabs, parallelized startup IPC fetches and folder/Hot Exit reads, deferred evicted-tab revival until visible, moved Rust startup sweeps and `set_recent_files`/`open_log_dir`/watcher teardown off the main thread, primed `DocumentVersionCache` with streaming 64 KiB `blake3`, released `SearchWorker` and `recoveryWriter` document strings on close/save, and split heavy modals (`SettingsModal`, `AboutDialog`, `VersionHistoryModal`, `DocumentDiffPanel`, `MediaLightbox`), export actions, and KaTeX CSS out of the eager entry bundle (`index-*.js` down to 693 kB) (#111).
+- **Rich-block & O(N) engine hot paths**: Eliminated wasted `measureBlockWidget` full-block rebuilds, rendered GFM/Complex tables synchronously within budget with cached `parseCell`/`complexTable` and delegated hover, unified KaTeX rendering with deferred height capture and lazy `stex`/CSS loading, eliminated O(N²) decoration/selection/entity/reference scans, and removed per-keystroke and drag-resize React/CSS churn across sidebar, outline, status bar, find bar, file tree, diff panel, and lightbox (#111).
+- **Streaming Rust I/O, search & off-thread export**: Switched guarded save double-compare to O(1)-RAM streaming `blake3`, deduplicated and offloaded `auth_scope`, extracted `workspace/{search,session}.rs` with deterministic Top-500 search cutoff pruning and per-window cancellation, filtered noisy OS watcher events and parallelized tab version probes, parallelized engine rich export, moved macOS (CoreGraphics + `png`) and Linux (Cairo) PNG encoding off the main thread with RAII export window/token guards, and cached system font lists (`CTFontManager`) (#111).
+
+### Bug Fixes & Engineering
+
+- **Memory safety & deep-audit hardening**: Added fallible Rust allocation primitives (`scoped_io::{read_all_fallible, try_alloc_zeroed, try_copy_slice}`) across document reads and export bitmaps to prevent OOM process aborts, fixed Apple `CGPDFPage::drawing_transform` clamping 2x/3x macOS Retina PNG exports to 1x, fixed outer Markdown block expansion across nested language fragment holes, hardened prototype-safe entity/language lookups, fixed Hot Exit `activeView` and lazy-dialog focus restoration (`LazyDialogBoundary` + `useLazyDialogOpener`), fixed window-destroy watcher/search concurrency races, and automated post-release promotion/WinGet and Pages CI workflows (#107, #111).
+
+> **Windows MSI upgrade note**: Because `bundle.publisher` is now `Qing Zee`, users upgrading from older MSI installations published under `oh-my-md Contributors` should uninstall the old MSI from **Settings → Apps** first before running the new `-setup.exe` (the installer detects the remnant before writing files and guides you through this).
+
+---
+
+### 新功能 (Features)
+
+- **Mermaid 持久化 SVG 缓存与零闪烁渲染管线**：新增基于内容哈希与结构安全校验的 Rust 持久化磁盘缓存（`mermaid-svg-v1`，零 `fsync` 可丢弃原子写 + 内存 LRU 与尺寸索引），结合视口优先级调度，重开文档时已缓存图表可同步 0 ms 渲染 (#109, #111)。
+- **离主线程 Shiki 代码高亮 Worker**：将冷启动语法加载与代码分词迁移至按需启动、空闲自动回收的独立 Web Worker（`shiki.worker`，30 秒空闲自动终止释放内存、15 秒请求超时、异常无缝回退至进程内渲染），同时保留实时预览与富文本导出共享的主线程 0 ms 热缓存 (#111)。
+- **作者与发布者元数据统一**：跨 About 对话框、macOS 原生面板、安装包与清单统一作者（`Qing Zee`）、版权与 Apache-2.0 许可信息并加跨层防漂移守卫；Windows NSIS 安装器新增旧发布者 MSI 残留拦截，并移除 WinGet `/P` 参数避免静默安装卡语言选择框 (#110)。
+
+### 性能优化 (Performance)
+
+- **冷启动提速与长会话内存瘦身**：未激活懒加载标签不再预建 `EditorView`，并行化启动 IPC 拉取与 Hot Exit 读取，延迟恢复被淘汰标签至可见帧，将 Rust 启动清理、`set_recent_files`/`open_log_dir` 与 watcher 销毁全部移出主线程；在读写/保存时预热流式 64 KiB `blake3` 版本缓存；关闭查找或保存后立即释放 `SearchWorker` 与 `recoveryWriter` 滞留文档；拆出重型弹窗（设置/关于/版本历史/Diff/图片灯箱）、导出动作与 KaTeX 样式，使首屏 `index-*.js` 降至 693 kB (#111)。
+- **富文本块与引擎线性热路径**：移除无效 `measureBlockWidget` 全块重建，表格在预算内同步渲染并增加 `parseCell`/`complexTable` 缓存与单委托悬停，统一 KaTeX 服务实现延迟测高与按需加载 `stex`/CSS，消除装饰/选区/实体/引用中的 O(N²) 扫描，并消除侧边栏拖拽、大纲、状态栏、查找栏、文件树、Diff 面板与灯箱的高频 React/CSS 抖动 (#111)。
+- **流式磁盘 I/O、搜索剪枝与离主线程导出**：守卫保存双校验改为 O(1) 内存流式 `blake3`，去重并下沉 `auth_scope` 校验，拆分 `workspace/{search,session}.rs` 实现确定性 Top-500 搜索剪枝与按窗口代际取消，过滤 OS watcher 噪声并并发探测标签版本，并行化引擎导出，将 macOS（CoreGraphics + `png`）与 Linux（Cairo）PNG 编码移至后台线程并配合 RAII 窗口/令牌守卫，缓存系统字体枚举（`CTFontManager`）(#111)。
+
+### 问题修复与工程化 (Bug Fixes & Engineering)
+
+- **内存安全与深度审计加固**：为 Rust 文档读取与导出位图引入可失败内存分配原语（`scoped_io::{read_all_fallible, try_alloc_zeroed, try_copy_slice}`）避免 OOM 进程崩溃；修复 macOS `CGPDFPage::drawing_transform` 导致 2x/3x Retina PNG 导出缩成 1x 的问题；修复嵌套语言 fragment hole 导致外层块范围误判；加固实体与语言表原型链安全；修复 Hot Exit `activeView` 与懒加载弹窗焦点丢失（`LazyDialogBoundary` + `useLazyDialogOpener`）；修复窗口销毁与 watcher/search 的并发竞态；自动化发版后 WinGet 更新并修复 GitHub Pages 产物竞态 (#107, #111)。
+
+> **Windows 旧版 MSI 升级提示**：因 `bundle.publisher` 已统一为 `Qing Zee`，使用早期 `oh-my-md Contributors` MSI 安装的用户请先在「设置 → 应用」中卸载旧版 MSI，再运行新版 `-setup.exe`（安装程序会在写入任何文件前自动检测残留并弹出双语提示）。
+
 ## v0.1.10 - 2026-12-10
 
 ### Features
