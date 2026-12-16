@@ -75,15 +75,12 @@ async fn watch_paths(
 }
 
 #[tauri::command]
-fn set_recent_files(
+async fn set_recent_files(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     paths: Vec<String>,
 ) -> Result<(), String> {
-    // The native menu is process-global: `recents` validates that every path is
-    // authorized for this window or already persisted.
-    recents::validate_recent_paths_for_menu(window.label(), &paths)?;
-    menu::set_recent_files(&app, &paths).map_err(|e| e.to_string())
+    recents::set_recent_files(app, window, paths).await
 }
 
 #[tauri::command]
@@ -523,77 +520,31 @@ pub fn run() {
                     }
                 }
             }
-            {
-                use std::sync::Mutex;
-                let registry = app.state::<Mutex<windows::WindowRegistry>>();
-                registry
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .register("main");
-            }
+            app.state::<Mutex<windows::WindowRegistry>>()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .register("main");
             // Apply the persisted theme before the first paint; the webview's
             // set_window_theme push arrives only after React boots, which
             // leaves the title bar flashing the OS appearance at startup.
+            let startup_theme = startup_window_theme(&settings);
             if let Some(window) = app.get_webview_window("main") {
-                if let Err(e) = window.set_theme(startup_window_theme(&settings)) {
+                if let Err(e) = window.set_theme(startup_theme) {
                     log::warn!("startup window theme failed: {e}");
                 }
             }
-            // Multi-window session restore: main is already created by
-            // config (theme applied above); replay its saved geometry, then
-            // spawn one window per remaining shard with its saved label so
-            // labels stay deterministic across restarts.
-            let session_windows = {
-                // Same lock contract as get_session_state: a save's atomic
-                // rename must not race this read.
-                let lock = app.state::<workspace::SessionFileLock>();
-                let _guard = lock.lock();
-                workspace::list_session_windows()
-            };
-            match session_windows {
-                Ok(entries) => {
-                    for entry in &entries {
-                        if entry.label == "main" {
-                            if let Some(window) = app.get_webview_window("main") {
-                                // Shards are logical DIP now; a legacy
-                                // physical shard is converted and an
-                                // offscreen placement is clamped back on.
-                                if let Some(bounds) = entry.bounds {
-                                    window_bounds::apply_bounds(&window, bounds);
-                                }
-                                if entry.maximized {
-                                    let _ = window.maximize();
-                                }
-                            }
-                            continue;
-                        }
-                        // One bad shard must not block the others: log and
-                        // keep restoring.
-                        if let Err(e) = windows::create_editor_window(
-                            app.handle(),
-                            &windows::CreateWindowOptions {
-                                label: Some(entry.label.clone()),
-                                initial_paths: Vec::new(),
-                                bounds: entry.bounds,
-                                maximized: entry.maximized,
-                            },
-                        ) {
-                            log::warn!("session restore for window {} failed: {e}", entry.label);
-                        }
-                    }
-                }
-                Err(e) => log::warn!("session restore listing failed: {e}"),
-            }
+            windows::restore_session_windows(app.handle(), startup_theme);
             menu::install(app)?;
             watcher::install(app.handle());
             if let Err(e) = workspace::migrate_legacy_config() {
                 log::warn!("legacy config migration failed: {e}");
             }
-            // Housekeeping (DATA-06): drop this app's own abandoned staging
-            // files from the directories it owns, one level into the snapshot
-            // buckets included. Age-guarded, so it cannot stall startup.
-            temp_sweep::sweep_app_dirs(&workspace::config_dir(), &workspace::recovery_dir());
-            mermaid_cache::sweep_stale_staging(app.handle());
+            // Housekeeping (DATA-06): sweep abandoned staging files off the main thread.
+            let sweep_app = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                temp_sweep::sweep_app_dirs(&workspace::config_dir(), &workspace::recovery_dir());
+                mermaid_cache::sweep_stale_staging(&sweep_app);
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

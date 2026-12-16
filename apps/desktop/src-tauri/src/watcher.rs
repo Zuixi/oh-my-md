@@ -155,10 +155,18 @@ pub fn set_watched_paths(
     apply_union(app, &mut state).map_err(|(e, _)| e).map(|_| ())
 }
 
-/// Remove a destroyed window's set and reconcile: a watch is released only
-/// when no surviving window still needs it. Best-effort like every watcher
-/// path — a failed reconcile is logged, never fatal to window teardown.
+/// Remove a destroyed window's set and reconcile off the main thread: a watch
+/// is released only when no surviving window still needs it. Best-effort like
+/// every watcher path — a failed reconcile is logged, never fatal to teardown.
 pub fn drop_window_watches(app: &AppHandle, label: &str) {
+    let app = app.clone();
+    let label = label.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        drop_window_watches_blocking(&app, &label);
+    });
+}
+
+fn drop_window_watches_blocking(app: &AppHandle, label: &str) {
     let state_guard = app.state::<Mutex<WatcherState>>();
     let mut state = match state_guard.lock() {
         Ok(state) => state,

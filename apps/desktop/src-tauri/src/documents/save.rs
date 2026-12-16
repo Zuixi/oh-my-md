@@ -3,23 +3,144 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use super::{
-    compare_expected, fingerprint, probe_disk, resolve_path_key, validate_requested, DiskProbe,
-    DocumentCoordinator, DocumentError, DocumentVersion, ExistingDiskSnapshot,
-    ExpectedDocumentVersion, SaveDocumentResult, SaveDurability, VersionCheck,
+    fingerprint, probe_disk, resolve_path_key, stat_cache_key, validate_requested, DiskProbe,
+    DocumentCoordinator, DocumentError, DocumentVersion, DocumentVersionCache,
+    ExistingDiskSnapshot, ExpectedDocumentVersion, SaveDocumentResult, SaveDurability,
 };
 use crate::logging::path_field;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum VersionCheck {
+    Match,
+    Conflict(SaveDocumentResult),
+}
+
+pub(crate) fn compare_expected(
+    expected: &ExpectedDocumentVersion,
+    probe: &DiskProbe,
+    requested_path: &str,
+) -> VersionCheck {
+    match (expected, probe) {
+        (ExpectedDocumentVersion::Missing, DiskProbe::Missing) => VersionCheck::Match,
+        (
+            ExpectedDocumentVersion::Missing,
+            DiskProbe::Existing {
+                snapshot,
+                node_is_symlink: false,
+            },
+        ) => VersionCheck::Conflict(SaveDocumentResult::CreatedConflict {
+            disk: snapshot.clone(),
+        }),
+        (ExpectedDocumentVersion::Missing, DiskProbe::Existing { .. })
+        | (ExpectedDocumentVersion::Missing, DiskProbe::DanglingSymlink) => {
+            VersionCheck::Conflict(SaveDocumentResult::UnexpectedSymlinkConflict {
+                requested_path: requested_path.to_owned(),
+            })
+        }
+        (ExpectedDocumentVersion::Existing { .. }, DiskProbe::Missing) => {
+            VersionCheck::Conflict(SaveDocumentResult::DeletedConflict {
+                requested_path: requested_path.to_owned(),
+            })
+        }
+        (ExpectedDocumentVersion::Existing { .. }, DiskProbe::DanglingSymlink) => {
+            VersionCheck::Conflict(SaveDocumentResult::PathChangedConflict {
+                requested_path: requested_path.to_owned(),
+            })
+        }
+        (ExpectedDocumentVersion::Existing { version }, DiskProbe::Existing { snapshot, .. }) => {
+            if version.resolved_path != snapshot.version.resolved_path {
+                VersionCheck::Conflict(SaveDocumentResult::PathChangedConflict {
+                    requested_path: requested_path.to_owned(),
+                })
+            } else if version.fingerprint != snapshot.version.fingerprint {
+                VersionCheck::Conflict(SaveDocumentResult::ContentConflict {
+                    disk: snapshot.clone(),
+                })
+            } else {
+                VersionCheck::Match
+            }
+        }
+    }
+}
+
+pub(crate) struct StagedIdentity {
+    stat: Option<(i128, u64)>,
+    #[cfg(unix)]
+    ino: Option<u64>,
+}
+
+pub(crate) fn capture_staged_identity(file: &File) -> StagedIdentity {
+    let metadata = file.metadata().ok();
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        metadata.as_ref().map(|meta| meta.ino())
+    };
+    StagedIdentity {
+        stat: metadata.as_ref().and_then(stat_cache_key),
+        #[cfg(unix)]
+        ino,
+    }
+}
+
+pub(crate) fn verify_published_metadata(
+    requested_path: &Path,
+    staged: &StagedIdentity,
+    expected_size: u64,
+) -> Option<(i128, u64)> {
+    let (staged_mtime, staged_size) = staged.stat?;
+    if staged_size != expected_size {
+        return None;
+    }
+    let published = fs::metadata(requested_path).ok()?;
+    let (pub_mtime, pub_size) = stat_cache_key(&published)?;
+    if pub_mtime != staged_mtime || pub_size != staged_size || pub_size != expected_size {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if staged.ino? != published.ino() {
+            return None;
+        }
+    }
+    Some((pub_mtime, pub_size))
+}
+
+#[cfg(test)]
 pub(crate) fn guarded_save(
     coordinator: &DocumentCoordinator,
     path: &str,
     contents: &str,
     expected: &ExpectedDocumentVersion,
 ) -> Result<SaveDocumentResult, DocumentError> {
-    guarded_save_with_hook(coordinator, path, contents, expected, &|| {})
+    guarded_save_with_hook_and_cache(coordinator, None, path, contents, expected, &|| {})
 }
 
+pub(crate) fn guarded_save_with_cache(
+    coordinator: &DocumentCoordinator,
+    version_cache: Option<&DocumentVersionCache>,
+    path: &str,
+    contents: &str,
+    expected: &ExpectedDocumentVersion,
+) -> Result<SaveDocumentResult, DocumentError> {
+    guarded_save_with_hook_and_cache(coordinator, version_cache, path, contents, expected, &|| {})
+}
+
+#[cfg(test)]
 pub(crate) fn guarded_save_with_hook(
     coordinator: &DocumentCoordinator,
+    path: &str,
+    contents: &str,
+    expected: &ExpectedDocumentVersion,
+    hook: &(dyn Fn() + Sync),
+) -> Result<SaveDocumentResult, DocumentError> {
+    guarded_save_with_hook_and_cache(coordinator, None, path, contents, expected, hook)
+}
+
+fn guarded_save_with_hook_and_cache(
+    coordinator: &DocumentCoordinator,
+    version_cache: Option<&DocumentVersionCache>,
     path: &str,
     contents: &str,
     expected: &ExpectedDocumentVersion,
@@ -66,10 +187,18 @@ pub(crate) fn guarded_save_with_hook(
         }
 
         match probe {
-            DiskProbe::Missing => create_missing(&path_buf, path, contents, expected, hook),
-            DiskProbe::Existing { snapshot, .. } => {
-                replace_existing(&path_buf, path, &snapshot, contents, expected, hook)
+            DiskProbe::Missing => {
+                create_missing(&path_buf, path, contents, expected, hook, version_cache)
             }
+            DiskProbe::Existing { snapshot, .. } => replace_existing(
+                &path_buf,
+                path,
+                &snapshot,
+                contents,
+                expected,
+                hook,
+                version_cache,
+            ),
             DiskProbe::DanglingSymlink => Err(DocumentError::Internal(
                 "unexpected dangling symlink after a matching compare".into(),
             )),
@@ -252,6 +381,7 @@ fn replace_existing(
     contents: &str,
     expected: &ExpectedDocumentVersion,
     hook: &(dyn Fn() + Sync),
+    version_cache: Option<&DocumentVersionCache>,
 ) -> Result<SaveDocumentResult, DocumentError> {
     let resolved_target = PathBuf::from(&snapshot.version.resolved_path);
     let parent = resolved_target
@@ -278,6 +408,9 @@ fn replace_existing(
         return Ok(result);
     }
 
+    // Capture staged stat (+ Unix inode) before publish, then verify the
+    // published path matches both before priming `DocumentVersionCache`.
+    let staged_identity = capture_staged_identity(temp.as_file());
     // The shared helper returns io::Error (including the Windows backup-rename
     // fallback), so map_write_io_error can still classify PermissionDenied for
     // the recovery UI; it also logs the requested path alongside the error.
@@ -285,6 +418,13 @@ fn replace_existing(
         .map_err(|error| map_write_io_error(requested_path, error))?;
 
     let resolved_path = path_to_string(&resolved_target)?;
+    let version = saved_version(&resolved_path, contents);
+    if let (Some(cache), Some((mtime_ns, size))) = (
+        version_cache,
+        verify_published_metadata(requested_path, &staged_identity, contents.len() as u64),
+    ) {
+        cache.record_verified(requested_path, mtime_ns, size, version.clone());
+    }
     let durability = sync_parent(parent);
     // DATA-06: a crash between the Windows backup rename and the persist can
     // leave `.omd-save-*.tmp` / `.omd-save-backup` siblings next to the
@@ -292,7 +432,7 @@ fn replace_existing(
     // is never touched.
     crate::temp_sweep::sweep_stale_entries(parent);
     Ok(SaveDocumentResult::Saved {
-        version: saved_version(&resolved_path, contents),
+        version,
         durability,
     })
 }
@@ -303,6 +443,7 @@ fn create_missing(
     contents: &str,
     expected: &ExpectedDocumentVersion,
     hook: &(dyn Fn() + Sync),
+    version_cache: Option<&DocumentVersionCache>,
 ) -> Result<SaveDocumentResult, DocumentError> {
     let parent = requested_path
         .parent()
@@ -331,6 +472,7 @@ fn create_missing(
         return Ok(result);
     }
 
+    let staged_identity = capture_staged_identity(&file);
     match fs::hard_link(&temp_path, requested_path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -348,9 +490,16 @@ fn create_missing(
     let resolved = fs::canonicalize(requested_path)
         .map_err(|error| map_write_io_error(requested_path, error))?;
     let resolved_path = path_to_string(&resolved)?;
+    let version = saved_version(&resolved_path, contents);
+    if let (Some(cache), Some((mtime_ns, size))) = (
+        version_cache,
+        verify_published_metadata(requested_path, &staged_identity, contents.len() as u64),
+    ) {
+        cache.record_verified(requested_path, mtime_ns, size, version.clone());
+    }
     let durability = sync_parent(parent);
     Ok(SaveDocumentResult::Saved {
-        version: saved_version(&resolved_path, contents),
+        version,
         durability,
     })
 }

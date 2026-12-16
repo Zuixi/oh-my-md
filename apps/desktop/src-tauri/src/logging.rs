@@ -464,7 +464,7 @@ pub fn setup_logging(app: &tauri::AppHandle, raw_settings: &str) {
 /// not exist: `LogState.dir` is empty there, and "Open Log Folder" has nothing
 /// honest to open.
 #[tauri::command]
-pub fn open_log_dir(state: tauri::State<'_, LogState>) -> Result<(), String> {
+pub async fn open_log_dir(state: tauri::State<'_, LogState>) -> Result<(), String> {
     if matches!(
         state.destination,
         LogDestination::Off | LogDestination::LevelOff
@@ -474,8 +474,11 @@ pub fn open_log_dir(state: tauri::State<'_, LogState>) -> Result<(), String> {
     if state.destination == LogDestination::Disabled {
         return Err("file logging is disabled; there is no log folder to open".to_string());
     }
-    tauri_plugin_opener::open_path(state.dir.to_string_lossy().into_owned(), None::<&str>)
-        .map_err(|e| e.to_string())
+    let dir = state.dir.to_string_lossy().into_owned();
+    crate::blocked("open log dir", move || {
+        tauri_plugin_opener::open_path(dir, None::<&str>).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Reports where logging went, for the Settings surface.
@@ -504,15 +507,25 @@ pub struct LogStateView {
 /// plugin was configured with (see [`LogState::level`]).
 pub fn log_startup_header(state: &LogState) {
     log::info!("app started {}", env!("CARGO_PKG_VERSION"));
-    log::info!(
-        "environment os={} arch={} log_level={} log_dir={:?} degraded={} destination={:?}",
-        os_info::get(),
-        std::env::consts::ARCH,
-        state.level,
-        state.dir,
-        state.degraded,
-        state.destination
-    );
+    let level = state.level;
+    if level == log::LevelFilter::Off {
+        return;
+    }
+    let dir = state.dir.clone();
+    let degraded = state.degraded;
+    let destination = state.destination;
+    // `os_info::get()` queries OS tooling/APIs; defer it off `.setup()`'s main thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        log::info!(
+            "environment os={} arch={} log_level={} log_dir={:?} degraded={} destination={:?}",
+            os_info::get(),
+            std::env::consts::ARCH,
+            level,
+            dir,
+            degraded,
+            destination
+        );
+    });
 }
 
 /// Logs the panic message, its `file:line`, and the thread, then chains to the
