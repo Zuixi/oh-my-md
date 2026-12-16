@@ -565,12 +565,12 @@ describe("block widget pipeline", () => {
       }))
       .mockResolvedValueOnce({ svg: '<svg class="omd-mermaid-svg"><text>dark-ok</text></svg>' } as never)
 
-    let measureEffects = 0
+    let measureCalls = 0
     const widget = new MermaidWidget("graph TD; A-->B", 0)
     const dom = widget.toDOM({
-      requestMeasure: () => {},
+      requestMeasure: () => { measureCalls += 1 },
       posAtDOM: () => 0,
-      dispatch: () => { measureEffects += 1 },
+      dispatch: () => {},
       focus: () => {},
     } as never)
     document.body.appendChild(dom)
@@ -586,7 +586,7 @@ describe("block widget pipeline", () => {
         expect(body.dataset.omdRender).toBe("svg")
         expect(body.textContent).toContain("dark-ok")
       })
-      expect(measureEffects).toBeGreaterThanOrEqual(1)
+      expect(measureCalls).toBeGreaterThanOrEqual(1)
     } finally {
       widget.destroy(dom)
       dom.remove()

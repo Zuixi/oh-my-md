@@ -29,7 +29,6 @@ import {
   subtractRanges,
   type RebuildRange,
 } from "./ranges"
-import { measureBlockWidget } from "./widgetMeasure"
 import { isTableSourceRevealed, revealTableSource } from "../tables/sourceReveal"
 import { editorReferenceContext } from "../semantic/references"
 import { collectOrderedListLabels } from "../lists/ordered"
@@ -48,7 +47,16 @@ export const LIVE_SEED_RADIUS_CHARS = 120_000
 // 单个 liveBuildChunk 的字符上限（2^18）：测试排空与分片驱动共用同一粒度。
 export const LIVE_BUILD_CHUNK_CHARS = 262_144
 
+/** Test/diagnostic counter: how many times `collectDecorationSpecs` ran. */
+export const liveDecorationCollectStats = {
+  calls: 0,
+  reset() {
+    this.calls = 0
+  },
+}
+
 export function collectDecorationSpecs(state: EditorState, from: number, to: number): DecoSpec[] {
+  liveDecorationCollectStats.calls += 1
   const out: DecoSpec[] = []
   const orderedLabels = new Map<number, ReadonlyMap<number, string>>()
   const labelFor = (mark: SyntaxNode): string | null => {
@@ -186,9 +194,9 @@ function rebuildRanges(tr: Transaction) {
   const ranges: RebuildRange[] = []
 
   for (const effect of tr.effects) {
-    if (effect.is(measureBlockWidget)) {
-      ranges.push(expandRange(tr.state, effect.value.pos, effect.value.pos, SELECTION_BLOCKS))
-    } else if (effect.is(revealTableSource)) {
+    // `measureBlockWidget` is intentionally a no-op here: async widgets call
+    // `view.requestMeasure()` directly instead of forcing a block re-parse.
+    if (effect.is(revealTableSource)) {
       const head = tr.newSelection.main.head
       ranges.push(expandRange(tr.state, head, head, SELECTION_BLOCKS))
     }

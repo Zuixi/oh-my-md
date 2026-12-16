@@ -3,7 +3,6 @@ import { BlockWidget } from "../blockWidget"
 import { blockWidgetRange } from "../blockSelectionOverlay"
 import { withinRenderBudget } from "../renderBudget"
 import { estimateMermaidHeightPx } from "../widgetHeights"
-import { measureBlockWidget } from "../widgetMeasure"
 import {
   clearMermaidSvgCache,
   hasMermaidPersistentCache,
@@ -376,19 +375,10 @@ export class MermaidWidget extends BlockWidget {
       labels,
       editButton,
       onDetailsToggle: () => {
-        if (view && wrap) this.notifyMeasured(view, wrap)
-        else view?.requestMeasure()
+        view?.requestMeasure()
       },
     })
     return true
-  }
-
-  private notifyMeasured(view: EditorView, wrap: HTMLElement): void {
-    view.requestMeasure()
-    if (typeof view.dispatch === "function") {
-      const pos = blockWidgetRange(this, view, wrap)?.from ?? this.pos
-      view.dispatch({ effects: measureBlockWidget.of({ pos }) })
-    }
   }
 
   protected async renderInto(el: HTMLElement): Promise<boolean> {
@@ -425,7 +415,7 @@ export class MermaidWidget extends BlockWidget {
     const cached = peekMermaidSvg(this.src, { theme })
     if (cached) {
       this.mountRenderedSvg(body, cached)
-      this.notifyMeasured(view, wrap)
+      view.requestMeasure()
       return
     }
     const signal = this.nextRenderSignal()
@@ -437,7 +427,7 @@ export class MermaidWidget extends BlockWidget {
       })
       if (!this.isActive(body) || this.currentDom !== wrap || signal.aborted) return
       this.mountRenderedSvg(body, rendered)
-      this.notifyMeasured(view, wrap)
+      view.requestMeasure()
     } catch (error) {
       if (!this.isActive(body) || this.currentDom !== wrap || signal.aborted || isMermaidAbortError(error)) {
         return
@@ -446,7 +436,7 @@ export class MermaidWidget extends BlockWidget {
       // if the block was still loading, surface the syntax error so it never hangs on the skeleton.
       if (body.dataset.omdRender !== "svg") {
         this.renderErrorFallback(body, error, view, wrap)
-        this.notifyMeasured(view, wrap)
+        view.requestMeasure()
       }
     }
   }

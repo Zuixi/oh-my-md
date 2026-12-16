@@ -3,7 +3,7 @@ import { EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import katex from "katex"
 import { editorExtensions, setBlockRenderBudget } from "../src/index"
-import { livePreviewField } from "../src/decorations/build"
+import { liveDecorationCollectStats, livePreviewField } from "../src/decorations/build"
 import { measureBlockWidget } from "../src/decorations/widgetMeasure"
 import { CodeWidget } from "../src/decorations/widgets/code"
 import { MathBlockWidget, InlineMathWidget } from "../src/decorations/widgets/math"
@@ -378,5 +378,92 @@ describe("ImageWidget measure feedback", () => {
     expect(span.textContent).toBe("broken:missing.png")
     expect(measures).toBe(1)
     parent.remove()
+  })
+})
+
+describe("BlockWidget async measure lifecycle", () => {
+  it("calls requestMeasure on cold async MathBlockWidget completion with zero dispatches or spec rebuilds", async () => {
+    vi.resetModules()
+    await import("../src/index")
+    const freshBuild = await import("../src/decorations/build")
+    const freshMath = await import("../src/decorations/widgets/math")
+
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "$$\nx+1\n$$\n\ntail",
+        selection: { anchor: 15 },
+      }),
+      parent,
+    })
+    const measureSpy = vi.spyOn(view, "requestMeasure")
+    const dispatchSpy = vi.spyOn(view, "dispatch")
+    freshBuild.liveDecorationCollectStats.reset()
+    try {
+      const widget = new freshMath.MathBlockWidget("$$\ncold_async_check\n$$", 0)
+      const dom = widget.toDOM(view)
+      parent.appendChild(dom)
+      await until(() => bodyOf(dom).dataset.omdRender === "katex")
+      expect(measureSpy).toHaveBeenCalled()
+      expect(dispatchSpy).not.toHaveBeenCalled()
+      expect(freshBuild.liveDecorationCollectStats.calls).toBe(0)
+      widget.destroy(dom)
+      dom.remove()
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("calls requestMeasure on async MermaidWidget completion and theme re-render with zero dispatches or spec rebuilds", async () => {
+    vi.resetModules()
+    const mockRender = vi.fn(async (id: string, src: string) => ({
+      svg: `<svg id="${id}" class="omd-mermaid-svg" viewBox="0 0 200 100"><text>${src}</text></svg>`,
+    }))
+    vi.doMock("mermaid", () => ({
+      default: { initialize: vi.fn(), render: mockRender },
+    }))
+    await import("../src/index")
+    const freshBuild = await import("../src/decorations/build")
+    const freshMermaid = await import("../src/decorations/widgets/mermaid")
+
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "```mermaid\ngraph TD; A-->B\n```\n\ntail",
+        selection: { anchor: 34 },
+      }),
+      parent,
+    })
+    const measureSpy = vi.spyOn(view, "requestMeasure")
+    const dispatchSpy = vi.spyOn(view, "dispatch")
+    freshBuild.liveDecorationCollectStats.reset()
+    try {
+      const widget = new freshMermaid.MermaidWidget("graph TD; A-->B", 0)
+      const dom = widget.toDOM(view)
+      parent.appendChild(dom)
+      await until(() => bodyOf(dom).dataset.omdRender === "svg")
+      const measuresAfterInitial = measureSpy.mock.calls.length
+      expect(measuresAfterInitial).toBeGreaterThanOrEqual(1)
+      expect(dispatchSpy).not.toHaveBeenCalled()
+      expect(freshBuild.liveDecorationCollectStats.calls).toBe(0)
+
+      document.documentElement.dataset.theme = "dark"
+      await until(() => mockRender.mock.calls.length >= 2)
+      await tick(20)
+      expect(measureSpy.mock.calls.length).toBeGreaterThan(measuresAfterInitial)
+      expect(dispatchSpy).not.toHaveBeenCalled()
+      expect(freshBuild.liveDecorationCollectStats.calls).toBe(0)
+
+      widget.destroy(dom)
+      dom.remove()
+    } finally {
+      document.documentElement.removeAttribute("data-theme")
+      vi.doUnmock("mermaid")
+      view.destroy()
+      parent.remove()
+    }
   })
 })
