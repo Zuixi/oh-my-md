@@ -58,7 +58,8 @@ test("generates all four WinGet manifests with expected URL, uppercase SHA256, a
 
   assert.match(installerYaml, /InstallerType: nullsoft/)
   assert.match(installerYaml, /Scope: user/)
-  assert.match(installerYaml, /SilentWithProgress: \/P/)
+  assert.doesNotMatch(installerYaml, /InstallerSwitches:/)
+  assert.doesNotMatch(installerYaml, /SilentWithProgress:/)
   assert.match(installerYaml, /InstallerReturnCode: 1603/)
   assert.match(installerYaml, /ReturnResponse: custom/)
   assert.match(installerYaml, /ReturnResponseUrl: https:\/\/github\.com\/Zuixi\/oh-my-md\/blob\/main\/docs\/guides\/windows-installer\.md/)
@@ -86,7 +87,7 @@ test("rejects invalid version, sha256, or release date", () => {
     sha256: SAMPLE_SHA,
     releaseDate: "2026-11-25",
     productName: "oh-my-md",
-    publisher: "oh-my-md Contributors",
+    publisher: "Qing Zee",
     shortDescription: "Fast, source-faithful Markdown editor",
   }
 

@@ -97,11 +97,16 @@ https://github.com/Zuixi/oh-my-md/releases/download/v<版本>/oh-my-md_<版本>_
 
 **已发布 Release 的资产字节永不替换。** 任何修复都以新版本号发新 Release。原因：winget manifest 与 `SHA256SUMS.txt` 都钉住资产哈希，替换字节会让所有已分发渠道的校验静默失败。
 
-## 待办：代码签名与 publisher 字段
+## 安装包作者与版权元数据
 
-当前包未签名（SmartScreen 会警告）。签名落地时注意：`bundle.publisher`（当前沿用 identifier 派生的默认值 `ohmy`，同时作为注册表 Publisher 与 MSI 卸载匹配键）**必须与签名证书 subject 校准后再改**——单独改 publisher 会破坏对存量安装（含 MSI 残留检测、内置 WixMode 迁移）的匹配。改动时需一并提供存量迁移方案。
+`bundle.publisher` 现在是作者名 `Qing Zee`，同时写入 NSIS 的 ARP `Publisher`、MSI 的 `Manufacturer` 与卸载匹配键；`bundle.copyright` 进入 exe 的 `LegalCopyright`；`homepage`、`license`、`longDescription` 供安装器、AppImage 与 desktop 元数据使用。TS（`apps/desktop/src/constants.ts`）、Rust（`src-tauri/src/build_info.rs`）与 `tauri.conf.json` 三处的作者/版权字符串由 `apps/desktop/test/crossLayerConstants.test.ts` 强制一致，改名时一次改三处即可。
+
+**NSIS 与 MSI 的升级标识不依赖 publisher**：NSIS 的卸载键是 `...\Uninstall\<productName>`，MSI 的 `UpgradeCode` 由 productName 派生，因此后续再改 publisher 不会破坏同格式升级。唯一例外是**跨格式的 MSI 残留检测**：Tauri 内置的 WixMode 迁移页按 `DisplayName + Publisher` 精确匹配，publisher 一旦改名就看不到旧值注册的 MSI。为此 `windows/installer-text.nsh` 的 `NSIS_HOOK_PREINSTALL` 额外扫描 `OMD_LEGACY_PUBLISHER`（`oh-my-md Contributors`），并保留旧的静默 1603 保护。再次改名 publisher 时必须把当前值加入 `NSIS_HOOK_PREINSTALL` 的遗留匹配，否则旧 MSI 会被当成新安装并排安装。
+
+当前包未签名（SmartScreen 会警告）。签名落地时，`bundle.publisher` 还应与签名证书 subject 校准；改动仍遵循上面的遗留匹配规则。
 
 ## 已知行为（非 bug）
 
 - passive 应用内更新在"NSIS + MSI 双装"机器上会先弹 msiexec 卸载向导 + UAC，然后完成升级——一次性，之后收敛为单安装
 - 静默安装遇 MSI 残留直接失败（1603），不做静默迁移——跨格式迁移必须人工跑一次向导
+- 用 `oh-my-md Contributors` 时期的 MSI 安装的用户：内置迁移页匹配不到旧 Publisher，安装向导会在写入文件前提示先从「设置 → 应用」卸载旧 MSI，再重新运行安装程序

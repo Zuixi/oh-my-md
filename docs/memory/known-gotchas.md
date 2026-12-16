@@ -337,6 +337,10 @@ Related traps in the same generator:
 
 Regenerate from `apps/desktop/app-icon.png` with `scripts/generate-installer-images.sh` after changing the master icon. `installerIcon` stays the `.ico` for the exe/setup file icon only — it is not the wizard header bitmap.
 
+### `installerHooks` are included before `MUI_LANGUAGE`
+
+Tauri inserts `bundle.windows.nsis.installerHooks` near the top of the generated script, while `!insertmacro MUI_LANGUAGE` runs much later (the hook must be able to define `MUI_*PAGE_*` macros). At hook-include time no language is selected yet, so `LangString X ${LANG_ENGLISH} …` / `${LANG_SIMPCHINESE}` are "not a valid language id" and **both** entries collapse into language 1033, last one winning: makensis warns `7025` + `6030` ("set multiple times for 1033") and `6040` ("not set in language table of language SimpChinese"). Reproduce with a compile-only harness (include the hook, then insert the languages) or read the build log; a green installer build does not prove the localized text is right. Rule: a hook that needs locale-specific copy gets it from the template's language files or emits a bilingual inline string; verify new `LangString`s in the build warnings, and do not add them to `installer-text.nsh` before `MUI_LANGUAGE`.
+
 ## CM keymap tests under happy-dom: `Mod` means Ctrl, not Cmd
 
 happy-dom reports `navigator.platform` as `"X11; Darwin arm64"` — it does not contain "Mac", so `@codemirror/keymap`'s platform detection resolves `Mod` to **Ctrl** in the test environment even when the host is macOS. Tests that dispatch keymap-bound keys (e.g. popup inner-editor `Mod-z` undo in `packages/engine/test/mathPopup.test.ts`) must mirror the detection instead of hardcoding `metaKey`:

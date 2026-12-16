@@ -2,6 +2,14 @@
   "name": "oh-my-md",
   "private": true,
   "version": "0.1.10",
+  "description": "Cross-platform Markdown editor with CodeMirror 6 live preview",
+  "author": "Qing Zee (https://github.com/Zuixi)",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/Zuixi/oh-my-md",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Zuixi/oh-my-md.git"
+  },
   "packageManager": "pnpm@11.22.0",
   "scripts": {
     "dev": "node scripts/task.mjs dev",

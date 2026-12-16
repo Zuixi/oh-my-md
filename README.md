@@ -201,4 +201,4 @@ Built on excellent open source: [CodeMirror 6](https://codemirror.net/) and [Lez
 
 ## License
 
-[Apache-2.0](./LICENSE)
+[Apache-2.0](./LICENSE) © 2026 [Qing Zee](https://github.com/Zuixi) and the oh-my-md contributors

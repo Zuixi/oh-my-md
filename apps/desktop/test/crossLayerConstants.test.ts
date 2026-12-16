@@ -4,7 +4,12 @@ import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
 import {
   ASSETS_DIR_NAME,
+  AUTHOR_NAME,
+  AUTHOR_URL,
   CONTENT_MAX_WIDTH,
+  COPYRIGHT_HOLDER,
+  COPYRIGHT_NOTICE,
+  LICENSE_NAME,
   LARGE_DOC_LINES,
   LOG_FRONTEND_BUDGET_PER_SEC,
   LOG_ERROR_BUDGET_PER_SEC,
@@ -18,6 +23,7 @@ import {
   LOGGING_GENERATION_SETTINGS_KEY,
   PROJECT_URL,
   RELEASES_URL,
+  REPO_OWNER,
   REPO_SLUG,
   TROUBLESHOOTING_URL,
   ISSUES_URL,
@@ -72,6 +78,7 @@ import {
 
 const LIB_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/lib.rs"), "utf8")
 const MENU_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/menu.rs"), "utf8")
+const BUILD_INFO_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/build_info.rs"), "utf8")
 const PASTE_ASSETS_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/paste_assets.rs"), "utf8")
 const WORKSPACE_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/workspace.rs"), "utf8")
 const DOCUMENTS_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/documents.rs"), "utf8")
@@ -359,6 +366,39 @@ describe("user-facing URLs", () => {
   it("points the guide at a file the repository actually has", () => {
     // The URL is the shipped contract; this keeps the local path honest too.
     expect(existsSync(resolve(process.cwd(), "../../docs/guides/troubleshooting.md"))).toBe(true)
+  })
+})
+
+// The author identity is stamped into Windows installer metadata (ARP
+// Publisher, exe LegalCopyright), the macOS About panel, and the in-app About
+// dialog. Four copies exist because tauri.conf.json, Rust, and TS cannot share
+// a module; this guard makes a rename fail loudly instead of shipping a mix of
+// old and new names.
+describe("author identity", () => {
+  const CONF = JSON.parse(readFileSync(
+    resolve(process.cwd(), "src-tauri/tauri.conf.json"),
+    "utf8",
+  )) as {
+    bundle: { publisher: string; copyright: string; homepage: string; license: string }
+  }
+
+  it("keeps the bundle metadata on the same author and copyright", () => {
+    expect(AUTHOR_URL).toBe(`https://github.com/${REPO_OWNER}`)
+    expect(CONF.bundle.publisher).toBe(AUTHOR_NAME)
+    expect(CONF.bundle.copyright).toBe(`Copyright ${COPYRIGHT_NOTICE}`)
+    expect(CONF.bundle.copyright).toContain(COPYRIGHT_HOLDER)
+    expect(CONF.bundle.homepage).toBe(PROJECT_URL)
+    expect(CONF.bundle.license).toBe(LICENSE_NAME)
+  })
+
+  it("keeps the native About constants in sync with TypeScript", () => {
+    expect(BUILD_INFO_RS).toContain(`pub const AUTHOR_NAME: &str = "${AUTHOR_NAME}";`)
+    expect(BUILD_INFO_RS).toContain(
+      `pub const COPYRIGHT_HOLDER: &str = "${COPYRIGHT_HOLDER}";`,
+    )
+    expect(BUILD_INFO_RS).toContain(`pub const LICENSE_NAME: &str = "${LICENSE_NAME}";`)
+    expect(MENU_RS).toContain("crate::build_info::copyright_line()")
+    expect(MENU_RS).toContain("crate::build_info::AUTHOR_NAME")
   })
 })
 

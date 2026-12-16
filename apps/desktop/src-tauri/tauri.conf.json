@@ -30,9 +30,13 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "publisher": "oh-my-md Contributors",
+    "publisher": "Qing Zee",
+    "copyright": "Copyright © 2026 Qing Zee and the oh-my-md contributors",
+    "homepage": "https://github.com/Zuixi/oh-my-md",
+    "license": "Apache-2.0",
     "category": "DeveloperTool",
     "shortDescription": "Fast, source-faithful Markdown editor",
+    "longDescription": "A free, local-first, source-faithful Markdown editor with live preview, in-cell table editing, KaTeX math, Mermaid diagrams, and native HTML/PDF/PNG export.",
     "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",

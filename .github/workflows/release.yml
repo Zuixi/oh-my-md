@@ -296,7 +296,7 @@ jobs:
 
             ## Upgrading from an MSI install?
 
-            Download and run the `-setup.exe` once — the wizard guides you through removing the old MSI installation. If your desktop shows two shortcuts afterwards, delete the older one. Silent installs (`/S`) refuse to run while an MSI installation is present (exit code 1603).
+            MSI installs from releases that still used the old publisher must be removed first: uninstall oh-my-md from Settings → Apps, then run the `-setup.exe`. The installer detects that MSI before writing any file and asks you to do this (silent installs exit with code 1603). Newer MSI installs are still detected and migrated by the wizard.
 
           files: release-assets/*
           fail_on_unmatched_files: true
