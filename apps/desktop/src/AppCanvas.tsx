@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react"
 import type { EditorView } from "@codemirror/view"
 import { ConflictSaveRegion } from "./ConflictSaveRegion"
 import { FindBarHost } from "./FindBarHost"
@@ -56,6 +57,30 @@ export function AppCanvas(props: {
   readonly getLocalContents: () => string
 }) {
   const { store } = props
+  const registryRef = useRef(props.registry)
+  const prevRegistryRef = useRef(props.registry)
+  const hostRefCallbacksRef = useRef(new Map<number, (el: HTMLDivElement | null) => void>())
+  if (prevRegistryRef.current !== props.registry) {
+    prevRegistryRef.current = props.registry
+    registryRef.current = props.registry
+    hostRefCallbacksRef.current.clear()
+  }
+  useEffect(() => {
+    const activeIds = new Set(props.tabs.map(tab => tab.id))
+    const callbacks = hostRefCallbacksRef.current
+    for (const id of callbacks.keys()) {
+      if (!activeIds.has(id)) callbacks.delete(id)
+    }
+  }, [props.tabs])
+  const hostRefFor = (tabId: number): ((el: HTMLDivElement | null) => void) => {
+    const callbacks = hostRefCallbacksRef.current
+    let callback = callbacks.get(tabId)
+    if (!callback) {
+      callback = (el: HTMLDivElement | null) => registryRef.current.bindHost(tabId, el)
+      callbacks.set(tabId, callback)
+    }
+    return callback
+  }
   return (
     <div className="editor-canvas">
       <ConflictSaveRegion
@@ -127,7 +152,7 @@ export function AppCanvas(props: {
             key={tab.id}
             className="editor-host"
             hidden={tab.id !== props.activeTabId}
-            ref={el => props.registry.bindHost(tab.id, el)}
+            ref={hostRefFor(tab.id)}
           />
         ))}
       </div>

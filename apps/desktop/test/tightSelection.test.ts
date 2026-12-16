@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
-import { EditorState } from "@codemirror/state"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { EditorSelection, EditorState } from "@codemirror/state"
 import type { Extension, Line } from "@codemirror/state"
 import { BlockType, Direction, EditorView } from "@codemirror/view"
 import {
@@ -749,6 +749,21 @@ describe("tightSelection geometry (fake view)", () => {
     expect(view.dom.querySelector(".cm-layer.cm-selectionLayer")).toBeTruthy()
     expect(view.dom.querySelector(".cm-layer.cm-cursorLayer")).toBeTruthy()
     view.destroy()
+  })
+
+  it("reads .cm-line querySelector and getComputedStyle once per call across ranges", () => {
+    const view = makeFakeView({ doc: "alpha\nbeta\ngamma", anchor: 0, head: 3 })
+    const querySpy = vi.spyOn(view.contentDOM, "querySelector")
+    const styleSpy = vi.fn(window.getComputedStyle)
+    window.getComputedStyle = styleSpy as unknown as typeof window.getComputedStyle
+    const selection = EditorSelection.create([
+      EditorSelection.range(0, 3), EditorSelection.range(6, 9), EditorSelection.range(11, 15),
+    ])
+    const extensions = [EditorState.allowMultipleSelections.of(true)]
+    Object.assign(view, { state: EditorState.create({ doc: "alpha\nbeta\ngamma", selection, extensions }) })
+    expect(tightSelectionMarkers(view)).toHaveLength(3)
+    expect(querySpy).toHaveBeenCalledTimes(1)
+    expect(styleSpy).toHaveBeenCalledTimes(2)
   })
 })
 

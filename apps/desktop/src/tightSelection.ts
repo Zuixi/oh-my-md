@@ -113,6 +113,7 @@ function markersForRange(
   view: EditorView,
   className: string,
   range: SelectionRange,
+  metrics?: ContentMetrics,
 ): RectangleMarker[] {
   if (range.empty) {
     let pos = view.coordsAtPos(range.head, range.assoc || 1)
@@ -122,8 +123,39 @@ function markersForRange(
     return [new RectangleMarker(className, pos.left - base.left, pos.top - base.top, null, pos.bottom - pos.top)]
   }
   else {
-    return tightRectanglesForRange(view, className, range)
+    return tightRectanglesForRange(view, className, range, metrics)
   }
+}
+
+interface ContentMetrics {
+  readonly base: { readonly left: number; readonly top: number }
+  readonly docTop: number
+  readonly leftSide: number
+  readonly rightSide: number
+}
+
+function readContentMetrics(view: EditorView): ContentMetrics {
+  const content = view.contentDOM
+  const contentRect = content.getBoundingClientRect()
+  const base = getBase(view)
+  // The origin of every BlockInfo coordinate. NOT contentRect.top: that is the
+  // content border box, which sits `padding-top` above the first line box.
+  const docTop = view.documentTop
+  const lineElt = content.querySelector(
+    '.cm-line:not(.omd-li):not(.omd-quote-in-li):not([class*="omd-blockquote"])',
+  )
+  const lineStyle = lineElt && window.getComputedStyle(lineElt)
+  // Modification D: contentRect is the border box, so the content's own
+  // horizontal padding has to be added back to reach the text column. Upstream
+  // omits it because stock `.cm-content` has no horizontal padding; this
+  // editor's theme sets 24px, which used to make every fully-selected row
+  // overhang the text on the left. Typora keeps that edge flush with the text.
+  const contentStyle = window.getComputedStyle(content)
+  const leftSide = contentRect.left + (parseInt(contentStyle.paddingLeft) || 0) +
+    (lineStyle ? parseInt(lineStyle.paddingLeft) + Math.min(0, parseInt(lineStyle.textIndent)) : 0)
+  const rightSide = contentRect.right - (parseInt(contentStyle.paddingRight) || 0) -
+    (lineStyle ? parseInt(lineStyle.paddingRight) : 0)
+  return { base, docTop, leftSide, rightSide }
 }
 
 function getBase(view: EditorView) {
@@ -191,29 +223,13 @@ function tightRectanglesForRange(
   view: EditorView,
   className: string,
   range: SelectionRange,
+  metrics?: ContentMetrics,
 ): RectangleMarker[] {
   if (range.to <= view.viewport.from || range.from >= view.viewport.to)
     return []
   let from = Math.max(range.from, view.viewport.from), to = Math.min(range.to, view.viewport.to)
   let ltr = view.textDirection == Direction.LTR
-  let content = view.contentDOM, contentRect = content.getBoundingClientRect(), base = getBase(view)
-  // The origin of every BlockInfo coordinate. NOT contentRect.top: that is the
-  // content border box, which sits `padding-top` above the first line box.
-  let docTop = view.documentTop
-  let lineElt = content.querySelector(
-    '.cm-line:not(.omd-li):not(.omd-quote-in-li):not([class*="omd-blockquote"])',
-  )
-  let lineStyle = lineElt && window.getComputedStyle(lineElt)
-  // Modification D: contentRect is the border box, so the content's own
-  // horizontal padding has to be added back to reach the text column. Upstream
-  // omits it because stock `.cm-content` has no horizontal padding; this
-  // editor's theme sets 24px, which used to make every fully-selected row
-  // overhang the text on the left. Typora keeps that edge flush with the text.
-  let contentStyle = window.getComputedStyle(content)
-  let leftSide = contentRect.left + (parseInt(contentStyle.paddingLeft) || 0) +
-    (lineStyle ? parseInt(lineStyle.paddingLeft) + Math.min(0, parseInt(lineStyle.textIndent)) : 0)
-  let rightSide = contentRect.right - (parseInt(contentStyle.paddingRight) || 0) -
-    (lineStyle ? parseInt(lineStyle.paddingRight) : 0)
+  let { base, docTop, leftSide, rightSide } = metrics ?? readContentMetrics(view)
   let startBlock = blockAt(view, from, 1), endBlock = blockAt(view, to, -1)
   let visualStart: VisualLine | null = startBlock.type == BlockType.Text ? wholeBlock(startBlock) : null
   let visualEnd: VisualLine | null = endBlock.type == BlockType.Text ? wholeBlock(endBlock) : null
@@ -451,9 +467,11 @@ function setBlinkRate(state: EditorState, dom: HTMLElement) {
 
 export function tightSelectionMarkers(view: EditorView): RectangleMarker[] {
   let markers: RectangleMarker[] = [], { ranges } = view.state.selection
+  let metrics: ContentMetrics | undefined
   for (let r of ranges)
-    if (!r.empty) {
-      for (let marker of markersForRange(view, "cm-selectionBackground", r))
+    if (!r.empty && r.to > view.viewport.from && r.from < view.viewport.to) {
+      metrics ??= readContentMetrics(view)
+      for (let marker of markersForRange(view, "cm-selectionBackground", r, metrics))
         markers.push(marker)
     }
   return markers

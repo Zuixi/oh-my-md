@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject, type UIEvent } from "react"
-import { ROW_HEIGHT, visibleRowRange, type VisibleRow } from "./fileTreeState"
+import { ROW_HEIGHT, visibleRowRange, type RowWindow, type VisibleRow } from "./fileTreeState"
 import { samePath } from "./workspace"
 import { findTreeRow } from "./FileTreeRow"
 
@@ -41,11 +41,32 @@ export interface FileTreeScroll {
 export function useFileTreeScroll(options: FileTreeScrollOptions): FileTreeScroll {
   const { rows, activePath, draftIndex, editToken, revealRef } = options
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const [scrollTop, setScrollTop] = useState(0)
+  const scrollTopRef = useRef(0)
   const [viewportH, setViewportH] = useState(0)
+  const rowCount = rows.length + (draftIndex >= 0 ? 1 : 0)
+  const [rowWindow, setRowWindow] = useState<RowWindow>(() =>
+    visibleRowRange(rowCount, viewportH, scrollTopRef.current),
+  )
+  const rowWindowRef = useRef(rowWindow)
+  rowWindowRef.current = rowWindow
+  const nextWindow = visibleRowRange(rowCount, viewportH, scrollTopRef.current)
+  if (nextWindow.start !== rowWindow.start || nextWindow.end !== rowWindow.end) {
+    rowWindowRef.current = nextWindow
+    setRowWindow(nextWindow)
+  }
   // Arrow-key focus needs the virtual window to render the target row first.
   const focusRequestRef = useRef<string | null>(null)
   const [focusRequestId, setFocusRequestId] = useState(0)
+
+  const commitScrollTop = (nextScrollTop: number) => {
+    scrollTopRef.current = nextScrollTop
+    const next = visibleRowRange(rowCount, viewportH, nextScrollTop)
+    if (next.start === rowWindowRef.current.start && next.end === rowWindowRef.current.end) {
+      return
+    }
+    rowWindowRef.current = next
+    setRowWindow(next)
+  }
 
   useEffect(() => {
     const el = scrollRef.current
@@ -68,7 +89,7 @@ export function useFileTreeScroll(options: FileTreeScrollOptions): FileTreeScrol
     }
     // Keep the React window in step even when the browser suppresses the event
     // (a programmatic scroll that did not move).
-    setScrollTop(el.scrollTop)
+    commitScrollTop(el.scrollTop)
   }
 
   const requestRowFocus = (path: string) => {
@@ -85,7 +106,7 @@ export function useFileTreeScroll(options: FileTreeScrollOptions): FileTreeScrol
     if (!row) return
     focusRequestRef.current = null
     row.focus({ preventScroll: true })
-  }, [focusRequestId, scrollTop, viewportH, rows])
+  }, [focusRequestId, rowWindow, viewportH, rows])
 
   // Keep the active file visible. Runs again once rows arrive after an
   // auto-reveal expansion; the per-path guard stops it from fighting the user.
@@ -118,19 +139,19 @@ export function useFileTreeScroll(options: FileTreeScrollOptions): FileTreeScrol
     if (row) {
       if (rowTop < el.scrollTop) {
         el.scrollTop = rowTop
-        setScrollTop(rowTop)
+        commitScrollTop(rowTop)
       } else if (rowBottom > el.scrollTop + el.clientHeight) {
         el.scrollTop = rowTop
-        setScrollTop(rowTop)
+        commitScrollTop(rowTop)
       }
       if (reveal.focus) row.focus({ preventScroll: true })
       revealRef.current = null
       return
     }
     // Not in the rendered window yet: scroll and let the state update render it.
-    if (scrollTop !== rowTop) {
+    if (scrollTopRef.current !== rowTop) {
       el.scrollTop = rowTop
-      setScrollTop(rowTop)
+      commitScrollTop(rowTop)
     } else {
       // Already at the target offset but not rendered: never leave a stale
       // request that would steal focus after an unrelated scroll.
@@ -139,7 +160,7 @@ export function useFileTreeScroll(options: FileTreeScrollOptions): FileTreeScrol
     // `editToken` is a trigger, not a read: the committed rows and the create
     // callback can land in either order, and closing the session must give
     // the reveal effect one more pass even when rows already matched.
-  }, [rows, scrollTop, editToken, revealRef])
+  }, [rows, rowWindow, editToken, revealRef])
 
   // A draft appended after a long folder's children can start outside the
   // virtual window. The row below stays mounted anyway (so the input keeps
@@ -151,24 +172,21 @@ export function useFileTreeScroll(options: FileTreeScrollOptions): FileTreeScrol
     const rowBottom = rowTop + ROW_HEIGHT
     if (rowTop < el.scrollTop) {
       el.scrollTop = rowTop
-      setScrollTop(rowTop)
+      commitScrollTop(rowTop)
     } else if (el.clientHeight > 0 && rowBottom > el.scrollTop + el.clientHeight) {
       const next = rowBottom - el.clientHeight
       el.scrollTop = next
-      setScrollTop(next)
+      commitScrollTop(next)
     }
   }, [draftIndex, editToken])
-
-  const rowCount = rows.length + (draftIndex >= 0 ? 1 : 0)
-  const { start, end } = visibleRowRange(rowCount, viewportH, scrollTop)
 
   return {
     scrollRef,
     rowCount,
-    windowStart: start,
-    windowEnd: end,
+    windowStart: nextWindow.start,
+    windowEnd: nextWindow.end,
     revealRow,
     requestRowFocus,
-    handleScroll: event => setScrollTop(event.currentTarget.scrollTop),
+    handleScroll: event => commitScrollTop(event.currentTarget.scrollTop),
   }
 }

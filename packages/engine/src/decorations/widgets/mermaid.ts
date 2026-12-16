@@ -51,6 +51,16 @@ export {
 const RENDER_DEBOUNCE_MS = 32
 const NATIVE_CONTROL_SELECTOR = "details, summary, .omd-mermaid-state-action, .omd-mermaid-toolbar"
 
+function syncMermaidChromeClasses(wrap: HTMLElement | null | undefined): void {
+  if (!wrap) return
+  const toolbar = wrap.querySelector<HTMLElement>(".omd-mermaid-toolbar")
+  wrap.classList.toggle("omd-mermaid-toolbar-open", Boolean(toolbar && !toolbar.hidden))
+  wrap.classList.toggle(
+    "omd-mermaid-has-state-action",
+    wrap.querySelector(".omd-mermaid-state-action") !== null,
+  )
+}
+
 interface ScrollerVisibilityTracker {
   readonly observer: IntersectionObserver
   readonly visible: WeakMap<Element, boolean>
@@ -250,10 +260,12 @@ export class MermaidWidget extends BlockWidget {
     this.unsubTheme?.()
     this.unsubFont?.()
     if (!this.src.trim()) {
+      syncMermaidChromeClasses(wrap)
       this.unsubTheme = null
       this.unsubFont = null
       return wrap
     }
+    syncMermaidChromeClasses(wrap)
     this.untrackVisibility = trackWidgetVisibility(view.scrollDOM, wrap)
     if (body?.dataset.omdRender === "loading" && !hasMermaidPersistentCache()) {
       warmupMermaid({ immediate: withinRenderBudget(view, this.pos) })
@@ -327,6 +339,7 @@ export class MermaidWidget extends BlockWidget {
     body.dataset.omdRender = "svg"
     delete body.dataset.omdErrorKind
     syncMermaidToolbarVisibility(body)
+    syncMermaidChromeClasses(body.parentElement)
   }
 
   protected override renderPlaceholder(
@@ -378,6 +391,7 @@ export class MermaidWidget extends BlockWidget {
         view?.requestMeasure()
       },
     })
+    syncMermaidChromeClasses(wrap ?? el.parentElement)
     return true
   }
 

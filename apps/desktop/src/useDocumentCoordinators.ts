@@ -9,7 +9,7 @@
  * decides where they appear on screen.
  */
 import {
-  useMemo, useRef, type Dispatch, type MutableRefObject, type RefObject,
+  useCallback, useMemo, useRef, type Dispatch, type MutableRefObject, type RefObject,
   type SetStateAction,
 } from "react"
 import type { Text } from "@codemirror/state"
@@ -48,6 +48,15 @@ import { useSnapshotHistory } from "./useSnapshotHistory"
 
 /** Workspace search debounce; the scan reads every Markdown file. */
 const SEARCH_DEBOUNCE_MS = 200
+
+function refProxy<T extends object>(ref: { readonly current: T }): T {
+  return new Proxy({} as T, {
+    get(_target, prop) {
+      const value = Reflect.get(ref.current, prop)
+      return typeof value === "function" ? value.bind(ref.current) : value
+    },
+  })
+}
 
 export interface DocumentCoordinatorsHost {
   readonly services: DesktopServices
@@ -110,7 +119,7 @@ export interface DocumentCoordinatorsHost {
   readonly setAboutOpen: Dispatch<SetStateAction<boolean>>
   readonly setOpeningLabel: (label: string | null) => void
   readonly setOpeningProgress: (progress: { bytesRead: number; byteLength: number } | null) => void
-  readonly setQuickOpenState: (state: import("./documentOpen").QuickOpenState) => void
+  readonly setQuickOpenState: Dispatch<SetStateAction<import("./documentOpen").QuickOpenState>>
   readonly clearRecents: () => void
 }
 
@@ -142,87 +151,118 @@ export function useDocumentCoordinators(
 ): DocumentCoordinators {
   const {
     services, store, registry, views, tabs, recoveryWriter, documentScaleRegistry,
-    tabSaveQueues, tabById,
+    tabSaveQueues,
   } = host
+  const hostRef = useRef(host)
+  hostRef.current = host
 
   const search = useWorkspaceSearch({
     folder: host.folder,
     search: services.searchMarkdown,
-    reportError: error => services.reportError(errorMessage(host.t("error.searchFailed"), error)),
+    reportError: error => hostRef.current.services.reportError(
+      errorMessage(hostRef.current.t("error.searchFailed"), error),
+    ),
     debounceMs: SEARCH_DEBOUNCE_MS,
   })
+  const searchRef = useRef(search)
+  searchRef.current = search
+
   const findReplace = useFindReplace({
-    getView: () => registry.getActiveView(),
-    getDoc: () => store.getTabDoc(store.getWorkspace().activeId),
-    isActiveSafeMode: host.isActiveSafeMode,
-    onNotice: host.showTransientStatus,
+    getView: () => hostRef.current.registry.getActiveView(),
+    getDoc: () => hostRef.current.store.getTabDoc(hostRef.current.store.getWorkspace().activeId),
+    isActiveSafeMode: () => hostRef.current.isActiveSafeMode(),
+    onNotice: message => hostRef.current.showTransientStatus(message),
   })
+  const findReplaceRef = useRef(findReplace)
+  findReplaceRef.current = findReplace
+
   const history = useSnapshotHistory({
     services,
     store,
     t: host.t,
     newTab: tabs.newTab,
     restoreTabContents: (tabId, contents) => {
-      const tab = tabById(tabId)
+      const tab = hostRef.current.tabById(tabId)
       if (!tab) return false
-      return host.resetTabDocumentRef.current(tab, contents)
+      return hostRef.current.resetTabDocumentRef.current(tab, contents)
     },
     activateTab: tabs.activateTab,
     showTransientStatus: host.showTransientStatus,
-    isMounted: () => host.mountedRef.current,
+    isMounted: () => hostRef.current.mountedRef.current,
   })
+  const historyRef = useRef(history)
+  historyRef.current = history
 
-  const flushedContents = (tabId: number): string => {
-    if (views.materializer.hasPending(tabId)) views.materializer.flush()
-    return store.getTabDoc(tabId)
-  }
+  const flushedContents = useCallback((tabId: number): string => {
+    const current = hostRef.current
+    if (current.views.materializer.hasPending(tabId)) current.views.materializer.flush()
+    return current.store.getTabDoc(tabId)
+  }, [])
 
   const conflictSave = useConflictSaveBinding({
     services,
-    getTab: tabById,
+    getTab: tabId => hostRef.current.tabById(tabId),
     getContents: flushedContents,
-    getSaveStates: () => store.getSaveStateByTab(),
-    commitSaveState: host.commitSaveState,
-    saveFile: (...args) => host.saveFileRef.current(...args),
-    saveCopy: tabId => host.saveCopyRef.current(tabId),
-    resetTabDocument: (session, contents) => host.resetTabDocumentRef.current(session, contents),
-    requestCloseTab: id => host.requestCloseTabRef.current(id),
-    showTransientStatus: host.showTransientStatus,
+    getSaveStates: () => hostRef.current.store.getSaveStateByTab(),
+    commitSaveState: next => hostRef.current.commitSaveState(next),
+    saveFile: (...args) => hostRef.current.saveFileRef.current(...args),
+    saveCopy: tabId => hostRef.current.saveCopyRef.current(tabId),
+    resetTabDocument: (session, contents) => hostRef.current.resetTabDocumentRef.current(session, contents),
+    requestCloseTab: id => hostRef.current.requestCloseTabRef.current(id),
+    showTransientStatus: message => hostRef.current.showTransientStatus(message),
   })
+  const conflictSaveRef = useRef(conflictSave)
+  conflictSaveRef.current = conflictSave
 
-  const { saveFile, saveCopy, pollFileTabs } = createDocumentSaveAppBridge({
+  const saveBridge = useMemo(() => createDocumentSaveAppBridge({
     services,
-    pollReadFailures: host.pollReadFailures,
+    pollReadFailures: hostRef.current.pollReadFailures,
     tabSaveQueues,
-    operationSeq: host.operationSeq,
-    isOpening: () => host.openingRef.current,
-    getTab: tabById,
+    operationSeq: hostRef.current.operationSeq,
+    isOpening: () => hostRef.current.openingRef.current,
+    getTab: tabId => hostRef.current.tabById(tabId),
     getView: tabId => registry.getView(tabId),
     getContents: flushedContents,
     getNormalization: () => store.getNormalizationByTab(),
-    setNormalization: host.commitNormalization,
+    setNormalization: next => hostRef.current.commitNormalization(next),
     getWorkspace: () => store.getWorkspace(),
-    setWorkspace: host.commitWorkspace,
+    setWorkspace: next => hostRef.current.commitWorkspace(next),
     getViews: () => registry.views(),
     getSaveStates: () => store.getSaveStateByTab(),
-    setSaveStates: host.commitSaveState,
-    revealFolder: host.revealFolder,
-    rememberRecent: host.rememberRecent,
-    onSaved: path => { snapshotAfterSave(services, path) },
+    setSaveStates: next => hostRef.current.commitSaveState(next),
+    revealFolder: path => hostRef.current.revealFolder(path),
+    rememberRecent: path => hostRef.current.rememberRecent(path),
+    onSaved: path => { snapshotAfterSave(hostRef.current.services, path) },
     onSavedAs: path => {
-      services.notifySuccess?.(host.t("notify.saveAsCompleted", { name: baseName(path) }))
+      const current = hostRef.current
+      current.services.notifySuccess?.(current.t("notify.saveAsCompleted", { name: baseName(path) }))
     },
     syncDoc: views.syncDoc,
-    clearRecovery: key => { void clearRecoveryRecord(services, key) },
+    clearRecovery: key => { void clearRecoveryRecord(hostRef.current.services, key) },
     cancelPendingRecovery: createPendingRecoveryCanceller({
-      forget: tabId => recoveryWriter.forget(tabId), save: views.saveRecovery,
-      load: tabId => [tabById(tabId), store.getTabDoc(tabId)],
+      forget: tabId => recoveryWriter.forget(tabId),
+      save: views.saveRecovery,
+      load: tabId => [hostRef.current.tabById(tabId), store.getTabDoc(tabId)],
     }),
-    onDurabilityWarning: () => host.showTransientStatus(host.t(DURABILITY_WARNING)),
-    incrementFocusToken: () => host.setConflictFocusToken(token => token + 1),
-    reportStatus: host.showTransientStatus,
-    onSaveFailed: conflictSave.onSaveFailed,
-  })
+    onDurabilityWarning: () => {
+      const current = hostRef.current
+      current.showTransientStatus(current.t(DURABILITY_WARNING))
+    },
+    incrementFocusToken: () => hostRef.current.setConflictFocusToken(token => token + 1),
+    reportStatus: message => hostRef.current.showTransientStatus(message),
+    onSaveFailed: (tabId, code) => conflictSaveRef.current.onSaveFailed(tabId, code),
+  }), [
+    services,
+    store,
+    registry,
+    views,
+    recoveryWriter,
+    tabSaveQueues,
+    flushedContents,
+    host.pollReadFailures,
+    host.operationSeq,
+  ])
+  const { saveFile, saveCopy, pollFileTabs } = saveBridge
 
   const saveFileTracked = useMemo(() => {
     return async (
@@ -236,12 +276,12 @@ export function useDocumentCoordinators(
         // A successful save makes a pending autosave redundant; any remaining
         // edit re-arms it through materialization.
         if (!store.isTabDirty(tabId)) {
-          host.autosaveCancel(tabId)
+          hostRef.current.autosaveCancel(tabId)
           recoveryWriter.clearDedup(tabId)
         }
       }
     }
-  }, [saveFile, store, host.autosaveCancel])
+  }, [saveFile, store, recoveryWriter])
   host.saveFileRef.current = saveFileTracked
   host.saveCopyRef.current = saveCopy
 
@@ -251,118 +291,160 @@ export function useDocumentCoordinators(
       documentScaleRegistry,
       tabSaveQueues,
       getWorkspace: () => store.getWorkspace(),
-      commitWorkspace: host.commitWorkspace,
+      commitWorkspace: next => hostRef.current.commitWorkspace(next),
       getActiveSession: () => store.getActiveSession(),
       getDoc: () => store.getTabDoc(store.getWorkspace().activeId),
       getContents: tabId => store.getTabDoc(tabId),
       setContents: (tabId, contents) => store.setTabDoc(tabId, contents),
       getSaveStates: () => store.getSaveStateByTab(),
-      commitSaveState: host.commitSaveState,
-      activateTab: id => { host.activateTabRef.current(id) },
+      commitSaveState: next => hostRef.current.commitSaveState(next),
+      activateTab: id => { hostRef.current.activateTabRef.current(id) },
       resetTabDocument: (session, contents, docText) =>
-        host.resetTabDocumentRef.current(session, contents, docText),
+        hostRef.current.resetTabDocumentRef.current(session, contents, docText),
       flushMaterializer: () => { views.materializer.flush() },
       syncDoc: views.syncDoc,
-      revealFolder: host.revealFolder,
-      rememberRecent: host.rememberRecent,
-      expandToPath: path => host.expandToPathRef.current(path),
-      reportStatus: host.showTransientStatus,
-      reportUserError: host.reportUserError,
-      setOpening: open => { host.openingRef.current = open },
-      setOpeningLabel: host.setOpeningLabel,
-      setOpeningProgress: host.setOpeningProgress,
-      setQuickOpenState: host.setQuickOpenState,
-      isMounted: () => host.mountedRef.current,
+      revealFolder: path => hostRef.current.revealFolder(path),
+      rememberRecent: path => hostRef.current.rememberRecent(path),
+      expandToPath: path => hostRef.current.expandToPathRef.current(path),
+      reportStatus: message => hostRef.current.showTransientStatus(message),
+      reportUserError: message => hostRef.current.reportUserError(message),
+      setOpening: open => { hostRef.current.openingRef.current = open },
+      setOpeningLabel: label => hostRef.current.setOpeningLabel(label),
+      setOpeningProgress: progress => hostRef.current.setOpeningProgress(progress),
+      setQuickOpenState: state => hostRef.current.setQuickOpenState(state),
+      isMounted: () => hostRef.current.mountedRef.current,
     })
   }
   const openCoordinator = host.openCoordinatorRef.current
 
-  const treeActions = createFileTreeActions({
+  const treeActions = useMemo(() => createFileTreeActions({
     services,
-    getTreeModel: () => host.treeModelRef.current,
-    commitTree: host.commitTree,
+    getTreeModel: () => hostRef.current.treeModelRef.current,
+    commitTree: next => hostRef.current.commitTree(next),
     getWorkspace: () => store.getWorkspace(),
-    commitWorkspace: host.commitWorkspace,
+    commitWorkspace: next => hostRef.current.commitWorkspace(next),
     getContents: tabId => store.getTabDoc(tabId),
     flushMaterializer: () => views.materializer.flush(),
     isOpenInFlight: path => openCoordinator.isOpenInFlight(path),
     invalidateOpen: path => { openCoordinator.invalidateOpen(path) },
     closeTab: tabs.closeTabInternal,
     recoveryWriter,
-    notifySuccess: message => { services.notifySuccess?.(message) },
-    reportError: message => { services.reportError(message) },
-    reportUserError: host.reportUserError,
-    t: host.t,
-    confirmDiscard: () => services.confirmDiscard(),
-    confirmClose: () => services.confirmClose?.(),
-    confirmDelete: path => services.confirmDelete?.(path),
-    isMounted: () => host.mountedRef.current,
-    setPendingFocus: () => { host.pendingFocusRef.current = true },
+    notifySuccess: message => { hostRef.current.services.notifySuccess?.(message) },
+    reportError: message => { hostRef.current.services.reportError(message) },
+    reportUserError: message => hostRef.current.reportUserError(message),
+    t: (key, params) => hostRef.current.t(key, params),
+    confirmDiscard: () => hostRef.current.services.confirmDiscard(),
+    confirmClose: () => hostRef.current.services.confirmClose?.(),
+    confirmDelete: path => hostRef.current.services.confirmDelete?.(path),
+    isMounted: () => hostRef.current.mountedRef.current,
+    setPendingFocus: () => { hostRef.current.pendingFocusRef.current = true },
     openPath: (path, inNewTab) => openCoordinator.openPath(path, inNewTab),
-    treeErrorSignatures: host.treeErrorSignatures,
-    treePollInFlight: host.treePollInFlight,
-    pendingListDirs: host.pendingListDirs,
-  })
+    treeErrorSignatures: hostRef.current.treeErrorSignatures,
+    treePollInFlight: hostRef.current.treePollInFlight,
+    pendingListDirs: hostRef.current.pendingListDirs,
+  }), [
+    services,
+    store,
+    views,
+    tabs,
+    recoveryWriter,
+    openCoordinator,
+    host.treeErrorSignatures,
+    host.treePollInFlight,
+    host.pendingListDirs,
+  ])
 
-  const { accept: acceptNormalization, reject: keepOriginalNumbers } = createNormalizationHandlers({
-    getActiveTabId: () => store.getWorkspace().activeId,
-    getTab: tabById,
-    getView: tabId => registry.getView(tabId),
-    getNormalization: () => store.getNormalizationByTab(),
-    setNormalization: host.commitNormalization,
-    getWorkspace: () => store.getWorkspace(),
-    getViews: () => registry.views(),
-    saveExplicit: tabId => { void saveFileTracked(tabId, "explicit") },
-    onSkippedMarkers: host.onSkippedMarkers,
-  })
+  const { accept: acceptNormalization, reject: keepOriginalNumbers } = useMemo(
+    () => createNormalizationHandlers({
+      getActiveTabId: () => store.getWorkspace().activeId,
+      getTab: tabId => hostRef.current.tabById(tabId),
+      getView: tabId => registry.getView(tabId),
+      getNormalization: () => store.getNormalizationByTab(),
+      setNormalization: next => hostRef.current.commitNormalization(next),
+      getWorkspace: () => store.getWorkspace(),
+      getViews: () => registry.views(),
+      saveExplicit: tabId => { void saveFileTracked(tabId, "explicit") },
+      onSkippedMarkers: () => hostRef.current.onSkippedMarkers(),
+    }),
+    [store, registry, saveFileTracked],
+  )
 
-  const openRecent = (path: string) => openCoordinator.runOpen(async () => path)
-  const openFile = () => openCoordinator.runOpen(() => services.pickOpenPath())
-  const chooseFolder = async (): Promise<void> => {
-    const folder = await services.pickFolder?.()
+  const openRecent = useCallback(
+    (path: string) => openCoordinator.runOpen(async () => path),
+    [openCoordinator],
+  )
+  const openFile = useCallback(
+    () => openCoordinator.runOpen(() => hostRef.current.services.pickOpenPath()),
+    [openCoordinator],
+  )
+  const chooseFolder = useCallback(async (): Promise<void> => {
+    const current = hostRef.current
+    const folder = await current.services.pickFolder?.()
     if (!folder) return
-    await services.allowWorkspaceDir?.(folder)
-    host.commitWorkspace(openFolder(store.getWorkspace(), folder))
-  }
+    await current.services.allowWorkspaceDir?.(folder)
+    current.commitWorkspace(openFolder(store.getWorkspace(), folder))
+  }, [store])
 
-  const commands = buildAppCommands({
+  const stableSearch = useMemo(() => refProxy(searchRef), [])
+  const stableFindReplace = useMemo(() => refProxy(findReplaceRef), [])
+
+  const commands = useMemo(() => buildAppCommands({
     services,
     t: host.t,
     getView: () => registry.getActiveView(),
-    getSession: () => host.sessionRef.current,
+    getSession: () => hostRef.current.sessionRef.current,
     getWorkspace: () => store.getWorkspace(),
-    tabById,
+    tabById: id => hostRef.current.tabById(id),
     openFile,
     saveFile: saveFileTracked,
     newTab: tabs.newTab,
     chooseFolder,
     openCoordinator,
-    findReplace,
-    search,
+    findReplace: stableFindReplace,
+    search: stableSearch,
     requestCloseTab: tabs.requestCloseTab,
-    clearRecents: host.clearRecents,
-    openVersionHistory: history.open,
-    setTheme: host.setTheme,
-    setCustomCss: host.setCustomCss,
-    setFocusMode: host.setFocusMode,
-    setSettingsOpen: host.setSettingsOpen,
-    setSidebarOpen: host.setSidebarOpen,
-    setOutlineOpen: host.setOutlineOpen,
-    setTypewriter: host.setTypewriter,
-    setAboutOpen: host.setAboutOpen,
+    clearRecents: () => hostRef.current.clearRecents(),
+    openVersionHistory: () => historyRef.current.open(),
+    setTheme: update => hostRef.current.setTheme(update),
+    setCustomCss: update => hostRef.current.setCustomCss(update),
+    setFocusMode: update => hostRef.current.setFocusMode(update),
+    setSettingsOpen: update => hostRef.current.setSettingsOpen(update),
+    setSidebarOpen: update => hostRef.current.setSidebarOpen(update),
+    setOutlineOpen: update => hostRef.current.setOutlineOpen(update),
+    setTypewriter: update => hostRef.current.setTypewriter(update),
+    setAboutOpen: update => hostRef.current.setAboutOpen(update),
     customCss: host.customCss,
-    exportOptions: () => ({
-      width: host.settings.exportWidth,
-      scale: host.settings.exportScale,
-      theme: resolveTheme(host.theme),
-      page: pageSetupFromSettings(host.settings),
-    }),
-    showTransientStatus: host.showTransientStatus,
+    exportOptions: () => {
+      const current = hostRef.current
+      return {
+        width: current.settings.exportWidth,
+        scale: current.settings.exportScale,
+        theme: resolveTheme(current.theme),
+        page: pageSetupFromSettings(current.settings),
+      }
+    },
+    showTransientStatus: message => hostRef.current.showTransientStatus(message),
     updateCoordinatorRef: host.updateCoordinatorRef,
     pasteOptions: views.pasteOptions,
     imageInsertOptions: views.imageInsertOptions,
     documentScaleRegistry,
-  })
+  }), [
+    services,
+    store,
+    registry,
+    views,
+    tabs,
+    documentScaleRegistry,
+    openCoordinator,
+    saveFileTracked,
+    openFile,
+    chooseFolder,
+    stableFindReplace,
+    stableSearch,
+    host.t,
+    host.customCss,
+    host.updateCoordinatorRef,
+  ])
   const commandsRef = useRef(commands)
   commandsRef.current = commands
 

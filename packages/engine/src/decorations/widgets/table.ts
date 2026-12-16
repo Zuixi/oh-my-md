@@ -51,6 +51,14 @@ import { buildTableToolbar, syncTableToolbar } from "./tableToolbar"
 export { activeTableInputControllerCountForTest, renderTableCellContent, tableEqualityKey }
 export type { ResolveReference, ResolveSrc }
 
+const TABLE_EDITING_CLASS = "omd-table-editing"
+
+function syncTableEditingClass(wrap: HTMLElement | null | undefined, host?: HTMLElement | null): void {
+  if (!wrap) return
+  const body = host ?? findBlockBody(wrap)
+  wrap.classList.toggle(TABLE_EDITING_CLASS, Boolean(body && tableInputControllers.has(body)))
+}
+
 export const tableDirectEditEnabled = Facet.define<boolean, boolean>({
   combine: values => values.some(Boolean),
 })
@@ -118,7 +126,12 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     this._view = view
     this.wrap = super.toDOM(view)
     ownTableDom(this, this.wrap)
-    return this.wrap
+    const wrap = this.wrap
+    const sync = () => syncTableEditingClass(wrap)
+    wrap.addEventListener("focusin", sync)
+    wrap.addEventListener("focusout", sync)
+    wrap.addEventListener("keydown", sync)
+    return wrap
   }
 
   // Pass-1 in-place patch when `eq()` fails with unchanged table shape: reclaim DOM
@@ -219,6 +232,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     }
     const toolbar = findToolbar(body ?? dom)
     if (toolbar) syncTableToolbar(toolbar, this)
+    syncTableEditingClass(dom, body)
 
     registerBlockWidget(this, dom, view)
     if (prev !== this) unregisterBlockWidget(prev)
@@ -303,6 +317,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       if (!active) return
       active.destroy()
       restoreTableCell(active.host, active.row, active.column)
+      syncTableEditingClass(hostWrap, host)
     }
     const renderedOffset = (move: MouseEvent) => renderedTablePointerOffset(
       move,
@@ -320,6 +335,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       if (active) {
         active.destroy()
         restoreTableCell(active.host, active.row, active.column)
+        syncTableEditingClass(hostWrap, host)
       }
       const head = table.from + cell.from
         + renderedCellSourceOffset(cell, slot.element, event.clientX, event.clientY, owner.resolveReference)
@@ -350,6 +366,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     })
     if (drag) hostDragHandles.set(host, drag)
     else hostDragHandles.delete(host)
+    syncTableEditingClass(hostWrap, host)
     if (view.state.readOnly) view.focus()
     return true
   }
@@ -375,6 +392,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       if (active) {
         active.destroy()
         restoreTableCell(active.host, active.row, active.column)
+        syncTableEditingClass(wrap, host)
       }
       return this.livePos()
     }
@@ -462,4 +480,30 @@ function findToolbar(root: HTMLElement): HTMLElement | null {
   return root.querySelector<HTMLElement>(".omd-table-toolbar")
 }
 
-bindRenderedTableCellOpener(activateTableCellInput)
+bindRenderedTableCellOpener((
+  view,
+  host,
+  row,
+  column,
+  table,
+  clientX,
+  clientY,
+  cellCaret,
+  clickDetail,
+  options,
+) => {
+  const controller = activateTableCellInput(
+    view,
+    host,
+    row,
+    column,
+    table,
+    clientX,
+    clientY,
+    cellCaret,
+    clickDetail,
+    options,
+  )
+  syncTableEditingClass(host.closest<HTMLElement>(".omd-table"), host)
+  return controller
+})
