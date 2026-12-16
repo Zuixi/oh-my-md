@@ -205,3 +205,16 @@ export const LOG_ALWAYS_PASS_LEVEL = "error"
  *  delivery before a webview/process crash is still best-effort.
  *  Frontend-only: no Rust const reads it, so it has no drift guard. */
 export const LOG_FLUSH_INTERVAL_MS = 250
+
+/**
+ * Persistent Mermaid SVG disk cache bounds (`src-tauri/src/mermaid_cache.rs`);
+ * drift-guarded in `test/crossLayerConstants.test.ts`.
+ */
+export const MERMAID_DISK_CACHE_KEY_HEX_LEN = 64
+export const MERMAID_DISK_CACHE_MAX_SVG_BYTES = 1024 * 1024
+export const MERMAID_DISK_CACHE_MAX_ENVELOPE_BYTES = 1536 * 1024
+export const MERMAID_DISK_CACHE_MAX_TOTAL_BYTES = 32 * 1024 * 1024
+export const MERMAID_DISK_CACHE_MAX_ENTRIES = 512
+export const MERMAID_DISK_CACHE_MAX_DIMENSIONS = 1024
+export const MERMAID_DISK_CACHE_MAX_ID_BYTES = 128
+export const MERMAID_DISK_CACHE_MAX_DIMENSION_PX = 100_000

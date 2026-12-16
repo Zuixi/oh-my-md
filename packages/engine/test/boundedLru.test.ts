@@ -20,6 +20,19 @@ describe("BoundedLru", () => {
     expect(subject.get("c")).toBe("cc")
   })
 
+  it("peek reads a value without promoting its recency", () => {
+    const subject = cache()
+    subject.set("a", "aa")
+    subject.set("b", "bb")
+    expect(subject.peek("a")).toBe("aa")
+    expect(subject.peek("missing")).toBeUndefined()
+    // Inserting "c" must still evict "a" because peek did not touch recency.
+    subject.set("c", "cc")
+    expect(subject.peek("a")).toBeUndefined()
+    expect(subject.peek("b")).toBe("bb")
+    expect(subject.peek("c")).toBe("cc")
+  })
+
   it("evicts by retained size and does not retain an oversize value", () => {
     const subject = cache()
     subject.set("a", "123456")

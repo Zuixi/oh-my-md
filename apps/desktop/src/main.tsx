@@ -10,6 +10,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { exportDiagnostics } from "./appDiagnosticsActions";
 import { installGlobalErrorHandlers } from "./globalErrorHandlers";
 import { createLogger, setGlobalLogger } from "./logger";
+import { installDesktopMermaidCache } from "./mermaidCacheAdapter";
 
 // Boot order is deliberate (Task 7) and must stay this way.
 //
@@ -30,6 +31,7 @@ setGlobalLogger(logger);
 // A packaged build has no devtools, so uncaught errors and rejections have no
 // other channel; install the last-chance handlers before the first render.
 installGlobalErrorHandlers(logger);
+installDesktopMermaidCache();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

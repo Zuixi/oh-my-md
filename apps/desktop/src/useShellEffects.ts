@@ -8,6 +8,7 @@
  * live together instead of padding the composition root.
  */
 import { useEffect, useLayoutEffect } from "react"
+import { setMermaidFontKey } from "@omd/engine"
 import { applyTheme, type AppTheme } from "./theme"
 import type { DesktopServices } from "./desktopServices"
 import type { EditorStatusStore } from "./editorStatusStore"
@@ -44,10 +45,11 @@ export function useDocumentAppearance(input: {
 }): void {
   const { settings, theme, themeSyncReady, customCss, typewriter, focusMode, services } = input
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.style.setProperty("--omd-font-size", `${settings.fontSize}px`)
     document.documentElement.style.setProperty("--omd-line-height", `${settings.lineHeight}`)
     document.documentElement.style.setProperty("--omd-font-family", settings.fontFamily)
+    setMermaidFontKey(`${settings.fontFamily}|${settings.fontSize}|${settings.lineHeight}`)
   }, [settings.fontSize, settings.lineHeight, settings.fontFamily])
 
   useEffect(() => {

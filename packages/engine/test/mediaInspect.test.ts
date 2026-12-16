@@ -5,7 +5,7 @@ import { EditorView } from "@codemirror/view"
 import { editorExtensions, type MediaInspectTarget } from "../src/index"
 import { drainPendingLiveBuild } from "../src/decorations/build"
 import { clearMermaidSvgCacheForTest, MermaidWidget } from "../src/decorations/widgets/mermaid"
-import { instantiateCachedMermaidSvg } from "../src/decorations/widgets/mermaidSvgCache"
+import { instantiateCachedMermaidSvg } from "../src/mermaid/cache"
 import { clearImageDimensionsCacheForTest, ImageWidget } from "../src/decorations/widgets/image"
 
 function clickElement(el: Element, init: MouseEventInit = {}) {

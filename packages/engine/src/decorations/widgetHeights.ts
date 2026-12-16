@@ -56,8 +56,17 @@ export const CODE_CHROME_ESTIMATE_PX = 44
 
 // KaTeX display 数学块：典型 2 行文本 + 上下 margin。
 export const MATH_BLOCK_ESTIMATE_PX = 58
-// Mermaid：异步渲染，SVG 高度差异极大；取中小图的中位量级，实测后由 CM 修正。
+// Mermaid: async render with wide SVG height variance; use a median fallback when cold,
+// and switch to cached intrinsic viewBox height + figure card chrome once warm.
 export const MERMAID_ESTIMATE_PX = 200
+// .omd-block vertical padding (16px) + .omd-mermaid card vertical padding (40px) + border (2px).
+export const MERMAID_BLOCK_CHROME_PX = 58
+
+export function estimateMermaidHeightPx(svgHeightPx?: number | null): number {
+  return svgHeightPx !== null && svgHeightPx !== undefined && svgHeightPx > 0
+    ? Math.round(svgHeightPx) + MERMAID_BLOCK_CHROME_PX
+    : MERMAID_ESTIMATE_PX
+}
 // front matter：渲染为单个 chip 行（0.8em + padding + 块 padding），与源码行数无关。
 export const FRONT_MATTER_ESTIMATE_PX = 38
 // 水平分割线：hr 上下 margin 0.5em + 边框 ≈ 1.3 行。

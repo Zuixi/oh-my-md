@@ -7,7 +7,25 @@ import type { DecoSpec } from "../src/decorations/types"
 import { TableWidget } from "../src/decorations/widgets/table"
 import { ComplexTableWidget } from "../src/decorations/widgets/complexTable"
 import { CodeWidget } from "../src/decorations/widgets/code"
-import { estimateTableHeightPx, estimateComplexTableHeightPx, estimateCodeBlockHeightPx } from "../src/decorations/widgetHeights"
+import { MermaidWidget } from "../src/decorations/widgets/mermaid"
+import {
+  MERMAID_BLOCK_CHROME_PX,
+  MERMAID_ESTIMATE_PX,
+  estimateTableHeightPx,
+  estimateComplexTableHeightPx,
+  estimateCodeBlockHeightPx,
+} from "../src/decorations/widgetHeights"
+import { clearMermaidSvgCache, renderMermaidSvg } from "../src/mermaid/renderer"
+import { vi } from "vitest"
+
+vi.mock("mermaid", () => ({
+  default: {
+    initialize: vi.fn(),
+    render: vi.fn(async (id: string) => ({
+      svg: `<svg id="${id}" width="100%" viewBox="0 0 800 360"></svg>`,
+    })),
+  },
+}))
 
 // 从块 widget 装饰 spec 取出 widget 实例：Decoration.replace 的 spec 带 widget。
 function widgetOf(spec: DecoSpec): WidgetType | undefined {
@@ -147,5 +165,18 @@ describe("block widget estimatedHeight (scroll performance)", () => {
     expect(blocks[0].estimatedHeight).toBe(estimateCodeBlockHeightPx(1))
     expect(blocks[1].estimatedHeight).toBe(estimateCodeBlockHeightPx(60))
     expect(blocks[1].estimatedHeight).toBeGreaterThan(10 * blocks[0].estimatedHeight)
+  })
+
+  it("mermaid estimate uses fallback when cold and cached intrinsic viewBox height when warm", async () => {
+    clearMermaidSvgCache()
+    const src = "graph TD\nA-->B"
+    const doc = `\`\`\`mermaid\n${src}\n\`\`\`\n\ntail`
+    const cold = blockWidgetSpecs(doc, "widget:block:mermaid").map(spec => widgetOf(spec) as MermaidWidget)
+    expect(cold).toHaveLength(1)
+    expect(cold[0].estimatedHeight).toBe(MERMAID_ESTIMATE_PX)
+
+    await renderMermaidSvg(src, { theme: "light" })
+    const warm = blockWidgetSpecs(doc, "widget:block:mermaid").map(spec => widgetOf(spec) as MermaidWidget)
+    expect(warm[0].estimatedHeight).toBe(360 + MERMAID_BLOCK_CHROME_PX)
   })
 })

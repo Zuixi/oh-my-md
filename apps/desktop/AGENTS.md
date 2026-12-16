@@ -48,7 +48,7 @@ apps/desktop/
 │   ├── imagePaste.ts · pastePlainText.ts         # Image drop/picker & plain-text paste
 │   ├── documentMaterializer.ts · documentScaleRegistry.ts · editorScalePolicy.ts · editorStatus.ts · editorStatusStore.ts
 │   ├── documentSave*.ts · conflict*.ts · documentDiff.ts · normalization*.ts
-│   ├── updateCoordinator.ts · updateRestartReadiness.ts · updateAdapter.ts
+│   ├── updateCoordinator.ts · updateRestartReadiness.ts · updateAdapter.ts · mermaidCacheAdapter.ts
 │   ├── findReplace.ts · currentDocumentSearch.ts · searchCountJob.ts · searchHighlight.ts · searchWorkerClient.ts · searchRegex.worker.ts · useWorkspaceSearch.ts
 │   ├── session.ts · sessionRestore.ts · workspace.ts · recoveryWriter.ts · recoveryAdoption.ts · fileTreeState.ts
 │   └── *.tsx                    # Focused UI components (App* shell regions, TopBar, StatusBar, FileTree, Modals)

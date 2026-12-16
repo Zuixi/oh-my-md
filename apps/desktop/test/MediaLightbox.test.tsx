@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const mockRenderMermaidSvg = vi.fn()
+const mockPeekMermaidSvg = vi.fn()
 
 vi.mock("@omd/engine", async () => {
   const actual = await vi.importActual<typeof import("@omd/engine")>("@omd/engine")
   return {
     ...actual,
+    peekMermaidSvg: (...args: Parameters<typeof actual.peekMermaidSvg>) => mockPeekMermaidSvg(...args),
     renderMermaidSvg: (...args: Parameters<typeof actual.renderMermaidSvg>) => mockRenderMermaidSvg(...args),
   }
 })
@@ -21,6 +23,7 @@ const MERMAID_TARGET = {
 
 beforeEach(() => {
   document.documentElement.removeAttribute("data-theme")
+  mockPeekMermaidSvg.mockReset().mockReturnValue(null)
   mockRenderMermaidSvg.mockReset().mockImplementation(async (source: string, opts?: { id?: string; theme?: string }) => ({
     id: opts?.id ?? "omd-lb-1",
     svg: `<svg id="${opts?.id ?? "omd-lb-1"}" data-theme="${opts?.theme ?? "light"}" style="max-width: 600px;" viewBox="0 0 800 300"><foreignObject><div><span>${source}</span><br><hr></div></foreignObject></svg>`,
@@ -297,5 +300,35 @@ describe("MediaLightbox", () => {
     fireEvent.pointerDown(stage, { button: 0, pointerId: 2, clientX: 10, clientY: 10 })
     fireEvent.pointerUp(stage, { pointerId: 2, clientX: 10, clientY: 10 })
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("requests Mermaid renders with interactive priority, cache reuse, and aborts on close", () => {
+    let capturedOptions: { useCache?: boolean; priority?: string; signal?: AbortSignal } | undefined
+    mockRenderMermaidSvg.mockImplementationOnce((_src: string, opts?: typeof capturedOptions) => {
+      capturedOptions = opts
+      return new Promise(() => {})
+    })
+
+    const { unmount } = render(<MediaLightbox target={MERMAID_TARGET} onClose={() => {}} />)
+    expect(capturedOptions?.priority).toBe("interactive")
+    expect(capturedOptions?.useCache).not.toBe(false)
+    expect(capturedOptions?.signal?.aborted).toBe(false)
+
+    unmount()
+    expect(capturedOptions?.signal?.aborted).toBe(true)
+  })
+
+  it("mounts warm cached Mermaid diagrams synchronously without calling renderMermaidSvg", () => {
+    mockPeekMermaidSvg.mockImplementationOnce((_src: string, opts?: { id?: string }) => ({
+      id: opts?.id ?? "omd-lb-cached",
+      svg: `<svg id="${opts?.id ?? "omd-lb-cached"}" width="720" height="280" viewBox="0 0 720 280"><g/></svg>`,
+      dimensions: { width: 720, height: 280 },
+    }))
+
+    render(<MediaLightbox target={MERMAID_TARGET} onClose={() => {}} />)
+    const frame = document.querySelector<HTMLElement>(".media-lightbox-svg-frame")!
+    expect(frame.hidden).toBe(false)
+    expect(frame.querySelector("svg")?.getAttribute("width")).toBe("720")
+    expect(mockRenderMermaidSvg).not.toHaveBeenCalled()
   })
 })

@@ -34,6 +34,10 @@ export class BoundedLru<K, V> {
     return this.size
   }
 
+  peek(key: K): V | undefined {
+    return this.values.get(key)?.value
+  }
+
   get(key: K): V | undefined {
     const entry = this.values.get(key)
     if (entry === undefined) return undefined

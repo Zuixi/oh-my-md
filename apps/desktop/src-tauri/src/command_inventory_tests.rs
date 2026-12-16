@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const INVENTORY: &str = include_str!("../security/command-inventory.toml");
 const LIB_RS: &str = include_str!("lib.rs");
 const MENU_RS: &str = include_str!("menu.rs");
+const MERMAID_CACHE_RS: &str = include_str!("mermaid_cache.rs");
 const WINDOWS_RS: &str = include_str!("windows.rs");
 
 const HANDLER_OPEN: &str = "tauri::generate_handler![";
@@ -270,6 +271,28 @@ fn tauri_command_async_checker_handles_comments_and_rejects_sync_commands() {
         plain_helper,
         "create_editor_window"
     ));
+}
+
+#[test]
+fn mermaid_cache_commands_are_async_and_run_off_main_thread() {
+    let code = strip_rust_comments(MERMAID_CACHE_RS);
+    for name in [
+        "mermaid_cache_get",
+        "mermaid_cache_put",
+        "mermaid_cache_dimensions",
+        "mermaid_cache_clear",
+    ] {
+        assert!(
+            tauri_command_is_async(MERMAID_CACHE_RS, name),
+            "`{name}` must be an async #[tauri::command]"
+        );
+        let body = fn_slice(&code, &format!("pub async fn {name}("))
+            .unwrap_or_else(|| panic!("expected `pub async fn {name}` in mermaid_cache.rs"));
+        assert!(
+            body.contains("crate::blocked("),
+            "`{name}` must offload disk IO through `crate::blocked(...)`"
+        );
+    }
 }
 
 fn strip_rust_comments(source: &str) -> String {

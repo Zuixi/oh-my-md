@@ -13,6 +13,12 @@ export interface SvgDimensions {
   readonly height: number
 }
 
+export interface NormalizedMermaidSvg {
+  readonly svg: string
+  readonly dimensions: SvgDimensions | null
+  readonly rootId: string | null
+}
+
 // Quote-aware match so a `>` inside an attribute value (e.g. `aria-label="A -> B"`)
 // does not truncate the `<svg>` opening tag.
 const SVG_OPEN_TAG_RE = /<svg\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i
@@ -54,13 +60,16 @@ function formatSvgNumber(value: number): string {
 }
 
 /**
- * Normalize a Mermaid SVG markup string so the root `<svg>` carries explicit
- * numeric `width` and `height` attributes derived from `viewBox` (falling back
- * to existing numeric attributes) and drops `width="100%"` / inline `max-width`.
+ * Parse and normalize a Mermaid SVG markup string in a single pass over the
+ * root `<svg>` tag:
+ * - derives explicit numeric `width` and `height` attributes from `viewBox`
+ *   (falling back to existing numeric attributes)
+ * - strips `width="100%"`, percentage heights, and inline `max-width`
+ * - returns the normalized markup alongside intrinsic dimensions and root `id`
  */
-export function normalizeMermaidSvgMarkup(svg: string): string {
+export function normalizeMermaidSvg(svg: string): NormalizedMermaidSvg {
   const match = SVG_OPEN_TAG_RE.exec(svg)
-  if (!match) return svg
+  if (!match) return { svg, dimensions: null, rootId: null }
 
   const openTag = match[0]
   const attrs = new Map<string, { name: string; value: string }>()
@@ -73,16 +82,18 @@ export function normalizeMermaidSvgMarkup(svg: string): string {
     attrs.set(key, { name: m[1], value })
   }
 
+  const rootId = attrs.get("id")?.value || null
   const vb = parseViewBoxSize(attrs.get("viewbox")?.value)
   const width = vb?.width ?? parsePositiveNumber(attrs.get("width")?.value)
   const height = vb?.height ?? parsePositiveNumber(attrs.get("height")?.value)
+  const dimensions = width !== null && height !== null ? { width, height } : null
 
   const styleEntry = attrs.get("style")
   const hasPercentWidth = attrs.get("width")?.value.trim().endsWith("%") ?? false
   const hasPercentHeight = attrs.get("height")?.value.trim().endsWith("%") ?? false
 
   if (width === null && height === null && !styleEntry && !hasPercentWidth && !hasPercentHeight) {
-    return svg
+    return { svg, dimensions, rootId }
   }
 
   if (width !== null) {
@@ -116,13 +127,17 @@ export function normalizeMermaidSvgMarkup(svg: string): string {
     ? `<svg ${serializedAttrs}${selfClosing ? " />" : ">"}`
     : `<svg${selfClosing ? " />" : ">"}`
 
-  return svg.slice(0, match.index) + nextTag + svg.slice(match.index + openTag.length)
+  return {
+    svg: svg.slice(0, match.index) + nextTag + svg.slice(match.index + openTag.length),
+    dimensions,
+    rootId,
+  }
 }
 
-/**
- * Normalize a mounted `<svg>` DOM element in place so it renders at its
- * intrinsic dimensions without Mermaid's `width="100%"` / `max-width` caps.
- */
+export function normalizeMermaidSvgMarkup(svg: string): string {
+  return normalizeMermaidSvg(svg).svg
+}
+
 export function normalizeMermaidSvgElement(svg: Element): SvgDimensions | null {
   const rawStyle = svg.getAttribute("style")
   if (rawStyle) {
