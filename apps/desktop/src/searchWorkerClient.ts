@@ -59,6 +59,8 @@ export interface SearchWorkerClient {
   replaceAll(input: SearchWorkerReplaceAllInput): Promise<SearchWorkerReplaceAllResult>
   /** Cancels any in-flight regex job (terminating a busy worker) while keeping an idle warm worker alive. */
   cancel(): void
+  /** Releases any cached document text from the worker and cancels pending work. */
+  releaseDoc(): void
   dispose(): void
 }
 
@@ -261,6 +263,13 @@ export function createSearchWorkerClient(options?: {
     },
     cancel() {
       supersedePending()
+    },
+    releaseDoc() {
+      supersedePending()
+      syncedDoc = null
+      if (worker) {
+        worker.postMessage({ type: "clear" })
+      }
     },
     dispose() {
       const revision = pending?.revision ?? 0

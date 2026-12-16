@@ -27,6 +27,7 @@ export interface DocumentScaleRegistryDeps {
 
 export interface DocumentScaleRegistry {
   setBytes(tabId: number, bytes: number | undefined): void
+  setLines(tabId: number, lines: number | undefined): void
   /** Clears latched live document bytes when a tab's document is replaced or reloaded. */
   resetLiveBytes(tabId: number): void
   setReadOnly(tabId: number, readOnly: boolean): void
@@ -128,6 +129,10 @@ export function createDocumentScaleRegistry(deps: DocumentScaleRegistryDeps): Do
       if (bytes === undefined) bytesByTab.delete(tabId)
       else bytesByTab.set(tabId, bytes)
     },
+    setLines(tabId, lines) {
+      if (lines === undefined) linesByTab.delete(tabId)
+      else linesByTab.set(tabId, lines)
+    },
     resetLiveBytes,
     setReadOnly(tabId, readOnly) {
       if (readOnly) readOnlyTabs.add(tabId)
@@ -146,8 +151,9 @@ export function createDocumentScaleRegistry(deps: DocumentScaleRegistryDeps): Do
     evaluate,
     classify,
     performancePolicy(tabId) {
-      if (isSafeMode(tabId)) return SAFE_PERFORMANCE_POLICY
-      const windowed = (linesByTab.get(tabId) ?? 0) > WINDOWED_LIVE_MIN_LINES
+      const lines = linesByTab.get(tabId) ?? 0
+      if (evaluate(tabId, lines).safeMode) return SAFE_PERFORMANCE_POLICY
+      const windowed = lines > WINDOWED_LIVE_MIN_LINES
         || sizeOf(tabId) > WINDOWED_LIVE_MIN_BYTES
       return windowed ? WINDOWED_PERFORMANCE_POLICY : STANDARD_PERFORMANCE_POLICY
     },

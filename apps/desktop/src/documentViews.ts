@@ -24,7 +24,7 @@ import {
 import { flattenDoc } from "./normalizationCoordinator"
 import { replaceTabSession } from "./workspace"
 import type { Workspace } from "./workspace"
-import { advanceDocumentIdentity, recoveryKey, sessionPath, type EditorSession } from "./session"
+import { advanceDocumentIdentity, recoveryKey, sessionContentLoaded, sessionPath, type EditorSession } from "./session"
 import type { RecoveryWriter } from "./recoveryWriter"
 import { createDocumentMaterializer, type DocumentMaterializer } from "./documentMaterializer"
 import type { EditorScalePolicyApplier, LargeDocNotice } from "./editorScalePolicy"
@@ -339,6 +339,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
 
   const ensureViews = (): void => {
     for (const tab of store.getWorkspace().tabs) {
+      if (!sessionContentLoaded(tab)) continue
       if (registry.getView(tab.id)) continue
       const el = registry.getHost(tab.id)
       if (!el) continue

@@ -235,7 +235,10 @@ export function useDocumentCoordinators(
       } finally {
         // A successful save makes a pending autosave redundant; any remaining
         // edit re-arms it through materialization.
-        if (!store.isTabDirty(tabId)) host.autosaveCancel(tabId)
+        if (!store.isTabDirty(tabId)) {
+          host.autosaveCancel(tabId)
+          recoveryWriter.clearDedup(tabId)
+        }
       }
     }
   }, [saveFile, store, host.autosaveCancel])

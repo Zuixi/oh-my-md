@@ -160,7 +160,7 @@ export function useFindReplace(options: FindReplaceHost): FindReplaceHandle {
 
   const clearActiveMatch = useCallback(() => {
     findRevisionRef.current += 1
-    workerClientRef.current?.cancel()
+    workerClientRef.current?.releaseDoc()
     activeFindMatchRef.current = null
     activeWorkerCapturesRef.current = null
     setActiveMatch(null)
@@ -170,7 +170,7 @@ export function useFindReplace(options: FindReplaceHost): FindReplaceHandle {
 
   function closeFind() {
     closeEpochRef.current += 1
-    workerClientRef.current?.cancel()
+    workerClientRef.current?.releaseDoc()
     setFindOpen(false)
     setReplaceOpen(false)
     setWorkerError(null)

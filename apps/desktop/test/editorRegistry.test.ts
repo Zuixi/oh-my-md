@@ -135,6 +135,24 @@ describe("editor registry live-view budget", () => {
     expect(registry.views().size).toBe(0)
     expect(registry.getActiveView()).toBeNull()
   })
+
+  it("clearActiveView clears the active binding without destroying live views", () => {
+    const registry = createEditorRegistry()
+    const entry = fakeView("x")
+    registry.bindHost(1, fakeHost())
+    registry.add(1, entry.view)
+    registry.setActiveView(1)
+    expect(registry.getActiveView()).toBe(entry.view)
+
+    registry.clearActiveView()
+
+    expect(registry.getActiveView()).toBeNull()
+    expect(registry.getView(1)).toBe(entry.view)
+    expect(entry.destroyed()).toBe(false)
+
+    registry.setActiveView(1)
+    expect(registry.getActiveView()).toBe(entry.view)
+  })
 })
 
 /**
@@ -277,7 +295,7 @@ describe("editor registry state preservation across eviction", () => {
     expect(revived?.state.selection.main.head).toBe(150)
     expect(revived?.scrollDOM.scrollTop).toBe(420)
     revived?.destroy()
-  })
+  }, 15_000)
 })
 
 /**

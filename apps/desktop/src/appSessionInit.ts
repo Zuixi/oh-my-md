@@ -158,7 +158,8 @@ export async function restoreSavedSession(
           await services.allowDocumentAssets(path)
           const updated = openSession(host.getWorkspace().tabs[0], snapshot)
           host.setContents(updated.id, snapshot.contents)
-          if (snapshot.stats) documentScaleRegistry.setBytes(updated.id, snapshot.stats.byteLength)
+          documentScaleRegistry.setBytes(updated.id, snapshot.stats?.byteLength)
+          documentScaleRegistry.setLines(updated.id, snapshot.docText?.lines ?? snapshot.stats?.lineCount)
           if (!host.resetTabDocument(updated, snapshot.contents)) {
             host.commitWorkspace(replaceTabSession(host.getWorkspace(), updated))
           }
@@ -292,7 +293,8 @@ async function materializeHotExitTab(
       if (snapshot.kind !== "missing") {
         await services.allowDocumentAssets(entry.path)
         const tab = openSession(createSession(tabId), snapshot)
-        if (snapshot.stats) documentScaleRegistry.setBytes(tab.id, snapshot.stats.byteLength)
+        documentScaleRegistry.setBytes(tab.id, snapshot.stats?.byteLength)
+        documentScaleRegistry.setLines(tab.id, snapshot.docText?.lines ?? snapshot.stats?.lineCount)
         return {
           tab,
           contents: draft?.contents ?? snapshot.contents,

@@ -4,6 +4,7 @@ export type RegexWorkerRequest =
   | { readonly type: "syncStart"; readonly docKey: number }
   | { readonly type: "syncChunk"; readonly docKey: number; readonly chunk: string }
   | { readonly type: "syncEnd"; readonly docKey: number }
+  | { readonly type: "clear" }
   | {
       readonly type: "find"
       readonly id: number
@@ -206,6 +207,12 @@ export function handleRegexWorkerMessage(
       state.text = state.chunks.join("")
       state.chunks = []
     }
+    return null
+  }
+  if (message.type === "clear") {
+    state.docKey = -1
+    state.chunks = []
+    state.text = ""
     return null
   }
   if (message.type === "replaceAll") {

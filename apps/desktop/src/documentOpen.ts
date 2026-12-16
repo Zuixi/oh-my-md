@@ -228,6 +228,7 @@ export function createDocumentOpen(host: DocumentOpenHost): DocumentOpen {
       }
       const { contents, docText } = snapshot
       const byteLength = snapshot.stats?.byteLength
+      const lineCount = docText?.lines ?? snapshot.stats?.lineCount
       await services.allowDocumentAssets(nextPath)
       // allowDocumentAssets 是提交前最后一个真实 await：删除可能恰在其间完成并
       // 登记，此处自检覆盖两条提交路径（新 tab 与替换当前 tab）。
@@ -240,6 +241,7 @@ export function createDocumentOpen(host: DocumentOpenHost): DocumentOpen {
         host.setContents(tab.id, contents)
         if (docText) documentScaleRegistry.stashText(tab.id, docText)
         documentScaleRegistry.setBytes(tab.id, byteLength)
+        documentScaleRegistry.setLines(tab.id, lineCount)
         documentScaleRegistry.setReadOnly(tab.id, tier === "readonly")
         host.commitSaveState({ ...host.getSaveStates(), [tab.id]: initialSaveState() })
         host.commitWorkspace(addTab(host.getWorkspace(), tab))
@@ -248,8 +250,10 @@ export function createDocumentOpen(host: DocumentOpenHost): DocumentOpen {
         return
       }
       // 替换当前 tab：档位与字节数随新文档重置，避免沿用旧档残留。
-      documentScaleRegistry.setBytes(host.getActiveSession().id, byteLength)
-      documentScaleRegistry.setReadOnly(host.getActiveSession().id, tier === "readonly")
+      const activeId = host.getActiveSession().id
+      documentScaleRegistry.setBytes(activeId, byteLength)
+      documentScaleRegistry.setLines(activeId, lineCount)
+      documentScaleRegistry.setReadOnly(activeId, tier === "readonly")
       if (!host.resetTabDocument(openSession(host.getActiveSession(), snapshot), contents, docText)) return
       void services.clearRecovery?.(recoveryKey(host.getActiveSession()))
     } finally {

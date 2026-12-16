@@ -52,6 +52,8 @@ export interface EditorRegistry {
   readonly getView: (tabId: number) => EditorView | undefined
   readonly getActiveView: () => EditorView | null
   readonly setActiveView: (tabId: number) => void
+  /** Clears active view tracking (e.g. while switching to an unloaded lazy tab). */
+  readonly clearActiveView: () => void
   /** Captures a tab's scrollTop before its host is hidden (`display: none` zeroes scrollTop). */
   readonly saveScrollTop: (tabId: number) => void
   /** Re-applies the tab's saved scrollTop after React clears `hidden` on its host. */
@@ -144,6 +146,9 @@ export function createEditorRegistry(): EditorRegistry {
     setActiveView: tabId => {
       activeViewId = tabId
       touch(tabId)
+    },
+    clearActiveView: () => {
+      activeViewId = null
     },
     saveScrollTop,
     restoreScrollTop,

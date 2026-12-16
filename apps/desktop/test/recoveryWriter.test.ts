@@ -214,6 +214,43 @@ describe("recovery writer", () => {
     expect(write).toHaveBeenCalledTimes(1)
   })
 
+  it("writes again when a single character changes at the same length", async () => {
+    vi.useFakeTimers()
+    const write = vi.fn(async () => undefined)
+    const writer = createRecoveryWriter()
+    const { host } = makeHost(write)
+    const base = `${"x".repeat(50_000)}a${"y".repeat(50_000)}`
+    const changed = `${"x".repeat(50_000)}b${"y".repeat(50_000)}`
+
+    await writer.save(draftFor(1, base), host)
+    await settle()
+    await writer.save(draftFor(1, changed), host)
+    await settle()
+
+    expect(write).toHaveBeenCalledTimes(2)
+  })
+
+  it("clearDedup drops cached fingerprint for one tab so identical content writes again", async () => {
+    vi.useFakeTimers()
+    const write = vi.fn(async () => undefined)
+    const writer = createRecoveryWriter()
+    const { host } = makeHost(write)
+
+    await writer.save(draftFor(1, "same"), host)
+    await writer.save(draftFor(2, "same"), host)
+    await settle()
+    expect(write).toHaveBeenCalledTimes(2)
+
+    writer.clearDedup(1)
+
+    await writer.save(draftFor(1, "same"), host)
+    await writer.save(draftFor(2, "same"), host)
+    await settle()
+    // Tab 1 was cleared so it writes again; tab 2 remains deduped.
+    expect(write).toHaveBeenCalledTimes(3)
+    expect(write).toHaveBeenLastCalledWith("notes_1_md", "/notes/1.md", "same")
+  })
+
   it("writes unchanged contents again when a tab's recovery key changes", async () => {
     vi.useFakeTimers()
     const write = vi.fn(async () => undefined)

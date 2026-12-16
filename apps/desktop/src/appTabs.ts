@@ -105,17 +105,18 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     // switch cannot silently drop the outgoing tab's draft.
     if (materializer.hasPending(activeBefore.id)) materializer.flushTab(activeBefore.id)
     deps.commitWorkspace(focusTab(store.getWorkspace(), id))
+    const tab = tabById(id)
+    if (tab && !sessionContentLoaded(tab)) {
+      registry.clearActiveView()
+      void loadLazyTab(tab)
+      return
+    }
     const nextView = registry.getView(id) ?? reviveEvicted(id)
     if (!nextView) return
     registry.setActiveView(id)
     // Bound the live set: past the budget, the least recently activated clean
     // background tab is released (its text already lives in the store).
     evictOverBudget(id)
-    const tab = tabById(id)
-    if (tab && !sessionContentLoaded(tab)) {
-      void loadLazyTab(tab)
-      return
-    }
     const tabContents = store.docs().has(id) ? store.getTabDoc(id) : flattenDoc(nextView.state.doc)
     views.syncDoc(tabContents, id)
     if (tab && !deps.documentIndex.hasDocument(id, tab.documentId)) {
@@ -141,10 +142,14 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     const tab = tabById(tabId)
     if (!tab) return null
     const text = deps.documentScaleRegistry.takeText(tabId)
-    const view = registry.revive(tabId, (host, detachedDoc) => createEditor(
-      host,
-      views.editorOptions(store.getTabDoc(tab.id), tab.id, tab.documentId, text ?? detachedDoc),
-    ))
+    const view = registry.revive(tabId, (host, detachedDoc) => {
+      const preloaded = text ?? detachedDoc
+      if (preloaded) deps.documentScaleRegistry.setLines(tabId, preloaded.lines)
+      return createEditor(
+        host,
+        views.editorOptions(store.getTabDoc(tab.id), tab.id, tab.documentId, preloaded),
+      )
+    })
     if (view) {
       deps.applyScalePolicy(view, tabId)
       // Settings may have changed while the tab had no view: the spellcheck and
@@ -180,14 +185,16 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       deps.rememberRecent(path)
       const updated = openSession(lazy, snapshot)
       // Unconditional: a retry after a failed load must clear stale read-only
-      // / byte metadata left by the previous attempt.
+      // / byte / line metadata left by the previous attempt.
       deps.documentScaleRegistry.setBytes(updated.id, snapshot.stats?.byteLength)
+      deps.documentScaleRegistry.setLines(updated.id, snapshot.docText?.lines ?? snapshot.stats?.lineCount)
       deps.documentScaleRegistry.setReadOnly(updated.id, tier === "readonly")
       if (!views.resetTabDocument(updated, snapshot.contents, snapshot.docText)) {
-        // No view yet: commit the session and let ensureViews apply the policy.
-        deps.commitWorkspace(replaceTabSession(store.getWorkspace(), updated))
+        // No view yet: stage text and doc before committing workspace so
+        // ensureViews finds them even if commitWorkspace renders synchronously.
         store.setTabDoc(updated.id, snapshot.contents)
         if (snapshot.docText) deps.documentScaleRegistry.stashText(updated.id, snapshot.docText)
+        deps.commitWorkspace(replaceTabSession(store.getWorkspace(), updated))
         views.syncDoc(snapshot.contents, updated.id)
       }
     } catch (error) {
@@ -270,12 +277,13 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     // The neighbor that slides into the closed slot may be an LRU-evicted tab or
     // a still-unloaded lazy tab; activating it blindly would leave a blank
     // editor (no view) or overwrite unread disk content with an empty doc.
-    const nextView = registry.getView(active.id) ?? reviveEvicted(active.id)
-    if (nextView) registry.setActiveView(active.id)
     if (!sessionContentLoaded(active)) {
+      registry.clearActiveView()
       void loadLazyTab(active)
       return !closed.tabs.some(item => item.id === id)
     }
+    const nextView = registry.getView(active.id) ?? reviveEvicted(active.id)
+    if (nextView) registry.setActiveView(active.id)
     views.syncDoc(
       store.docs().has(active.id)
         ? store.getTabDoc(active.id)

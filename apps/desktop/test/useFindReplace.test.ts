@@ -319,4 +319,70 @@ describe("useFindReplace unified rope search & safe-mode regex worker", () => {
       cleanup()
     }
   })
+
+  it("releases worker doc text on close and clearActiveMatch and re-syncs when searched again", async () => {
+    const { view, cleanup } = mountView("alpha beta", false)
+    try {
+      const posted: RegexWorkerRequest[] = []
+      const createRegexWorker = (): WorkerLike => {
+        const state = { docKey: -1, chunks: [] as string[], text: "" }
+        const worker: WorkerLike = {
+          onmessage: null,
+          onerror: null,
+          terminate: vi.fn(),
+          postMessage(data: unknown) {
+            const msg = data as RegexWorkerRequest
+            posted.push(msg)
+            const response = handleRegexWorkerMessage(state, msg)
+            if (response) {
+              queueMicrotask(() => {
+                worker.onmessage?.({ data: response } as MessageEvent<RegexWorkerResponse>)
+              })
+            }
+          },
+        }
+        return worker
+      }
+
+      const { result } = renderHook(() =>
+        useFindReplace({
+          getView: () => view,
+          getDoc: () => "",
+          isActiveSafeMode: () => true,
+          createRegexWorker,
+          regexTimeoutMs: 50,
+        }),
+      )
+
+      act(() => {
+        result.current.onRegex(true)
+        result.current.onQuery("alpha")
+      })
+      await act(async () => {
+        result.current.go("next")
+        await new Promise(resolve => setTimeout(resolve, 10))
+      })
+      expect(posted.filter(m => m.type === "syncStart")).toHaveLength(1)
+
+      act(() => {
+        result.current.close()
+      })
+      expect(posted.filter(m => m.type === "clear")).toHaveLength(1)
+
+      // Searching again re-syncs the document.
+      await act(async () => {
+        result.current.go("next")
+        await new Promise(resolve => setTimeout(resolve, 10))
+      })
+      expect(posted.filter(m => m.type === "syncStart")).toHaveLength(2)
+
+      // Switching tabs calls clearActiveMatch(), which also clears the worker doc.
+      act(() => {
+        result.current.clearActiveMatch()
+      })
+      expect(posted.filter(m => m.type === "clear")).toHaveLength(2)
+    } finally {
+      cleanup()
+    }
+  })
 })
