@@ -1,0 +1,215 @@
+---
+import BrandMark from "./BrandMark.astro"
+import { getFooter, getNav } from "../lib/i18n"
+import {
+  CONTRIBUTING_URL,
+  LICENSE_URL,
+  localePath,
+  RELEASE,
+  REPO_URL,
+  SECURITY_URL,
+  type Locale,
+} from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const f = getFooter(locale)
+const nav = getNav(locale)
+const lp = (p: string) => localePath(locale, p)
+---
+
+<footer class="site-footer">
+  <div class="container">
+    <div class="footer-grid">
+      <div class="footer-brand">
+        <a href={lp("/")} class="footer-logo" aria-label={nav.homeLabel}>
+          <BrandMark height={19} />
+          <span class="footer-word">oh-my-md</span>
+          <span class="footer-version mono tabular">{RELEASE.tag}</span>
+        </a>
+        <p class="footer-tagline">{f.tagline}</p>
+      </div>
+
+      <div class="footer-col">
+        <p class="footer-heading">{f.product}</p>
+        <ul>
+          <li><a href={lp("/download")}>{f.download}</a></li>
+          <li><a href={`${lp("/")}#features`}>{f.features}</a></li>
+          <li><a href={`${lp("/")}#performance`}>{f.performance}</a></li>
+          <li><a href={lp("/changelog")}>{f.changelog}</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <p class="footer-heading">{f.resources}</p>
+        <ul>
+          <li><a href={lp("/docs")}>{f.docs}</a></li>
+          <li><a href={lp("/docs/keyboard-shortcuts")}>{f.shortcuts}</a></li>
+          <li><a href={lp("/docs/custom-themes")}>{f.themes}</a></li>
+          <li><a href={lp("/docs/troubleshooting")}>{f.troubleshooting}</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <p class="footer-heading">{f.tools}</p>
+        <ul>
+          <li><a href={lp("/editor")}>{f.onlineEditor}</a></li>
+          <li><a href={lp("/tools/markdown-table-editor")}>{f.tableEditor}</a></li>
+          <li><a href={lp("/tools/markdown-to-html")}>{f.markdownToHtml}</a></li>
+          <li><a href={lp("/tools/markdown-cheat-sheet")}>{f.cheatSheet}</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <p class="footer-heading">{f.compare}</p>
+        <ul>
+          <li><a href={lp("/alternatives/typora")}>{f.typora}</a></li>
+          <li><a href={lp("/alternatives/obsidian")}>{f.obsidian}</a></li>
+          <li><a href={lp("/alternatives/vscode")}>{f.vscode}</a></li>
+          <li><a href={REPO_URL} target="_blank" rel="noopener noreferrer">{f.github}</a></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="footer-bottom">
+      <p>{f.copyright}</p>
+      <div class="footer-legal">
+        <a href={SECURITY_URL} target="_blank" rel="noopener noreferrer">{f.security}</a>
+        <span aria-hidden="true">·</span>
+        <a href={CONTRIBUTING_URL} target="_blank" rel="noopener noreferrer">{f.contributing}</a>
+        <span aria-hidden="true">·</span>
+        <a href={LICENSE_URL} target="_blank" rel="noopener noreferrer">{f.license}</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<style>
+  .site-footer {
+    border-top: 1px solid var(--site-border);
+    background: var(--site-bg-subtle);
+    padding: 56px 0 36px;
+    font-size: 0.875rem;
+  }
+
+  .footer-grid {
+    display: grid;
+    grid-template-columns: 1.5fr repeat(4, 1fr);
+    gap: 32px;
+    padding-bottom: 44px;
+    border-bottom: 1px solid var(--site-border);
+  }
+
+  .footer-logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--site-fg);
+    margin-bottom: 14px;
+  }
+
+  .footer-word {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+  }
+
+  .footer-version {
+    font-size: 0.72rem;
+    color: var(--site-muted);
+    margin-left: 2px;
+  }
+
+  .footer-tagline {
+    margin: 0;
+    max-width: 34ch;
+    color: var(--site-muted);
+    line-height: 1.6;
+    font-size: 0.84375rem;
+  }
+
+  .footer-heading {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 1.2;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--site-muted);
+    margin: 0 0 14px;
+  }
+
+  :global(html[lang="zh-Hans"]) .footer-heading {
+    text-transform: none;
+    letter-spacing: 0.04em;
+  }
+
+  .footer-col ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .footer-col a {
+    color: var(--site-fg-secondary);
+    font-size: 0.84375rem;
+    transition: color var(--dur-fast) var(--ease-press);
+  }
+
+  .footer-col a:hover {
+    color: var(--site-fg);
+  }
+
+  .footer-bottom {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-top: 24px;
+    color: var(--site-muted);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+
+  .footer-bottom p {
+    margin: 0;
+  }
+
+  .footer-legal {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .footer-legal span[aria-hidden="true"] {
+    opacity: 0.45;
+  }
+
+  .footer-legal a {
+    transition: color var(--dur-fast) var(--ease-press);
+  }
+
+  .footer-legal a:hover {
+    color: var(--site-fg);
+  }
+
+  @media (max-width: 1024px) {
+    .footer-grid {
+      grid-template-columns: repeat(2, 1fr);
+      gap: 32px;
+    }
+
+    .footer-brand {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

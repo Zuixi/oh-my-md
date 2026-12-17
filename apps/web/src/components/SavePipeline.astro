@@ -1,0 +1,362 @@
+---
+import type { Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+const groupId = `save-pipeline-label-${locale}`
+---
+
+<div class="sp-root" data-save-pipeline data-scenario="clean">
+  <div class="sp-bar">
+    <span id={groupId} class="sp-bar-label mono">
+      {isZh ? "模拟场景" : "SIMULATE"}
+    </span>
+    <div class="sp-toggle" role="radiogroup" aria-labelledby={groupId}>
+      <button
+        type="button"
+        role="radio"
+        class="sp-radio mono is-active"
+        aria-checked="true"
+        tabindex="0"
+        data-sp-choice="clean"
+      >
+        {isZh ? "正常保存" : "Clean save"}
+      </button>
+      <button
+        type="button"
+        role="radio"
+        class="sp-radio mono"
+        aria-checked="false"
+        tabindex="-1"
+        data-sp-choice="conflict"
+      >
+        {isZh ? "外部修改冲突" : "External edit"}
+      </button>
+    </div>
+  </div>
+
+  <div class="sp-stage">
+    <div class="sp-flow">
+      <div class="sp-node mono">
+        <span class="sp-node-title">open</span>
+        <span class="sp-node-sub">[hash₁]</span>
+      </div>
+      <span class="sp-arrow" aria-hidden="true">→</span>
+      <div class="sp-node mono">
+        <span class="sp-node-title">edit</span>
+        <span class="sp-node-sub">[buffer]</span>
+      </div>
+      <span class="sp-arrow" aria-hidden="true">→</span>
+      <div class="sp-node sp-node--gate mono">
+        <span class="sp-node-title">blake3 re-read</span>
+        <span class="sp-node-sub">[hash₂]</span>
+      </div>
+    </div>
+
+    <div class="sp-fork">
+      <div class="sp-branch sp-branch--clean">
+        <span class="sp-branch-cond mono">hash₁ == hash₂</span>
+        <div class="sp-outcome sp-outcome--clean mono">
+          <span class="sp-outcome-title">Saved</span>
+          <span class="sp-outcome-sub">{isZh ? "原子重命名 · atomic rename" : "atomic rename"}</span>
+        </div>
+      </div>
+
+      <div class="sp-branch sp-branch--conflict">
+        <span class="sp-branch-cond mono">hash₁ != hash₂</span>
+        <div class="sp-outcome sp-outcome--conflict mono">
+          <span class="sp-outcome-title">Conflict</span>
+          <span class="sp-outcome-sub">{isZh ? "提示处理 · 零字节丢失" : "prompt · 0 bytes lost"}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p
+    class="sp-explain mono"
+    aria-live="polite"
+    data-sp-explain
+    data-text-clean={isZh
+      ? "hash₁ == hash₂ — 写入临时文件并原子重命名落盘，无部分写入风险。"
+      : "hash₁ == hash₂ — temp file flushed and atomically renamed into place."}
+    data-text-conflict={isZh
+      ? "hash₁ != hash₂ — 自动保存已暂停；可选择对比 / 重载 / 覆盖 / 另存副本。"
+      : "hash₁ != hash₂ — autosave paused; Compare / Reload / Overwrite / Save copy."}
+  >
+    {isZh
+      ? "hash₁ == hash₂ — 写入临时文件并原子重命名落盘，无部分写入风险。"
+      : "hash₁ == hash₂ — temp file flushed and atomically renamed into place."}
+  </p>
+</div>
+
+<style>
+  .sp-root {
+    border: 1px solid var(--site-border);
+    border-radius: var(--radius-md);
+    background: var(--site-bg);
+    overflow: hidden;
+  }
+
+  .sp-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--site-border);
+    background: var(--site-bg-surface);
+  }
+
+  .sp-bar-label {
+    font-size: 0.68rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    color: var(--site-muted);
+  }
+
+  .sp-toggle {
+    display: inline-flex;
+    border: 1px solid var(--site-border-strong);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .sp-radio {
+    height: 28px;
+    padding: 0 11px;
+    border: 0;
+    background: transparent;
+    color: var(--site-fg-secondary);
+    font-size: 0.72rem;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--dur-fast) var(--ease-press), color var(--dur-fast) var(--ease-press);
+  }
+
+  .sp-radio + .sp-radio {
+    border-left: 1px solid var(--site-border-strong);
+  }
+
+  .sp-radio:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .sp-radio:hover {
+    color: var(--site-fg);
+  }
+
+  .sp-radio.is-active {
+    background: var(--site-accent-soft);
+    color: var(--site-fg);
+  }
+
+  .sp-stage {
+    padding: clamp(22px, 3.2vw, 32px) clamp(16px, 2.5vw, 24px);
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .sp-flow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .sp-node {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--site-border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--site-bg-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .sp-node--gate {
+    border-color: var(--site-fg-secondary);
+  }
+
+  .sp-node-title {
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--site-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sp-node-sub {
+    font-size: 0.7rem;
+    color: var(--site-muted);
+  }
+
+  .sp-arrow {
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    color: var(--site-muted);
+  }
+
+  .sp-fork {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    padding-top: 16px;
+    border-top: 1px solid var(--site-border);
+    position: relative;
+  }
+
+  .sp-branch {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: opacity var(--dur-base) var(--ease-press);
+  }
+
+  .sp-branch::before {
+    content: "";
+    position: absolute;
+    top: -16px;
+    left: 20px;
+    width: 1px;
+    height: 12px;
+    background: var(--site-border-strong);
+  }
+
+  .sp-branch-cond {
+    font-size: 0.68rem;
+    color: var(--site-fg-secondary);
+    padding-left: 2px;
+  }
+
+  .sp-outcome {
+    padding: 12px 14px;
+    border: 1px solid var(--site-border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--site-bg-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    transition:
+      border-color var(--dur-base) var(--ease-press),
+      background-color var(--dur-base) var(--ease-press);
+  }
+
+  .sp-outcome-title {
+    font-size: 0.8rem;
+    font-weight: 500;
+  }
+
+  .sp-outcome-sub {
+    font-size: 0.7rem;
+  }
+
+  .sp-root[data-scenario="clean"] .sp-outcome--clean {
+    border-color: var(--site-diff-add-fg);
+    background: var(--site-diff-add-bg);
+    color: var(--site-diff-add-fg);
+  }
+
+  .sp-root[data-scenario="conflict"] .sp-outcome--conflict {
+    border-color: var(--site-diff-del-fg);
+    background: var(--site-diff-del-bg);
+    color: var(--site-diff-del-fg);
+  }
+
+  .sp-root[data-scenario="clean"] .sp-outcome--conflict,
+  .sp-root[data-scenario="conflict"] .sp-outcome--clean {
+    border-style: dashed;
+    border-color: var(--site-border);
+    background: transparent;
+    color: var(--site-muted);
+  }
+
+  .sp-explain {
+    margin: 0;
+    padding: 11px 16px;
+    border-top: 1px solid var(--site-border);
+    background: var(--site-bg-surface);
+    font-size: 0.74rem;
+    line-height: 1.5;
+    color: var(--site-fg-secondary);
+  }
+
+  @media (max-width: 560px) {
+    .sp-flow {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .sp-arrow {
+      align-self: center;
+      transform: rotate(90deg);
+    }
+
+    .sp-fork {
+      grid-template-columns: 1fr;
+    }
+
+    .sp-branch::before {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sp-radio,
+    .sp-branch,
+    .sp-outcome {
+      transition: none;
+    }
+  }
+</style>
+
+<script is:inline>
+  (() => {
+    document.querySelectorAll("[data-save-pipeline]").forEach((root) => {
+      const radios = Array.from(root.querySelectorAll("[data-sp-choice]"))
+      const explain = root.querySelector("[data-sp-explain]")
+      const select = (choice, moveFocus) => {
+        root.setAttribute("data-scenario", choice)
+        radios.forEach((btn) => {
+          const active = btn.getAttribute("data-sp-choice") === choice
+          btn.setAttribute("aria-checked", String(active))
+          btn.setAttribute("tabindex", active ? "0" : "-1")
+          btn.classList.toggle("is-active", active)
+          if (active && moveFocus) btn.focus()
+        })
+        if (explain) {
+          const text = explain.getAttribute(`data-text-${choice}`)
+          if (text) explain.textContent = text
+        }
+      }
+      radios.forEach((btn, idx) => {
+        btn.addEventListener("click", () => {
+          const choice = btn.getAttribute("data-sp-choice")
+          if (choice) select(choice, false)
+        })
+        btn.addEventListener("keydown", (e) => {
+          let next = -1
+          if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (idx + 1) % radios.length
+          else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (idx - 1 + radios.length) % radios.length
+          else if (e.key === "Home") next = 0
+          else if (e.key === "End") next = radios.length - 1
+          else if (e.key === " " || e.key === "Enter") next = idx
+          if (next === -1) return
+          e.preventDefault()
+          const choice = radios[next].getAttribute("data-sp-choice")
+          if (choice) select(choice, true)
+        })
+      })
+    })
+  })()
+</script>

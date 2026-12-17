@@ -1,0 +1,268 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "meta": {
+    "name": "oh-my-md.app Design System",
+    "thesis": "The Typesetter's Darkroom & Fine Press",
+    "version": "2.0.0",
+    "defaultTheme": "dark",
+    "locales": ["en", "zh-Hans"]
+  },
+  "color": {
+    "dark": {
+      "site": {
+        "bg": { "$value": "#0E0E0E", "$type": "color", "$description": "Primary page ground (carbon, zero blue tint)" },
+        "bgSubtle": { "$value": "#131313", "$type": "color", "$description": "Recessed bands, ruler tracks, footer" },
+        "bgElevated": { "$value": "#161616", "$type": "color", "$description": "Structural chrome (mirrors --omd-chrome 1:1)" },
+        "bgCanvas": { "$value": "#1E1E1E", "$type": "color", "$description": "Editor stage & proof sheet (mirrors --omd-bg 1:1)" },
+        "fg": { "$value": "#EDEDEC", "$type": "color", "$description": "Primary ink (16.48:1 on #0E0E0E)" },
+        "fgSecondary": { "$value": "#A8A8A6", "$type": "color", "$description": "Body copy (8.10:1 on #0E0E0E)" },
+        "muted": { "$value": "#858583", "$type": "color", "$description": "Captions, gutters, ticks (5.22:1 on #0E0E0E, 4.89:1 on #161616)" },
+        "border": { "$value": "rgba(255, 255, 255, 0.10)", "$type": "color", "$description": "Continuous Swiss hairline rule" },
+        "borderStrong": { "$value": "rgba(255, 255, 255, 0.22)", "$type": "color", "$description": "Active frame, registration marks, major ticks" },
+        "accent": { "$value": "#0066FF", "$type": "color", "$description": "Solid primary CTA fill (#FFFFFF ink = 4.83:1 AA)" },
+        "accentHover": { "$value": "#0052CC", "$type": "color", "$description": "Primary CTA hover fill (#FFFFFF ink = 6.82:1 AA)" },
+        "accentSignal": { "$value": "#2E7DFF", "$type": "color", "$description": "Logo bridge on dark, live ruler bar, focus ring (5.05:1 on #0E0E0E)" },
+        "accentText": { "$value": "#5B9BFF", "$type": "color", "$description": "Inline links & mono status accents (6.97:1 on #0E0E0E)" },
+        "accentSoft": { "$value": "rgba(46, 125, 255, 0.12)", "$type": "color", "$description": "Active row/tab subtle wash" },
+        "accentFg": { "$value": "#FFFFFF", "$type": "color", "$description": "Ink on solid --site-accent buttons" },
+        "diffAddBg": { "$value": "rgba(63, 185, 80, 0.14)", "$type": "color" },
+        "diffAddFg": { "$value": "#7CE095", "$type": "color", "$description": "8.97:1 over blended #161616" },
+        "diffDelBg": { "$value": "rgba(248, 81, 73, 0.14)", "$type": "color" },
+        "diffDelFg": { "$value": "#FF9B93", "$type": "color", "$description": "7.62:1 over blended #161616; also pipeline Conflict state" },
+        "warnBg": { "$value": "rgba(232, 176, 75, 0.10)", "$type": "color" },
+        "warnBorder": { "$value": "rgba(232, 176, 75, 0.42)", "$type": "color" },
+        "warnFg": { "$value": "#E8B04B", "$type": "color", "$description": "9.88:1 on #0E0E0E" }
+      },
+      "omd": {
+        "$description": "1:1 mirror of apps/desktop/src/styles.css dark theme",
+        "bg": { "$value": "#1E1E1E", "$type": "color" },
+        "chrome": { "$value": "#161616", "$type": "color" },
+        "panelBg": { "$value": "#252526", "$type": "color" },
+        "fg": { "$value": "#E8E8E8", "$type": "color" },
+        "muted": { "$value": "#9A9A9A", "$type": "color" },
+        "border": { "$value": "#333333", "$type": "color" },
+        "link": { "$value": "#79B8FF", "$type": "color" },
+        "codeBg": { "$value": "rgba(255, 255, 255, 0.06)", "$type": "color" },
+        "codeBlockBg": { "$value": "#2D2D2D", "$type": "color" },
+        "quote": { "$value": "#B0B0B0", "$type": "color" },
+        "bar": { "$value": "#555555", "$type": "color" },
+        "errorBg": { "$value": "#3A1F1F", "$type": "color" },
+        "errorFg": { "$value": "#FF8A8A", "$type": "color" },
+        "errorBorder": { "$value": "#7C4040", "$type": "color" },
+        "warningBorder": { "$value": "#F59E0B", "$type": "color" },
+        "cursor": { "$value": "#FFFFFF", "$type": "color" },
+        "selectionBg": { "$value": "#264F78", "$type": "color" },
+        "selectionBgUnfocused": { "$value": "#3A3D41", "$type": "color" },
+        "rowHover": { "$value": "rgba(255, 255, 255, 0.06)", "$type": "color" },
+        "syn": {
+          "keyword": { "$value": "#FF7B72", "$type": "color" },
+          "string": { "$value": "#A5D6FF", "$type": "color" },
+          "number": { "$value": "#79C0FF", "$type": "color" },
+          "comment": { "$value": "#8B949E", "$type": "color" },
+          "function": { "$value": "#D2A8FF", "$type": "color" },
+          "definition": { "$value": "#FFA657", "$type": "color" },
+          "type": { "$value": "#FFA657", "$type": "color" },
+          "tag": { "$value": "#7EE787", "$type": "color" },
+          "attribute": { "$value": "#79C0FF", "$type": "color" },
+          "punctuation": { "$value": "#C9D1D9", "$type": "color" }
+        }
+      },
+      "starlight": {
+        "accentLow": { "$value": "#0F2240", "$type": "color" },
+        "accent": { "$value": "#2E7DFF", "$type": "color" },
+        "accentHigh": { "$value": "#B8D4FF", "$type": "color" },
+        "white": { "$value": "#EDEDEC", "$type": "color" },
+        "gray1": { "$value": "#DFDFDD", "$type": "color" },
+        "gray2": { "$value": "#A8A8A6", "$type": "color" },
+        "gray3": { "$value": "#858583", "$type": "color" },
+        "gray4": { "$value": "#4E4E4C", "$type": "color" },
+        "gray5": { "$value": "#262626", "$type": "color" },
+        "gray6": { "$value": "#161616", "$type": "color" },
+        "black": { "$value": "#0E0E0E", "$type": "color" }
+      }
+    },
+    "light": {
+      "site": {
+        "bg": { "$value": "#F8F7F4", "$type": "color", "$description": "Uncoated archival cotton paper ground" },
+        "bgSubtle": { "$value": "#EFECE6", "$type": "color", "$description": "Recessed folio bands, ruler tracks, footer" },
+        "bgElevated": { "$value": "#F7F7F7", "$type": "color", "$description": "Structural chrome (mirrors --omd-chrome 1:1)" },
+        "bgCanvas": { "$value": "#FFFFFF", "$type": "color", "$description": "Editor stage, proof sheet, PDF specimen (mirrors --omd-bg 1:1)" },
+        "fg": { "$value": "#111111", "$type": "color", "$description": "Letterpress ink (17.63:1 on #F8F7F4)" },
+        "fgSecondary": { "$value": "#424240", "$type": "color", "$description": "Body copy (9.40:1 on #F8F7F4)" },
+        "muted": { "$value": "#5E5E5B", "$type": "color", "$description": "Captions, gutters, ticks (6.07:1 on #F8F7F4, 5.52:1 on #EFECE6)" },
+        "border": { "$value": "rgba(17, 17, 17, 0.11)", "$type": "color", "$description": "Continuous Swiss hairline rule" },
+        "borderStrong": { "$value": "rgba(17, 17, 17, 0.24)", "$type": "color", "$description": "Active frame, registration marks, major ticks" },
+        "accent": { "$value": "#0066FF", "$type": "color", "$description": "Logo bridge & solid CTA fill (#FFFFFF = 4.83:1; on #F8F7F4 = 4.51:1)" },
+        "accentHover": { "$value": "#0052CC", "$type": "color", "$description": "Primary CTA hover fill (#FFFFFF = 6.82:1)" },
+        "accentSignal": { "$value": "#0066FF", "$type": "color", "$description": "Live ruler bar, active underline, focus ring" },
+        "accentText": { "$value": "#0055D4", "$type": "color", "$description": "Inline links & mono status accents (6.03:1 on #F8F7F4)" },
+        "accentSoft": { "$value": "rgba(0, 102, 255, 0.08)", "$type": "color", "$description": "Active row/tab subtle wash" },
+        "accentFg": { "$value": "#FFFFFF", "$type": "color", "$description": "Ink on solid --site-accent buttons" },
+        "diffAddBg": { "$value": "rgba(26, 127, 55, 0.09)", "$type": "color" },
+        "diffAddFg": { "$value": "#116329", "$type": "color", "$description": "6.53:1 over blended #FFFFFF" },
+        "diffDelBg": { "$value": "rgba(207, 34, 46, 0.09)", "$type": "color" },
+        "diffDelFg": { "$value": "#A40E26", "$type": "color", "$description": "6.82:1 over blended #FFFFFF; also pipeline Conflict state" },
+        "warnBg": { "$value": "rgba(180, 105, 0, 0.08)", "$type": "color" },
+        "warnBorder": { "$value": "rgba(180, 105, 0, 0.38)", "$type": "color" },
+        "warnFg": { "$value": "#8A5300", "$type": "color", "$description": "5.91:1 on #F8F7F4" }
+      },
+      "omd": {
+        "$description": "1:1 mirror of apps/desktop/src/styles.css light theme",
+        "bg": { "$value": "#FFFFFF", "$type": "color" },
+        "chrome": { "$value": "#F7F7F7", "$type": "color" },
+        "panelBg": { "$value": "#FFFFFF", "$type": "color" },
+        "fg": { "$value": "#1A1A1A", "$type": "color" },
+        "muted": { "$value": "#666666", "$type": "color" },
+        "border": { "$value": "#EEEEEE", "$type": "color" },
+        "link": { "$value": "#0969DA", "$type": "color" },
+        "codeBg": { "$value": "rgba(0, 0, 0, 0.04)", "$type": "color" },
+        "codeBlockBg": { "$value": "#F8F8F8", "$type": "color" },
+        "quote": { "$value": "#555555", "$type": "color" },
+        "bar": { "$value": "#D0D0D0", "$type": "color" },
+        "errorBg": { "$value": "#FFF5F5", "$type": "color" },
+        "errorFg": { "$value": "#AA0000", "$type": "color" },
+        "errorBorder": { "$value": "#F0C0C0", "$type": "color" },
+        "warningBorder": { "$value": "#D97706", "$type": "color" },
+        "cursor": { "$value": "#1A1A1A", "$type": "color" },
+        "selectionBg": { "$value": "#D7D4F0", "$type": "color" },
+        "selectionBgUnfocused": { "$value": "#D9D9D9", "$type": "color" },
+        "rowHover": { "$value": "rgba(0, 0, 0, 0.05)", "$type": "color" },
+        "syn": {
+          "keyword": { "$value": "#CF222E", "$type": "color" },
+          "string": { "$value": "#0A3069", "$type": "color" },
+          "number": { "$value": "#0550AE", "$type": "color" },
+          "comment": { "$value": "#6E7781", "$type": "color" },
+          "function": { "$value": "#8250DF", "$type": "color" },
+          "definition": { "$value": "#953800", "$type": "color" },
+          "type": { "$value": "#953800", "$type": "color" },
+          "tag": { "$value": "#116329", "$type": "color" },
+          "attribute": { "$value": "#0550AE", "$type": "color" },
+          "punctuation": { "$value": "#24292F", "$type": "color" }
+        }
+      },
+      "starlight": {
+        "accentLow": { "$value": "#DCEAFF", "$type": "color" },
+        "accent": { "$value": "#0066FF", "$type": "color" },
+        "accentHigh": { "$value": "#003B99", "$type": "color" },
+        "white": { "$value": "#111111", "$type": "color" },
+        "gray1": { "$value": "#222220", "$type": "color" },
+        "gray2": { "$value": "#424240", "$type": "color" },
+        "gray3": { "$value": "#5E5E5B", "$type": "color" },
+        "gray4": { "$value": "#8F8F8B", "$type": "color" },
+        "gray5": { "$value": "#D8D6D0", "$type": "color" },
+        "gray6": { "$value": "#EFECE6", "$type": "color" },
+        "gray7": { "$value": "#F8F7F4", "$type": "color" },
+        "black": { "$value": "#F8F7F4", "$type": "color" }
+      }
+    }
+  },
+  "typography": {
+    "fontFamily": {
+      "serif": {
+        "$value": ["Newsreader", "Source Serif 4", "Georgia", "Songti SC", "Noto Serif CJK SC", "STSong", "serif"],
+        "$type": "fontFamily",
+        "$description": "Display headlines, editorial accents, and live @omd/engine canvas (--omd-font-family)"
+      },
+      "sans": {
+        "$value": ["IBM Plex Sans", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "sans-serif"],
+        "$type": "fontFamily",
+        "$description": "Swiss UI chrome, body copy, and --omd-ui-font-family"
+      },
+      "mono": {
+        "$value": ["IBM Plex Mono", "ui-monospace", "SFMono-Regular", "Menlo", "Monaco", "Consolas", "monospace"],
+        "$type": "fontFamily",
+        "$description": "Tabular specs, gutter markers, diffs, CLI commands, and --omd-font-family-mono"
+      }
+    },
+    "scale": {
+      "display": {
+        "$type": "typography",
+        "$value": { "fontFamily": "{typography.fontFamily.serif}", "fontSize": "clamp(2.85rem, 6.2vw, 5.15rem)", "fontWeight": 400, "lineHeight": 0.99, "letterSpacing": "-0.03em" }
+      },
+      "h1": {
+        "$type": "typography",
+        "$value": { "fontFamily": "{typography.fontFamily.serif}", "fontSize": "clamp(2.2rem, 4.4vw, 3.5rem)", "fontWeight": 400, "lineHeight": 1.05, "letterSpacing": "-0.025em" }
+      },
+      "h2": {
+        "$type": "typography",
+        "$value": { "fontFamily": "{typography.fontFamily.serif}", "fontSize": "clamp(1.85rem, 3.4vw, 2.75rem)", "fontWeight": 400, "lineHeight": 1.1, "letterSpacing": "-0.02em" }
+      },
+      "h3": {
+        "$type": "typography",
+        "$value": { "fontFamily": "{typography.fontFamily.sans}", "fontSize": "clamp(1.06rem, 1.3vw, 1.2rem)", "fontWeight": 500, "lineHeight": 1.3, "letterSpacing": "-0.01em" }
+      },
+      "lead": {
+        "$type": "typography",
+        "$value": { "fontFamily": "{typography.fontFamily.sans}", "fontSize": "clamp(1.02rem, 1.35vw, 1.15rem)", "fontWeight": 400, "lineHeight": 1.62, "letterSpacing": "-0.005em" }
+      },
+      "body": {
+        "$type": "typography",
+        "$value": { "fontFamily": "{typography.fontFamily.sans}", "fontSize": "0.9375rem", "fontWeight": 400, "lineHeight": 1.62, "letterSpacing": "0em" }
+      },
+      "gutter": {
+        "$type": "typography",
+        "$value": { "fontFamily": "{typography.fontFamily.mono}", "fontSize": "0.6875rem", "fontWeight": 500, "lineHeight": 1.2, "letterSpacing": "0.08em" }
+      },
+      "monoSm": {
+        "$type": "typography",
+        "$value": { "fontFamily": "{typography.fontFamily.mono}", "fontSize": "0.78rem", "fontWeight": 400, "lineHeight": 1.5, "letterSpacing": "0em" }
+      }
+    },
+    "zhOverrides": {
+      "displayLineHeight": { "$value": 1.14, "$type": "number" },
+      "h2LineHeight": { "$value": 1.22, "$type": "number" },
+      "bodyLineHeight": { "$value": 1.74, "$type": "number" },
+      "headingLetterSpacing": { "$value": "-0.01em", "$type": "dimension" }
+    }
+  },
+  "spacing": {
+    "1": { "$value": "4px", "$type": "dimension" },
+    "2": { "$value": "8px", "$type": "dimension" },
+    "3": { "$value": "12px", "$type": "dimension" },
+    "4": { "$value": "16px", "$type": "dimension" },
+    "5": { "$value": "20px", "$type": "dimension" },
+    "6": { "$value": "24px", "$type": "dimension" },
+    "8": { "$value": "32px", "$type": "dimension" },
+    "9": { "$value": "36px", "$type": "dimension" },
+    "12": { "$value": "48px", "$type": "dimension" },
+    "16": { "$value": "64px", "$type": "dimension" },
+    "containerMax": { "$value": "1280px", "$type": "dimension" },
+    "containerNarrow": { "$value": "860px", "$type": "dimension" },
+    "headerHeight": { "$value": "56px", "$type": "dimension" },
+    "gutter": { "$value": "clamp(20px, 4vw, 48px)", "$type": "dimension" },
+    "sectionY": { "$value": "clamp(72px, 9vw, 128px)", "$type": "dimension" },
+    "colophonY": { "$value": "clamp(88px, 11vw, 148px)", "$type": "dimension" }
+  },
+  "radius": {
+    "none": { "$value": "0px", "$type": "dimension", "$description": "Planes, bands, rules, diff sheets, caliper, ledger" },
+    "sm": { "$value": "2px", "$type": "dimension", "$description": "Buttons, inputs, tabs, pipeline nodes, copy chips" },
+    "md": { "$value": "4px", "$type": "dimension", "$description": "Outer editor folio frame and inline kbd only" }
+  },
+  "shadow": {
+    "none": { "$value": "none", "$type": "shadow" },
+    "folioDark": { "$value": "0 24px 60px rgba(0, 0, 0, 0.42)", "$type": "shadow", "$description": "Reserved for miniature A4 PDF specimen" },
+    "folioLight": { "$value": "0 18px 48px rgba(17, 17, 17, 0.08)", "$type": "shadow", "$description": "Reserved for miniature A4 PDF specimen" }
+  },
+  "texture": {
+    "grainOpacityDark": { "$value": 0.025, "$type": "number" },
+    "grainOpacityLight": { "$value": 0.03, "$type": "number" },
+    "registrationTickSize": { "$value": "7px", "$type": "dimension" }
+  },
+  "motion": {
+    "easing": {
+      "press": { "$value": [0.22, 1, 0.36, 1], "$type": "cubicBezier" }
+    },
+    "duration": {
+      "fast": { "$value": "120ms", "$type": "duration" },
+      "base": { "$value": "220ms", "$type": "duration" },
+      "enter": { "$value": "500ms", "$type": "duration" },
+      "stagger": { "$value": "50ms", "$type": "duration" }
+    }
+  },
+  "breakpoint": {
+    "sm": { "$value": "640px", "$type": "dimension" },
+    "md": { "$value": "860px", "$type": "dimension" },
+    "lg": { "$value": "1024px", "$type": "dimension" },
+    "xl": { "$value": "1280px", "$type": "dimension" }
+  }
+}

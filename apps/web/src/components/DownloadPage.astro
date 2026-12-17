@@ -1,0 +1,486 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro"
+import { localePath, RELEASE, REPO_URL, SECURITY_URL, SITE_URL, WINGET_ID, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+const lp = (p: string) => localePath(locale, p)
+
+const title = isZh
+  ? `下载 oh-my-md ${RELEASE.tag} — macOS、Windows 与 Linux`
+  : `Download oh-my-md ${RELEASE.tag} — macOS, Windows & Linux`
+
+const description = isZh
+  ? `免费下载 oh-my-md ${RELEASE.tag} 桌面端（Apache-2.0）。提供 macOS Universal .dmg、Windows NSIS 安装包、Linux AppImage/.deb、WinGet 命令、SHA256 校验与首次打开说明。`
+  : `Download oh-my-md ${RELEASE.tag} free for macOS (Universal DMG), Windows (NSIS setup.exe or WinGet), and Linux (AppImage / .deb). Includes SHA256 checksums and minisign auto-update details.`
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    name: "oh-my-md",
+    softwareVersion: RELEASE.version,
+    operatingSystem: "macOS, Windows, Linux",
+    applicationCategory: "ProductivityApplication",
+    downloadUrl: RELEASE.latestUrl,
+    isAccessibleForFree: true,
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: isZh ? "首页" : "Home", item: `${SITE_URL}${lp("/")}` },
+      { "@type": "ListItem", position: 2, name: isZh ? "下载" : "Download", item: `${SITE_URL}${lp("/download")}` },
+    ],
+  },
+]
+---
+
+<BaseLayout title={title} description={description} locale={locale} path="/download" jsonLd={jsonLd}>
+  <section class="page-hero">
+    <div class="container">
+      <nav class="breadcrumbs" aria-label={isZh ? "面包屑导航" : "Breadcrumb"}>
+        <a href={lp("/")}>{isZh ? "首页" : "Home"}</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">{isZh ? "下载" : "Download"}</span>
+      </nav>
+      <span class="eyebrow mono">{RELEASE.tag} · APACHE-2.0</span>
+      <h1 class="dl-h1">
+        {isZh ? "下载 oh-my-md" : "Download oh-my-md"}
+      </h1>
+      <p class="lead">
+        {isZh
+          ? "免费、开源、无需账号。所有安装包均直接分发自官方 GitHub Releases，并附带 SHA256SUMS.txt 校验文件。"
+          : "Free, open source, no account required. Every package is served directly from official GitHub Releases alongside SHA256SUMS.txt."}
+      </p>
+    </div>
+  </section>
+
+  <section class="section-tight">
+    <div class="container">
+      <div class="dl-matrix">
+        <article class="dl-cell" data-os-card="macos">
+          <div class="dl-kicker mono tabular">
+            <span class="dl-arch">{isZh ? "Apple Silicon & Intel" : "UNIVERSAL"}</span>
+            <span class="dl-rec" data-os-rec hidden>{isZh ? "推荐" : "RECOMMENDED"}</span>
+          </div>
+          <h2 class="dl-os">macOS</h2>
+          <p class="dl-desc">
+            {isZh ? "单个通用 .dmg 安装镜像，同时支持 M 系列与 Intel Mac。" : "One universal .dmg for both Apple Silicon (M-series) and Intel Macs."}
+          </p>
+          <a href={RELEASE.assets.macos} class="btn btn-primary dl-btn">
+            {isZh ? "下载 Universal .dmg" : "Download .dmg (Universal)"}
+          </a>
+          <p class="dl-meta mono">
+            {isZh ? "支持应用内 minisign 签名自动更新" : "In-app auto-updates: supported (minisign)"}
+          </p>
+        </article>
+
+        <article class="dl-cell" data-os-card="windows">
+          <div class="dl-kicker mono tabular">
+            <span class="dl-arch">x64 · ~7 MB</span>
+            <span class="dl-rec" data-os-rec hidden>{isZh ? "推荐" : "RECOMMENDED"}</span>
+          </div>
+          <h2 class="dl-os">Windows</h2>
+          <p class="dl-desc">
+            {isZh ? "单一 NSIS 安装器（per-user，无需管理员权限），复用系统 WebView2。" : "Single NSIS installer (per-user, no UAC prompt). Uses the system WebView2 runtime."}
+          </p>
+          <a href={RELEASE.assets.windows} class="btn btn-primary dl-btn">
+            {isZh ? "下载 -setup.exe" : "Download -setup.exe (NSIS)"}
+          </a>
+          <div class="copy-cmd dl-cmd">
+            <code tabindex="0" aria-label={isZh ? "WinGet 安装命令" : "WinGet install command"}>winget install {WINGET_ID}</code>
+            <button type="button" class="copy-btn" data-copy-text={`winget install ${WINGET_ID}`} data-copied-label={isZh ? "已复制" : "Copied"}>{isZh ? "复制" : "Copy"}</button>
+          </div>
+          <p class="dl-meta mono">
+            {isZh ? "支持应用内 minisign 签名自动更新" : "In-app auto-updates: supported (minisign)"}
+          </p>
+        </article>
+
+        <article class="dl-cell" data-os-card="linux">
+          <div class="dl-kicker mono tabular">
+            <span class="dl-arch">x64</span>
+            <span class="dl-rec" data-os-rec hidden>{isZh ? "推荐" : "RECOMMENDED"}</span>
+          </div>
+          <h2 class="dl-os">Linux</h2>
+          <p class="dl-desc">
+            {isZh ? "提供便携式 AppImage（支持自动更新）以及 Debian/Ubuntu .deb 包。" : "Portable AppImage (with auto-updates) or native .deb package for Debian and Ubuntu."}
+          </p>
+          <div class="dl-btn-stack">
+            <a href={RELEASE.assets.linuxAppImage} class="btn btn-primary dl-btn">
+              {isZh ? "下载 .AppImage" : "Download .AppImage"}
+            </a>
+            <a href={RELEASE.assets.linuxDeb} class="btn btn-secondary dl-btn">
+              {isZh ? "下载 .deb" : "Download .deb"}
+            </a>
+          </div>
+          <p class="dl-meta mono">
+            {isZh ? "AppImage 自动更新；.deb 提示手动升级" : "AppImage: auto-update · .deb: manual notify"}
+          </p>
+        </article>
+      </div>
+
+      <nav class="dl-links mono" aria-label={isZh ? "发布与校验链接" : "Release and verification links"}>
+        <a href={RELEASE.releaseUrl} target="_blank" rel="noopener noreferrer">
+          {isZh ? `查看 GitHub Release ${RELEASE.tag} ↗` : `View GitHub Release ${RELEASE.tag} ↗`}
+        </a>
+        <a href={RELEASE.checksumsUrl} target="_blank" rel="noopener noreferrer">
+          SHA256SUMS.txt ↗
+        </a>
+        <a href={SECURITY_URL} target="_blank" rel="noopener noreferrer">
+          {isZh ? "安全与隐私政策 ↗" : "Security Policy ↗"}
+        </a>
+        <a href={lp("/docs/windows-installer")}>
+          {isZh ? "Windows 安装包策略 →" : "Windows Installer Policy →"}
+        </a>
+      </nav>
+    </div>
+  </section>
+
+  <section class="section-tight" id="unsigned">
+    <div class="container">
+      <h2 class="guide-heading">
+        {isZh ? "安装与校验指引" : "Installation & verification"}
+      </h2>
+
+      <div class="notice notice-warn dl-notice">
+        <strong>{isZh ? "未签名安装包提示（重要）" : "Unsigned package notice"}</strong>
+        <p class="dl-notice-body">
+          {isZh
+            ? "当前发布版尚未购买 Apple Developer / Windows Authenticode 代码签名证书。请仅从官方 GitHub Releases（或本页直链）下载，并尽量核对 SHA256SUMS.txt。切勿全局关闭 macOS Gatekeeper 或 Windows SmartScreen。"
+            : "Current releases are not yet code-signed (Apple Developer / Windows Authenticode certificates are pending). Download only from the official GitHub Releases page and verify SHA256SUMS.txt when possible. Never disable Gatekeeper or SmartScreen globally."}
+        </p>
+      </div>
+
+      <div class="guide-matrix">
+        <div class="guide-cell">
+          <h3>macOS (Gatekeeper)</h3>
+          <ol>
+            {isZh ? (
+              <>
+                <li>打开 <span class="inline-code">.dmg</span>，将 oh-my-md 拖入「应用程序」，然后尝试打开。</li>
+                <li>若系统提示已阻止，打开<strong>系统设置 → 隐私与安全性</strong>，确认被阻止的是 oh-my-md，点击<strong>仍要打开</strong>。</li>
+                <li>也可以在访达中按住 <kbd>Control</kbd> 点击应用，选择「打开」。</li>
+              </>
+            ) : (
+              <>
+                <li>Open the <span class="inline-code">.dmg</span>, drag oh-my-md to Applications, and launch it once.</li>
+                <li>If macOS blocks it, open <strong>System Settings → Privacy &amp; Security</strong>, confirm the app is oh-my-md, and click <strong>Open Anyway</strong>.</li>
+                <li>Alternatively, Control-click the app in Finder and choose <strong>Open</strong>.</li>
+              </>
+            )}
+          </ol>
+        </div>
+
+        <div class="guide-cell">
+          <h3>Windows (SmartScreen)</h3>
+          <ol>
+            {isZh ? (
+              <>
+                <li>若出现 Microsoft Defender SmartScreen 提示，请核对应用名称并确认文件来自官方 GitHub 仓库。</li>
+                <li>点击<strong>更多信息</strong>，然后点击<strong>仍要运行</strong>。</li>
+                <li><strong>从早期 MSI 升级的用户</strong>：由于 <span class="inline-code">v0.1.11</span> 起发布者已统一为 <span class="inline-code">Qing Zee</span>，使用早期 <span class="inline-code">oh-my-md Contributors</span> 发布的 MSI 安装的用户，请先在「设置 → 应用」中卸载旧版 MSI，再运行新版 <span class="inline-code">-setup.exe</span>（安装程序会在写入任何文件前自动检测残留并引导处理）。</li>
+              </>
+            ) : (
+              <>
+                <li>If Microsoft Defender SmartScreen appears, confirm the app name and that the installer came from the official GitHub repository.</li>
+                <li>Choose <strong>More info</strong>, then click <strong>Run anyway</strong>.</li>
+                <li><strong>Upgrading from an older MSI?</strong> Because <span class="inline-code">v0.1.11</span> unified the publisher as <span class="inline-code">Qing Zee</span>, users upgrading from older MSI installations published under <span class="inline-code">oh-my-md Contributors</span> should uninstall the old MSI in <strong>Settings → Apps</strong> first before running <span class="inline-code">-setup.exe</span> (the installer detects remnants before writing files and guides you through this).</li>
+              </>
+            )}
+          </ol>
+        </div>
+
+        <div class="guide-cell">
+          <h3>Linux</h3>
+          <p>{isZh ? "AppImage 便携运行：" : "Run the portable AppImage:"}</p>
+          <div class="copy-cmd guide-cmd">
+            <code tabindex="0" aria-label={isZh ? "AppImage 运行命令" : "AppImage launch command"}>chmod +x oh-my-md_*.AppImage &amp;&amp; ./oh-my-md_*.AppImage</code>
+            <button type="button" class="copy-btn" data-copy-text="chmod +x oh-my-md_*.AppImage && ./oh-my-md_*.AppImage" data-copied-label={isZh ? "已复制" : "Copied"}>{isZh ? "复制" : "Copy"}</button>
+          </div>
+          <p>{isZh ? "Debian / Ubuntu 安装 .deb：" : "Install on Debian / Ubuntu:"}</p>
+          <div class="copy-cmd">
+            <code tabindex="0" aria-label={isZh ? "Debian/Ubuntu 安装命令" : "Debian or Ubuntu install command"}>sudo apt install ./oh-my-md_*.deb</code>
+            <button type="button" class="copy-btn" data-copy-text="sudo apt install ./oh-my-md_*.deb" data-copied-label={isZh ? "已复制" : "Copied"}>{isZh ? "复制" : "Copy"}</button>
+          </div>
+        </div>
+
+        <div class="guide-cell">
+          <h3>{isZh ? "从源码构建" : "Build from source"}</h3>
+          <p>
+            {isZh
+              ? "需要 pnpm、Rust 工具链及对应系统的 Tauri 依赖。"
+              : "Requires pnpm (or Corepack), a Rust toolchain, and the Tauri prerequisites for your OS."}
+          </p>
+          <div class="copy-cmd">
+            <code tabindex="0" aria-label={isZh ? "从源码构建命令" : "Build from source command"}>git clone {REPO_URL}.git &amp;&amp; cd oh-my-md &amp;&amp; pnpm install &amp;&amp; pnpm dev</code>
+            <button type="button" class="copy-btn" data-copy-text={`git clone ${REPO_URL}.git && cd oh-my-md && pnpm install && pnpm dev`} data-copied-label={isZh ? "已复制" : "Copied"}>{isZh ? "复制" : "Copy"}</button>
+          </div>
+          <p class="updater-note">
+            {isZh
+              ? "关于自动更新：虽然首次安装包尚未代码签名，但 0.1.0+ 的应用内更新包均使用项目 minisign 私钥签名，客户端会用内置公钥逐一验证，并在两次显式确认（下载、重启）后才安装，绝不静默下载。"
+              : "About auto-updates: while initial installers are unsigned, every 0.1.0+ in-app updater bundle is signed with the project's minisign key, verified against the bundled public key, and installed only after two separate user confirmations (download, then restart). Updates are never downloaded silently."}
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .dl-h1,
+  .guide-heading,
+  .dl-os {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+  }
+
+  .dl-h1,
+  .guide-heading {
+    position: relative;
+  }
+
+  .guide-heading {
+    font-size: clamp(1.85rem, 3.2vw, 2.5rem);
+    font-weight: 400;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    margin: 0 0 24px;
+    color: var(--site-fg);
+  }
+
+  .dl-matrix,
+  .guide-matrix {
+    display: grid;
+    gap: 0;
+    border: 1px solid var(--site-border);
+    border-radius: var(--radius-none);
+    background: var(--site-bg-elevated);
+  }
+
+  .dl-matrix { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .guide-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 24px; }
+
+  .dl-cell,
+  .guide-cell {
+    min-width: 0;
+    padding: 28px;
+  }
+
+  .dl-cell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .dl-cell + .dl-cell,
+  .guide-cell:nth-child(2n) { border-left: 1px solid var(--site-border); }
+  .guide-cell:nth-child(n + 3) { border-top: 1px solid var(--site-border); }
+
+  .dl-cell.is-recommended::before {
+    content: "";
+    position: absolute;
+    top: -1px;
+    left: -1px;
+    right: -1px;
+    height: 2px;
+    background: var(--site-accent-signal);
+    pointer-events: none;
+  }
+
+  .dl-kicker {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 18px;
+    margin-bottom: 12px;
+    font-size: 0.6875rem;
+    letter-spacing: 0.06em;
+  }
+
+  .dl-arch { color: var(--site-muted); }
+  .dl-rec { color: var(--site-accent-text); font-weight: 600; letter-spacing: 0.08em; }
+  .dl-rec[hidden] { display: none; }
+
+  .dl-os {
+    font-size: 1.75rem;
+    font-weight: 400;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    margin: 0 0 10px;
+    color: var(--site-fg);
+  }
+
+  .dl-desc {
+    margin: 0 0 22px;
+    font-size: 0.9375rem;
+    color: var(--site-fg-secondary);
+    line-height: 1.6;
+    flex: 1;
+  }
+
+  .dl-btn {
+    width: 100%;
+    border-radius: var(--radius-sm);
+  }
+
+  .dl-btn-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .copy-cmd {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    overflow-x: visible;
+    border-radius: var(--radius-sm);
+  }
+
+  .copy-cmd code {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: thin;
+  }
+
+  .copy-cmd .copy-btn {
+    flex-shrink: 0;
+    border-radius: var(--radius-sm);
+  }
+
+  .dl-cmd {
+    margin-top: 10px;
+    padding: 7px 10px;
+    font-size: 0.78rem;
+  }
+
+  .dl-meta {
+    margin: 14px 0 0;
+    font-size: 0.72rem;
+    line-height: 1.5;
+    color: var(--site-muted);
+  }
+
+  .dl-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    padding: 18px 0 0;
+    font-size: 0.78rem;
+    color: var(--site-fg-secondary);
+  }
+
+  .dl-links a {
+    transition: color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .dl-links a:hover {
+    color: var(--site-accent-text);
+  }
+
+  .dl-notice {
+    border-radius: var(--radius-none);
+    border-left: 2px solid var(--site-warn-border);
+  }
+
+  .dl-notice-body {
+    margin: 8px 0 0;
+    line-height: 1.62;
+  }
+
+  .guide-cell h3 {
+    font-family: var(--font-sans);
+    font-size: 1.08rem;
+    font-weight: 500;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    margin: 0 0 12px;
+    color: var(--site-fg);
+  }
+
+  .guide-cell p,
+  .guide-cell li {
+    font-size: 0.92rem;
+    color: var(--site-fg-secondary);
+    line-height: 1.62;
+  }
+
+  .guide-cell p {
+    margin: 0 0 8px;
+  }
+
+  .guide-cell ol {
+    margin: 0;
+    padding-left: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .guide-cell strong {
+    color: var(--site-fg);
+    font-weight: 500;
+  }
+
+  .guide-cmd {
+    margin-bottom: 14px;
+  }
+
+  .guide-cell .updater-note {
+    margin: 14px 0 0;
+    font-size: 0.82rem;
+    line-height: 1.6;
+    color: var(--site-muted);
+  }
+
+  :global(html[lang="zh-Hans"]) .guide-heading {
+    letter-spacing: -0.01em;
+    line-height: 1.22;
+  }
+
+  :global(html[lang="zh-Hans"]) .dl-desc,
+  :global(html[lang="zh-Hans"]) .dl-notice-body,
+  :global(html[lang="zh-Hans"]) .guide-cell p,
+  :global(html[lang="zh-Hans"]) .guide-cell li {
+    line-height: 1.74;
+  }
+
+  @media (max-width: 900px) {
+    .dl-matrix, .guide-matrix { grid-template-columns: 1fr; }
+    .dl-cell + .dl-cell, .guide-cell:nth-child(2n) { border-left: 0; }
+    .dl-cell + .dl-cell, .guide-cell + .guide-cell { border-top: 1px solid var(--site-border); }
+    .dl-cell, .guide-cell { padding: 22px 20px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dl-links a { transition: none; }
+  }
+</style>
+
+<script is:inline>
+  (() => {
+    const ua = navigator.userAgent.toLowerCase()
+    const isIpadOs = /macintosh/.test(ua) && navigator.maxTouchPoints > 1
+    const isIos = ua.includes("iphone") || ua.includes("ipad") || ua.includes("ipod")
+    let os = ""
+    if (!isIpadOs && !isIos && (ua.includes("mac os") || ua.includes("macintosh"))) os = "macos"
+    else if (ua.includes("windows")) os = "windows"
+    else if (ua.includes("linux") && !ua.includes("android")) os = "linux"
+    if (!os) return
+    const card = document.querySelector(`[data-os-card="${os}"]`)
+    if (!card) return
+    card.classList.add("is-recommended")
+    const badge = card.querySelector("[data-os-rec]")
+    if (badge) badge.removeAttribute("hidden")
+  })()
+</script>

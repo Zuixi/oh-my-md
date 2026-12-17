@@ -1,0 +1,334 @@
+---
+import type { Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+---
+
+<figure class="es-root">
+  <div class="es-mat" aria-hidden="true">
+    <div class="es-pair">
+      <div class="es-live">
+        <div class="es-live-chrome mono">
+          <span>showcase.md</span>
+          <span class="es-live-tag">{isZh ? "实时" : "LIVE"}</span>
+        </div>
+        <div class="es-live-body">
+          <p class="es-live-h">{isZh ? "观测记录" : "Field Notes"}</p>
+          <p class="es-live-p">
+            {isZh ? "行内公式 " : "Inline math "}
+            <span class="es-math">E = mc²</span>
+            {isZh ? " 与表格实时渲染，源码零改写。" : " and tables render live over untouched bytes."}
+          </p>
+          <table class="es-mini-table mono tabular">
+            <thead>
+              <tr>
+                <th>{isZh ? "指标" : "Metric"}</th>
+                <th class="is-num">{isZh ? "数值" : "Value"}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{isZh ? "输入 p95" : "Typing p95"}</td>
+                <td class="is-num">~2.5 ms</td>
+              </tr>
+              <tr>
+                <td>{isZh ? "帧预算" : "Budget"}</td>
+                <td class="is-num">16.67 ms</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <span class="es-arrow mono">→</span>
+
+      <div class="es-sheet-wrap">
+        <span class="es-crop es-crop--tl"></span>
+        <span class="es-crop es-crop--tr"></span>
+        <span class="es-crop es-crop--bl"></span>
+        <span class="es-crop es-crop--br"></span>
+
+        <div class="es-sheet">
+          <div class="es-sheet-head mono">
+            <span>showcase.md</span>
+            <span>A4</span>
+          </div>
+          <p class="es-sheet-h">{isZh ? "观测记录" : "Field Notes"}</p>
+          <p class="es-sheet-p">
+            {isZh ? "行内公式 " : "Inline math "}
+            <span class="es-math">E = mc²</span>
+            {isZh ? " 与表格实时渲染，源码零改写。" : " and tables render live over untouched bytes."}
+          </p>
+          <table class="es-sheet-table mono tabular">
+            <thead>
+              <tr>
+                <th>{isZh ? "指标" : "Metric"}</th>
+                <th class="is-num">{isZh ? "数值" : "Value"}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{isZh ? "输入 p95" : "Typing p95"}</td>
+                <td class="is-num">~2.5 ms</td>
+              </tr>
+              <tr>
+                <td>{isZh ? "帧预算" : "Budget"}</td>
+                <td class="is-num">16.67 ms</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="es-sheet-lines">
+            <span style="width: 96%"></span>
+            <span style="width: 88%"></span>
+            <span style="width: 92%"></span>
+            <span style="width: 64%"></span>
+          </div>
+          <div class="es-sheet-foot mono tabular">
+            <span>oh-my-md</span>
+            <span>{isZh ? "第 1 页 / 共 4 页" : "Page 1 of 4"}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <figcaption class="es-caption mono">
+    {isZh
+      ? "1:1 HTML · 原生分页 PDF · 1x/2x/3x PNG — macOS、Windows 与 Linux 全平台一致"
+      : "1:1 HTML · Paginated native PDF · 1x/2x/3x PNG on macOS, Windows & Linux"}
+  </figcaption>
+</figure>
+
+<style>
+  .es-root {
+    margin: 0;
+    border: 1px solid var(--site-border);
+    border-radius: var(--radius-md);
+    background: var(--site-bg);
+    overflow: hidden;
+  }
+
+  .es-mat {
+    padding: clamp(24px, 3.8vw, 42px) clamp(18px, 3vw, 32px);
+  }
+
+  .es-pair {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(14px, 2.6vw, 26px);
+  }
+
+  .es-live {
+    flex: 1 1 220px;
+    max-width: 280px;
+    background: var(--omd-bg);
+    border: 1px solid var(--site-border-strong);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .es-live-chrome {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 12px;
+    background: var(--omd-chrome);
+    border-bottom: 1px solid var(--omd-border);
+    font-size: 0.64rem;
+    color: var(--omd-muted);
+  }
+
+  .es-live-tag {
+    letter-spacing: 0.08em;
+    color: var(--site-accent-text);
+  }
+
+  .es-live-body {
+    padding: 18px 16px 20px;
+    color: var(--omd-fg);
+    font-family: var(--font-serif);
+  }
+
+  .es-live-h {
+    margin: 0 0 8px;
+    font-size: 1.05rem;
+    font-weight: 500;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+  }
+
+  .es-live-p {
+    margin: 0 0 12px;
+    font-size: 0.78rem;
+    line-height: 1.55;
+    color: var(--omd-quote);
+  }
+
+  .es-math {
+    font-family: var(--font-serif);
+    font-style: italic;
+    color: inherit;
+  }
+
+  .es-mini-table,
+  .es-sheet-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.62rem;
+  }
+
+  .es-mini-table th,
+  .es-mini-table td {
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--omd-border);
+    text-align: left;
+    color: var(--omd-fg);
+  }
+
+  .es-mini-table th {
+    color: var(--omd-muted);
+    font-weight: 500;
+  }
+
+  .es-mini-table :is(th, td).is-num,
+  .es-sheet-table :is(th, td).is-num {
+    text-align: right;
+  }
+
+  .es-arrow {
+    flex: none;
+    font-size: 0.9rem;
+    color: var(--site-muted);
+  }
+
+  .es-sheet-wrap {
+    position: relative;
+    flex: 0 0 auto;
+    width: min(100%, 220px);
+    max-width: 240px;
+  }
+
+  .es-crop {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    border-color: var(--site-border-strong);
+    border-style: solid;
+    border-width: 0;
+    pointer-events: none;
+  }
+
+  .es-crop--tl { top: -5px; left: -5px; border-top-width: 1px; border-left-width: 1px; }
+  .es-crop--tr { top: -5px; right: -5px; border-top-width: 1px; border-right-width: 1px; }
+  .es-crop--bl { bottom: -5px; left: -5px; border-bottom-width: 1px; border-left-width: 1px; }
+  .es-crop--br { bottom: -5px; right: -5px; border-bottom-width: 1px; border-right-width: 1px; }
+
+  /* Always pure archival white ink-on-paper even in dark mode. */
+  .es-sheet {
+    aspect-ratio: 210 / 297;
+    background: #ffffff;
+    color: #111111;
+    border: 1px solid rgba(17, 17, 17, 0.14);
+    box-shadow: var(--shadow-folio);
+    padding: 13px 16px 11px;
+    display: flex;
+    flex-direction: column;
+    font-family: var(--font-serif);
+  }
+
+  .es-sheet-head {
+    display: flex;
+    justify-content: space-between;
+    padding-bottom: 5px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid #e5e5e5;
+    font-size: 0.52rem;
+    color: #5e5e5b;
+    letter-spacing: 0.04em;
+  }
+
+  .es-sheet-h {
+    margin: 0 0 6px;
+    font-size: 0.92rem;
+    font-weight: 500;
+    line-height: 1.2;
+    color: #111111;
+  }
+
+  .es-sheet-p {
+    margin: 0 0 10px;
+    font-size: 0.62rem;
+    line-height: 1.52;
+    color: #3a3a38;
+  }
+
+  .es-sheet-table {
+    font-size: 0.52rem;
+    margin-bottom: 14px;
+  }
+
+  .es-sheet-table th,
+  .es-sheet-table td {
+    padding: 3px 4px;
+    border-bottom: 1px solid #e0e0e0;
+    text-align: left;
+    color: #111111;
+  }
+
+  .es-sheet-table th {
+    color: #5e5e5b;
+    font-weight: 500;
+  }
+
+  .es-sheet-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .es-sheet-lines span {
+    display: block;
+    height: 1px;
+    background: #d8d8d6;
+  }
+
+  .es-sheet-foot {
+    margin-top: auto;
+    padding-top: 6px;
+    border-top: 1px solid #e5e5e5;
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.52rem;
+    color: #5e5e5b;
+  }
+
+  .es-caption {
+    padding: 10px 16px;
+    border-top: 1px solid var(--site-border);
+    background: var(--site-bg-surface);
+    font-size: 0.72rem;
+    line-height: 1.5;
+    color: var(--site-muted);
+  }
+
+  @media (max-width: 580px) {
+    .es-pair {
+      flex-direction: column;
+    }
+
+    .es-live {
+      width: 100%;
+      max-width: 300px;
+    }
+
+    .es-arrow {
+      transform: rotate(90deg);
+    }
+  }
+</style>

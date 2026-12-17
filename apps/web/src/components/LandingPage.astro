@@ -1,0 +1,493 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro"
+import EditorPlayground from "./EditorPlayground.astro"
+import DiffShowcase from "./DiffShowcase.astro"
+import PerformanceCaliper from "./PerformanceCaliper.astro"
+import SavePipeline from "./SavePipeline.astro"
+import ExportSpecimen from "./ExportSpecimen.astro"
+import { CAPABILITY_INDEX, SCOPE } from "../data/landing"
+import { localePath, RELEASE, REPO_URL, SITE_NAME, SITE_URL, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+const lp = (p: string) => localePath(locale, p)
+const scope = SCOPE[locale]
+const capabilities = CAPABILITY_INDEX[locale]
+
+const title = isZh
+  ? "oh-my-md — 免费开源、极速、源码忠实的 Markdown 编辑器"
+  : "oh-my-md — Fast, Open-Source, Source-Faithful Markdown Editor"
+
+const description = isZh
+  ? "免费开源（Apache-2.0）、纯本地的桌面 Markdown 编辑器。支持真正的实时预览、零改写源码字节、10 MB 窗口化实时编辑与 20 MB 源码模式，以及 macOS/Windows/Linux 全平台 HTML/PDF/PNG 导出。"
+  : "Free, local-first, open-source Markdown editor with true live preview. Engineered for clean Git diffs, ~2.5 ms windowed live typing up to 10 MB (20 MB in source mode), and native PDF export on macOS, Windows, and Linux."
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    name: SITE_NAME,
+    alternateName: "OMD",
+    applicationCategory: "ProductivityApplication",
+    operatingSystem: "macOS, Windows, Linux",
+    softwareVersion: RELEASE.version,
+    license: "https://www.apache.org/licenses/LICENSE-2.0",
+    url: SITE_URL,
+    downloadUrl: RELEASE.latestUrl,
+    image: `${SITE_URL}/og/default.png`,
+    description,
+    isAccessibleForFree: true,
+    sameAs: [REPO_URL],
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+    author: { "@type": "Person", name: "Qing Zee", url: "https://github.com/Zuixi" },
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    name: SITE_NAME,
+    alternateName: "OMD",
+    url: `${SITE_URL}${lp("/")}`,
+    inLanguage: isZh ? "zh-Hans" : "en",
+    description,
+    sameAs: [REPO_URL],
+  },
+]
+
+const SPECS = isZh
+  ? ["~7 MB (Win)", "~2.5 ms 实时 p95", "macOS · Win · Linux", "零遥测 · Apache-2.0"]
+  : ["~7 MB (Win)", "~2.5 ms live p95", "macOS · Win · Linux", "0 telemetry · Apache-2.0"]
+---
+
+<BaseLayout title={title} description={description} locale={locale} path="/" jsonLd={jsonLd}>
+  <section class="hero">
+    <div class="container">
+      <div class="hero-head">
+        <div class="hero-main">
+          <a href={lp("/changelog")} class="hero-pill">
+            {isZh ? `${RELEASE.tag} · Apache-2.0 开源免费` : `${RELEASE.tag} · Apache-2.0 Open Source`}
+          </a>
+          <h1 class="hero-title">
+            {isZh ? <>所见即所得，<br />字节零改写。</> : <>Live preview.<br />Untouched bytes.</>}
+          </h1>
+          <div class="hero-cta">
+            <a
+              href={lp("/download")}
+              class="btn btn-primary"
+              data-os-cta
+              data-label-macos={isZh ? "下载 macOS 版" : "Download for macOS"}
+              data-label-windows={isZh ? "下载 Windows 版" : "Download for Windows"}
+              data-label-linux={isZh ? "下载 Linux 版" : "Download for Linux"}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M2.75 12.25v.5a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span data-os-cta-label>{isZh ? "免费下载" : "Download Free"}</span>
+            </a>
+            <a href={lp("/download")} class="btn btn-secondary">
+              {isZh ? "全部下载 →" : "All Downloads →"}
+            </a>
+          </div>
+        </div>
+
+        <div class="hero-aside">
+          <p class="hero-caption">
+            {isZh ? (
+              <>纯本地、极轻量的桌面 Markdown 编辑器。<br />10 MB 实时预览，20 MB 源码模式依然流畅。</>
+            ) : (
+              <>A fast, local-first desktop Markdown editor.<br />10 MB live preview. 20 MB source mode.</>
+            )}
+          </p>
+        </div>
+      </div>
+
+      <div class="hero-stage">
+        <svg class="hero-stage-bg" viewBox="0 0 1160 680" preserveAspectRatio="xMidYMid slice" fill="none" aria-hidden="true">
+          <path class="arc-sky" d="M -80 190 C 160 -90, 560 -110, 820 120 C 1020 295, 1080 520, 1240 620" stroke-width="64" stroke-linecap="round" />
+          <path class="arc-cobalt" d="M 42 -90 C -18 220, 118 520, 412 710" stroke-width="38" stroke-linecap="round" />
+          <path class="arc-sapphire" d="M 52 -110 C -8 205, 130 505, 428 700" stroke-width="20" stroke-linecap="round" />
+          <path class="arc-cobalt" d="M 510 -95 C 790 40, 1005 265, 1045 555 C 1055 628, 1040 695, 1005 760" stroke-width="36" stroke-linecap="round" />
+          <path class="arc-sapphire" d="M 655 760 C 705 495, 765 245, 865 -90" stroke-width="28" stroke-linecap="round" />
+          <path class="arc-cobalt" d="M 760 440 C 920 495, 1070 525, 1250 535" stroke-width="30" stroke-linecap="round" />
+          <path class="arc-hairline" d="M 28 -90 C -34 228, 104 532, 398 725" stroke-width="1.25" />
+          <path class="arc-hairline" d="M 534 -95 C 812 38, 1028 260, 1068 552" stroke-width="1.25" />
+          <circle class="arc-node" cx="101" cy="312" r="22" stroke-width="1.25" />
+          <circle class="arc-dot" cx="101" cy="312" r="2.2" />
+          <circle class="arc-node" cx="954" cy="292" r="18" stroke-width="1.25" />
+          <circle class="arc-dot" cx="954" cy="292" r="2" />
+        </svg>
+        <div class="hero-stage-inner">
+          <EditorPlayground locale={locale} />
+        </div>
+      </div>
+
+      <ul class="spec-row mono tabular" aria-label={isZh ? "核心指标" : "Key specifications"}>
+        {SPECS.map((item) => (
+          <li>{item}</li>
+        ))}
+      </ul>
+    </div>
+  </section>
+
+  <section id="fidelity" class="section">
+    <div class="container fidelity-grid">
+      <div class="fidelity-copy">
+        <p class="eyebrow sec-label">{isZh ? "源码忠实" : "SOURCE FIDELITY"}</p>
+        <h2 class="sec-title">
+          {isZh ? "预览只是投影，源码永远属于你。" : "Clean Git diffs, on every single save."}
+        </h2>
+        <p class="sec-body">
+          {isZh
+            ? "你的列表符号、参考式链接、缩进与下划线都会原样保留；即使是表格单元格直编，也只应用字节最小化的语法范围补丁。"
+            : "Your list markers, reference links, indentation, and underscores stay untouched. Even direct in-cell table edits apply byte-minimal syntax-range patches."}
+        </p>
+        <p class="margin-note">
+          {isZh
+            ? "实时预览只是原始 .md 字节上的只读投影，从不经过富文本 AST 的反序列化与重排。"
+            : "Live preview is a projection over raw bytes, never an AST round-trip that silently reformats your file."}
+        </p>
+      </div>
+      <div class="fidelity-proof">
+        <DiffShowcase locale={locale} />
+      </div>
+    </div>
+  </section>
+
+  <PerformanceCaliper locale={locale} />
+
+  <section id="features" class="section">
+    <div class="container">
+      <div class="cap-head">
+        <p class="eyebrow sec-label">{isZh ? "核心能力" : "CAPABILITIES"}</p>
+        <h2 class="sec-title">
+          {isZh ? "难啃的工程边界，真正做对。" : "The hard UX edges, actually solved."}
+        </h2>
+      </div>
+
+      <div class="cap-band">
+        <div class="cap-copy cap-copy--a">
+          <h3>{isZh ? "冲突安全的 Rust 原子保存" : "Conflict-safe guarded saves"}</h3>
+          <p>
+            {isZh
+              ? "Rust 侧基于流式 blake3 的双比较守卫保存：落盘前再次校验磁盘哈希，精准识别外部变更与符号链接冲突，永不静默覆盖。同时内置多草稿崩溃恢复、Hot Exit 会话恢复与本地版本快照。"
+              : "Rust double-compare guarded saves powered by streaming blake3. External changes and symlink conflicts are caught before writing—never silently overwritten—paired with multi-draft crash recovery, Hot Exit, and local snapshots."}
+          </p>
+        </div>
+        <div class="cap-visual--a"><SavePipeline locale={locale} /></div>
+      </div>
+
+      <div class="cap-band">
+        <div class="cap-visual--b"><ExportSpecimen locale={locale} /></div>
+        <div class="cap-copy cap-copy--b">
+          <h3>{isZh ? "三端一致的印刷级导出" : "Print-grade export on every OS"}</h3>
+          <p>
+            {isZh
+              ? "单文件自包含 HTML（本地图片内联）、支持纸张边距与页眉页码的分页原生 PDF，以及 1x/2x/3x 高清 PNG——在 macOS、Windows 与 Linux 上均与实时预览 1:1 保持一致。"
+              : "Self-contained HTML with inlined local images, paginated native PDF with configurable margins and headers, and 1x/2x/3x PNG—matching live preview 1:1 across macOS, Windows, and Linux."}
+          </p>
+        </div>
+      </div>
+
+      <div class="cap-index">
+        {capabilities.map((item) => (
+          <article class="cap-item">
+            <span class="cap-num mono tabular" aria-hidden="true">{item.index}</span>
+            <div>
+              <h3>{item.title}</h3>
+              <p>{item.body}</p>
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section id="scope" class="section section--alt">
+    <div class="container">
+      <div class="scope-head">
+        <div>
+          <p class="eyebrow sec-label">{isZh ? "诚实边界" : "HONEST SCOPE"}</p>
+          <h2 class="sec-title">
+            {isZh ? "1.0 刻意克制，做好一件事。" : "What we intentionally leave out."}
+          </h2>
+        </div>
+        <p class="sec-body">
+          {isZh
+            ? "本地、源码忠实的编辑体验本身就值得做到最好。如果你今天需要插件生态、云同步或 AI 助手，其他工具会更适合你。"
+            : "Local, source-faithful editing is the part worth being excellent at. If you need plugins, cloud sync, or an AI assistant today, another tool is the better fit."}
+        </p>
+      </div>
+
+      <div class="scope-ledger">
+        <div class="scope-col scope-col--in">
+          <h3 class="mono">{scope.inTitle}</h3>
+          <ul>{scope.inItems.map((line) => <li>{line}</li>)}</ul>
+        </div>
+        <div class="scope-col scope-col--out">
+          <h3 class="mono">{scope.outTitle}</h3>
+          <ul>{scope.outItems.map((line) => <li>{line}</li>)}</ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="colophon">
+    <div class="container colophon-grid">
+      <div class="colophon-copy">
+        <h2 class="colophon-title">{isZh ? "安心写作，守住字节。" : "Write in peace. Keep your bytes."}</h2>
+        <p class="colophon-meta mono">{`${RELEASE.tag} · Apache-2.0 · macOS · Windows · Linux`}</p>
+      </div>
+      <div class="colophon-actions">
+        <a href={lp("/download")} class="btn btn-primary">{isZh ? "下载 oh-my-md" : "Download oh-my-md"}</a>
+        <a href={lp("/alternatives/typora")} class="btn btn-secondary">{isZh ? "对比 Typora →" : "Compare with Typora →"}</a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .hero {
+    background: var(--site-bg);
+    padding: clamp(44px, 6vw, 72px) 0 clamp(36px, 5vw, 56px);
+  }
+
+  .hero-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 28px 40px;
+  }
+
+  .hero-main {
+    min-width: 0;
+  }
+
+  .hero-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 13px;
+    margin-bottom: 18px;
+    border-radius: var(--radius-pill);
+    background: var(--site-bg-subtle);
+    border: 1px solid var(--site-border);
+    color: var(--site-muted);
+    font-size: 0.78rem;
+    font-weight: 500;
+    line-height: 1.3;
+    transition: color var(--dur-fast) var(--ease-press), border-color var(--dur-fast) var(--ease-press);
+  }
+  .hero-pill:hover {
+    color: var(--site-fg);
+    border-color: var(--site-border-strong);
+  }
+
+  .hero-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 3.8vw, 3.2rem);
+    font-weight: 500;
+    line-height: 1.14;
+    letter-spacing: -0.03em;
+    color: var(--site-fg);
+  }
+
+  .hero-cta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 24px;
+  }
+
+  .hero-aside {
+    flex-shrink: 0;
+    padding-bottom: 4px;
+    text-align: right;
+  }
+
+  .hero-caption {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.55;
+    color: var(--site-muted);
+    max-width: 34ch;
+  }
+
+  .hero-stage {
+    position: relative;
+    width: 100%;
+    max-width: 1160px;
+    margin: clamp(28px, 4vw, 44px) auto 0;
+    padding: clamp(28px, 4.8vw, 64px) clamp(16px, 5vw, 72px);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    background: linear-gradient(135deg, #3b82f6 0%, #60a5fa 50%, #3b82f6 100%);
+  }
+
+  :global(html[data-theme="dark"]) .hero-stage {
+    background: linear-gradient(135deg, #0b1e42 0%, #122f66 50%, #0b1e42 100%);
+  }
+
+  .hero-stage-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .arc-sky { stroke: #93c5fd; opacity: 0.48; }
+  .arc-cobalt { stroke: #1d4ed8; opacity: 0.56; }
+  .arc-sapphire { stroke: #0d3b8e; opacity: 0.62; }
+  .arc-hairline { stroke: #dbeafe; opacity: 0.42; }
+  .arc-node { stroke: #dbeafe; opacity: 0.5; }
+  .arc-dot { fill: #eff6ff; opacity: 0.85; }
+
+  :global(html[data-theme="dark"]) .arc-sky { stroke: #3b82f6; opacity: 0.16; }
+  :global(html[data-theme="dark"]) .arc-cobalt { stroke: #1d4ed8; opacity: 0.46; }
+  :global(html[data-theme="dark"]) .arc-sapphire { stroke: #2563eb; opacity: 0.3; }
+  :global(html[data-theme="dark"]) .arc-hairline { stroke: #60a5fa; opacity: 0.2; }
+  :global(html[data-theme="dark"]) .arc-node { stroke: #60a5fa; opacity: 0.24; }
+  :global(html[data-theme="dark"]) .arc-dot { fill: #93c5fd; opacity: 0.55; }
+
+  .hero-stage-inner {
+    position: relative;
+    z-index: 1;
+  }
+
+  .spec-row {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    margin: clamp(26px, 3.6vw, 40px) auto 0;
+    padding: 0;
+    font-size: 0.8rem;
+    color: var(--site-muted);
+  }
+
+  .spec-row li {
+    padding: 4px clamp(14px, 2.2vw, 28px);
+    white-space: nowrap;
+  }
+
+  .spec-row li + li {
+    border-left: 1px solid var(--site-border);
+  }
+
+  .sec-label { margin: 0 0 12px; }
+  .sec-title {
+    margin: 0 0 16px;
+    font-family: var(--font-display);
+    font-size: clamp(1.75rem, 3.1vw, 2.5rem);
+    font-weight: 600;
+    line-height: 1.16;
+    letter-spacing: -0.025em;
+    color: var(--site-fg);
+    max-width: 20ch;
+  }
+  .sec-body { margin: 0; font-size: 0.9375rem; line-height: 1.64; color: var(--site-fg-secondary); max-width: 52ch; }
+
+  .fidelity-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 28px; align-items: start; }
+  .fidelity-copy { grid-column: 1 / 5; }
+  .fidelity-proof { grid-column: 5 / 13; min-width: 0; }
+  .margin-note { margin: 22px 0 0; padding-left: 14px; border-left: 2px solid var(--site-border-strong); font-size: 0.875rem; line-height: 1.6; color: var(--site-muted); max-width: 36ch; }
+
+  .cap-head { margin-bottom: clamp(28px, 4vw, 44px); }
+  .cap-band { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 28px; align-items: center; padding-block: clamp(32px, 4.5vw, 56px); border-top: 1px solid var(--site-border); }
+  .cap-copy--a { grid-column: 1 / 6; }
+  .cap-visual--a { grid-column: 6 / 13; min-width: 0; }
+  .cap-visual--b { grid-column: 1 / 8; min-width: 0; }
+  .cap-copy--b { grid-column: 8 / 13; }
+  :is(.cap-copy, .cap-item) h3 { margin: 0 0 10px; font-family: var(--font-display); font-size: clamp(1.06rem, 1.3vw, 1.2rem); font-weight: 600; line-height: 1.32; letter-spacing: -0.015em; color: var(--site-fg); }
+  :is(.cap-copy, .cap-item) p { margin: 0; font-size: 0.9375rem; line-height: 1.64; color: var(--site-fg-secondary); max-width: 50ch; }
+
+  .cap-index { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--site-border); border-bottom: 1px solid var(--site-border); }
+  .cap-item { display: flex; align-items: flex-start; gap: 20px; padding: 28px 28px 28px 0; border-bottom: 1px solid var(--site-border); border-right: 1px solid var(--site-border); }
+  .cap-item:nth-child(even) { padding-left: 28px; padding-right: 0; border-right: 0; }
+  .cap-item:nth-last-child(-n + 2) { border-bottom: 0; }
+  .cap-num { flex: none; padding-top: 3px; font-size: 0.85rem; font-weight: 500; letter-spacing: 0.04em; color: var(--site-accent-text); min-width: 2.2ch; }
+
+  .scope-head { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: end; margin-bottom: clamp(28px, 4vw, 44px); }
+  .scope-ledger { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .scope-col { padding-top: 16px; }
+  .scope-col--in { border-top: 1.5px solid var(--site-fg); border-right: 1px solid var(--site-border); padding-right: 28px; }
+  .scope-col--out { border-top: 1.5px solid var(--site-border-strong); padding-left: 28px; }
+  .scope-col h3 { margin: 0 0 14px; font-size: 0.72rem; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--site-muted); }
+  .scope-col ul { list-style: none; margin: 0; padding: 0; }
+  .scope-col li { position: relative; padding: 13px 0 13px 22px; border-top: 1px solid var(--site-border); font-size: 0.9375rem; line-height: 1.55; color: var(--site-fg); }
+  .scope-col li:last-child { border-bottom: 1px solid var(--site-border); }
+  .scope-col--out li { color: var(--site-fg-secondary); }
+  .scope-col--in li::before { content: "+" / ""; position: absolute; left: 0; font-family: var(--font-mono); color: var(--site-accent-text); }
+  .scope-col--out li::before { content: "—" / ""; position: absolute; left: 0; font-family: var(--font-mono); color: var(--site-muted); }
+
+  .colophon { padding-block: clamp(80px, 10vw, 132px); border-top: 1px solid var(--site-border); background: var(--site-bg-surface); }
+  .colophon-grid { display: flex; align-items: flex-end; justify-content: space-between; gap: 28px 36px; }
+  .colophon-copy { min-width: 0; }
+  .colophon-title {
+    margin: 0 0 12px;
+    font-family: var(--font-display);
+    font-size: clamp(1.65rem, 2.9vw, 2.5rem);
+    font-weight: 600;
+    line-height: 1.12;
+    letter-spacing: -0.025em;
+    color: var(--site-fg);
+  }
+  .colophon-meta { margin: 0; font-size: 0.78rem; color: var(--site-muted); }
+  .colophon-actions { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
+
+  :global(html[lang="zh-Hans"]) .hero-title { letter-spacing: -0.015em; line-height: 1.2; }
+  :global(html[lang="zh-Hans"]) :is(.sec-title, .colophon-title) { letter-spacing: -0.015em; line-height: 1.24; }
+  :global(html[lang="zh-Hans"]) :is(.hero-caption, .sec-body, .margin-note, .cap-copy p, .cap-item p) { line-height: 1.72; }
+  :global(html[lang="zh-Hans"]) .scope-col h3 { text-transform: none; }
+
+  @media (min-width: 1024px) {
+    .fidelity-copy { position: sticky; top: 80px; }
+  }
+  @media (max-width: 960px) {
+    .fidelity-copy, .fidelity-proof,
+    .cap-copy--a, .cap-visual--a, .cap-copy--b, .cap-visual--b { grid-column: 1 / -1; }
+    .cap-copy--b { order: -1; }
+    .colophon-grid { flex-direction: column; align-items: flex-start; }
+    .colophon-actions { justify-content: flex-start; }
+    .scope-head { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 780px) {
+    .hero-head { flex-direction: column; align-items: flex-start; gap: 20px; }
+    .hero-aside { text-align: left; padding-bottom: 0; }
+    .spec-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; text-align: left; }
+    .spec-row li { padding: 4px 0; }
+    .spec-row li + li { border-left: 0; }
+  }
+  @media (max-width: 720px) {
+    .cap-index, .scope-ledger { grid-template-columns: 1fr; }
+    .cap-item, .cap-item:nth-child(even) { padding: 22px 0; border-right: 0; border-bottom: 1px solid var(--site-border); }
+    .cap-item:last-child { border-bottom: 0; }
+    .scope-col--in { border-right: 0; padding-right: 0; margin-bottom: 28px; }
+    .scope-col--out { padding-left: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hero-pill { transition: none; }
+  }
+</style>
+
+<script is:inline>
+  (() => {
+    const ua = navigator.userAgent.toLowerCase()
+    const isIos = /iphone|ipad|ipod/.test(ua) || (/macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+    const isMac = (ua.includes("mac os") || ua.includes("macintosh")) && !isIos
+    document.querySelectorAll("[data-os-kbd]").forEach((el) => {
+      el.textContent = isMac ? "⌘E" : "Ctrl+E"
+    })
+    const cta = document.querySelector("[data-os-cta]")
+    if (!cta) return
+    const os = isMac ? "macos" : ua.includes("windows") ? "windows" : ua.includes("linux") && !ua.includes("android") ? "linux" : ""
+    const label = os && cta.getAttribute(`data-label-${os}`)
+    const target = cta.querySelector("[data-os-cta-label]") ?? cta
+    if (label) target.textContent = label
+  })()
+</script>

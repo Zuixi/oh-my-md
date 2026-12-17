@@ -1,0 +1,41 @@
+---
+interface Props {
+  height?: number
+  id?: string
+}
+const { height = 22, id } = Astro.props
+const clipId = `omd-m-cap-${id ?? Math.round(height)}`
+---
+
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 120 40"
+  fill="none"
+  height={height}
+  width={(height * 120) / 40}
+  class="brand-mark"
+  aria-hidden="true"
+>
+  <defs>
+    <clipPath id={clipId}>
+      <rect x="33" y="10" width="42" height="10.5" />
+    </clipPath>
+  </defs>
+  <circle cx="16.5" cy="24" r="10" stroke="currentColor" stroke-width="5" />
+  <path d="M36 34V22.5C36 17.529 40.029 13.5 45 13.5C49.971 13.5 54 17.529 54 22.5V34" stroke="currentColor" stroke-width="5" />
+  <path d="M54 22.5C54 17.529 58.029 13.5 63 13.5C67.971 13.5 72 17.529 72 22.5V34" stroke="currentColor" stroke-width="5" />
+  <g clip-path={`url(#${clipId})`}>
+    <path d="M36 34V22.5C36 17.529 40.029 13.5 45 13.5C49.971 13.5 54 17.529 54 22.5V34" stroke="var(--site-accent-signal)" stroke-width="5" />
+    <path d="M54 22.5C54 17.529 58.029 13.5 63 13.5C67.971 13.5 72 17.529 72 22.5V34" stroke="var(--site-accent-signal)" stroke-width="5" />
+    <rect x="45" y="11" width="18" height="5" fill="var(--site-accent-signal)" />
+  </g>
+  <circle cx="92.5" cy="24" r="10" stroke="currentColor" stroke-width="5" />
+  <line x1="102.5" y1="6" x2="102.5" y2="34" stroke="currentColor" stroke-width="5" />
+</svg>
+
+<style>
+  .brand-mark {
+    display: block;
+    flex-shrink: 0;
+  }
+</style>

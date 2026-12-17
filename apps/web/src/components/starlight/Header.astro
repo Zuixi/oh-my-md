@@ -1,0 +1,259 @@
+---
+import Search from "@astrojs/starlight/components/Search.astro"
+import BrandMark from "../BrandMark.astro"
+import { getNav } from "../../lib/i18n"
+import { localePath, REPO_URL, type Locale } from "../../lib/site"
+
+const isZh = Astro.locals.starlightRoute.locale === "zh"
+const locale: Locale = isZh ? "zh" : "en"
+const otherLocale: Locale = isZh ? "en" : "zh"
+const nav = getNav(locale)
+const lp = (p: string) => localePath(locale, p)
+
+const pathname = Astro.url.pathname.replace(/\/+$/, "") || "/docs"
+const neutralPath = pathname.startsWith("/zh/") ? pathname.slice(3) : pathname === "/zh" ? "/" : pathname
+const switchHref = localePath(otherLocale, neutralPath)
+---
+
+<div class="docs-header-inner">
+  <a href={lp("/")} class="docs-brand" aria-label={nav.homeLabel}>
+    <BrandMark height={20} id="docs-hdr" />
+    <span class="docs-brand-word">oh-my-md</span>
+  </a>
+
+  <nav class="docs-nav" aria-label={nav.primaryNav}>
+    <a href={`${lp("/")}#features`}>{nav.features}</a>
+    <a href={`${lp("/")}#performance`}>{nav.performance}</a>
+    <a href={lp("/editor")}>{nav.editor}</a>
+    <a href={lp("/docs")} aria-current="page">{nav.docs}</a>
+    <a href={lp("/changelog")}>{nav.changelog}</a>
+  </nav>
+
+  <div class="docs-actions">
+    <div class="docs-search-slot print:hidden">
+      <Search />
+    </div>
+
+    <span class="docs-div hide-sm" aria-hidden="true"></span>
+
+    <a href={switchHref} class="docs-ctrl docs-lang hide-sm" hreflang={otherLocale === "zh" ? "zh-Hans" : "en"}>
+      {nav.switchLang}
+    </a>
+
+    <span class="docs-div hide-sm" aria-hidden="true"></span>
+
+    <button
+      type="button"
+      class="docs-ctrl hide-sm"
+      data-docs-theme-toggle
+      aria-label={nav.toggleTheme}
+      title={nav.toggleTheme}
+    >
+      <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+      </svg>
+      <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+      </svg>
+    </button>
+
+    <span class="docs-div hide-sm" aria-hidden="true"></span>
+
+    <a href={REPO_URL} class="docs-ctrl hide-sm" target="_blank" rel="noopener noreferrer" aria-label={nav.githubLabel} title={nav.github}>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+      </svg>
+    </a>
+
+    <a href={lp("/download")} class="docs-dl-btn hide-sm">{nav.download}</a>
+  </div>
+</div>
+
+<script is:inline>
+  (() => {
+    if (document.documentElement.lang === "zh-Hans") {
+      const searchText = document.querySelector("site-search button[data-open-modal] span")
+      if (searchText) searchText.textContent = "搜索"
+    }
+    const btn = document.querySelector("[data-docs-theme-toggle]")
+    if (!btn) return
+    btn.addEventListener("click", () => {
+      const current = document.documentElement.dataset.theme === "light" ? "light" : "dark"
+      const next = current === "dark" ? "light" : "dark"
+      document.documentElement.dataset.theme = next
+      try {
+        localStorage.setItem("starlight-theme", next)
+      } catch (err) {
+        console.warn("Unable to persist theme preference:", err)
+      }
+      document.querySelectorAll("starlight-theme-select select").forEach((sel) => {
+        if (sel instanceof HTMLSelectElement) sel.value = next
+      })
+    })
+  })()
+</script>
+
+<style>
+  .docs-header-inner {
+    width: 100%;
+    max-width: var(--docs-frame-max, 1440px);
+    height: var(--header-height);
+    margin-inline: auto;
+    padding-inline: var(--docs-rail-inset, clamp(20px, 3vw, 36px));
+    display: flex;
+    align-items: center;
+    gap: 0;
+  }
+
+  .docs-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--site-fg);
+    text-decoration: none;
+    flex-shrink: 0;
+  }
+
+  .docs-brand-word {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    color: var(--site-fg);
+  }
+
+  .docs-nav {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    margin-left: 36px;
+    margin-right: auto;
+    gap: 24px;
+    font-size: 0.84375rem;
+  }
+
+  .docs-nav a {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    height: 100%;
+    color: var(--site-fg-secondary);
+    text-decoration: none;
+    white-space: nowrap;
+    transition: color var(--dur-fast) var(--ease-press);
+  }
+
+  .docs-nav a:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .docs-nav a:hover,
+  .docs-nav a[aria-current="page"] {
+    color: var(--site-fg);
+  }
+
+  .docs-nav a[aria-current="page"]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 1.5px;
+    background: var(--site-accent-signal);
+  }
+
+  .docs-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .docs-search-slot {
+    display: flex;
+    align-items: center;
+    margin-right: 4px;
+  }
+
+  .docs-div {
+    width: 1px;
+    height: 16px;
+    background: var(--site-border);
+    margin-inline: 4px;
+    flex-shrink: 0;
+  }
+
+  .docs-ctrl {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    min-width: 30px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--site-fg-secondary);
+    text-decoration: none;
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-press);
+  }
+
+  .docs-ctrl:hover {
+    color: var(--site-fg);
+  }
+
+  .docs-lang {
+    padding: 0 8px;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 500;
+  }
+
+  :global(html[data-theme="dark"]) .icon-moon {
+    display: none;
+  }
+
+  :global(html[data-theme="light"]) .icon-sun {
+    display: none;
+  }
+
+  .docs-dl-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    padding: 0 14px;
+    margin-left: 8px;
+    border-radius: var(--radius-pill);
+    background: var(--site-accent);
+    color: var(--site-accent-fg);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color var(--dur-fast) var(--ease-press);
+  }
+
+  .docs-dl-btn:hover {
+    background: var(--site-accent-hover);
+  }
+
+  @media (max-width: 1024px) {
+    .docs-nav {
+      display: none;
+    }
+  }
+
+  @media (max-width: 799px) {
+    .docs-header-inner {
+      padding-inline: 16px 56px;
+    }
+    .hide-sm {
+      display: none;
+    }
+  }
+</style>

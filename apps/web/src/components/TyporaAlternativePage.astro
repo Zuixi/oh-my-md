@@ -1,0 +1,491 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro"
+import { localePath, RELEASE, SITE_URL, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+const lp = (p: string) => localePath(locale, p)
+
+const title = isZh
+  ? "oh-my-md vs Typora — 免费开源的 Typora 替代品"
+  : "oh-my-md vs Typora — Free, Open-Source Typora Alternative"
+
+const description = isZh
+  ? "寻找免费开源的 Typora 替代方案？客观对比 oh-my-md 与 Typora：授权协议、价格、源码忠实度、大文档性能、导出能力与当前各自更适合的场景。"
+  : "Looking for a free, open-source Typora alternative? An honest comparison of oh-my-md and Typora across price, license, source fidelity, large-file speed, export, and current trade-offs."
+
+const rows = isZh
+  ? [
+      { dim: "价格与授权", omd: "免费 · Apache-2.0 开源", typora: "闭源 · 买断制付费" },
+      { dim: "编辑模式", omd: "实时预览 + ⌘E / Ctrl+E 源码模式（源码级投影）", typora: "实时预览 + 源码模式（富文本交互）" },
+      { dim: "源码保真 / Git diff", omd: "直接基于原始字节投影，表内编辑也是最小范围补丁", typora: "偶尔会规范化列表符号、转义或表格空格" },
+      { dim: "大文档性能", omd: "视口窗口化：10 MB 约 2.5 ms live p95；20 MB / 75 万行源码档约 2 ms", typora: "日常文档流畅；超大文件（数万至数十万行）易变慢" },
+      { dim: "安装包与体积", omd: "原生轻量壳 + 系统 WebView，Windows 安装包 ~7 MB", typora: "内置完整浏览器内核，安装包体积更大" },
+      { dim: "表格与富文本块", omd: "表内直编、智能粘贴（含合并单元格）、KaTeX、Mermaid、Shiki", typora: "成熟的表格编辑、数学公式、多种图表与代码高亮" },
+      { dim: "导出格式", omd: "HTML、分页原生 PDF、1x/2x/3x PNG（三端一致）", typora: "HTML、PDF、图片，并通过 Pandoc 支持 DOCX/EPUB/LaTeX 等" },
+      { dim: "数据安全", omd: "Rust 流式 blake3 双比较原子保存、冲突检测、崩溃恢复、本地快照", typora: "自动保存与恢复" },
+      { dim: "代码签名（当前）", omd: "尚未签名（计划中）；应用内更新已用 minisign 签名校验", typora: "已完整代码签名（macOS / Windows）" },
+      { dim: "主题与成熟度", omd: "浅色、深色与跟随系统主题 + 自定义 CSS 变量，仍在快速迭代（0.1.x）", typora: "多年打磨、庞大社区主题库与极高成熟度" },
+    ]
+  : [
+      { dim: "Price & license", omd: "Free · Apache-2.0 open source", typora: "Closed source · paid one-time license" },
+      { dim: "Editing model", omd: "True live preview + ⌘E / Ctrl+E source mode (raw-byte projection)", typora: "Live preview + source mode (rich-text style)" },
+      { dim: "Source fidelity / Git diff", omd: "Projection over raw bytes; byte-minimal patches even inside tables", typora: "May normalize list markers, escapes, or table padding on save" },
+      { dim: "Large-document speed", omd: "Windowed: ~2.5 ms live p95 at 10 MB; ~2 ms source at 20 MB / 750k lines", typora: "Smooth on normal notes; can slow down on very large files" },
+      { dim: "Size & footprint", omd: "Lightweight native shell + system WebView, ~7 MB Windows installer", typora: "Bundles a full browser engine, larger installer" },
+      { dim: "Tables & rich blocks", omd: "In-cell editing, Smart Paste (rowspan/colspan), KaTeX, Mermaid, Shiki", typora: "Polished tables, math, multiple diagram engines, code highlighting" },
+      { dim: "Export formats", omd: "HTML, paginated native PDF, 1x/2x/3x PNG on all 3 OSes", typora: "HTML, PDF, images, plus DOCX/EPUB/LaTeX via Pandoc" },
+      { dim: "Data safety", omd: "Rust streaming blake3 atomic saves, conflict detection, recovery, snapshots", typora: "Autosave and file recovery" },
+      { dim: "Code signing (today)", omd: "Not yet signed (planned); in-app updates are minisign-verified", typora: "Fully code-signed for macOS & Windows" },
+      { dim: "Themes & maturity", omd: "Light, Dark, and System themes + custom CSS tokens; active early release (0.1.x)", typora: "Years of polish and a large community theme gallery" },
+    ]
+
+const faqs = isZh
+  ? [
+      {
+        q: "oh-my-md 能直接打开我之前在 Typora 里写的 Markdown 文件吗？",
+        a: "可以。所有文档都是标准纯文本 .md 文件，支持 CommonMark + GFM 以及 ==高亮==、脚注、KaTeX 公式、Mermaid 图表与 <u>下划线</u>。",
+      },
+      {
+        q: "oh-my-md 真的免费且没有功能限制吗？",
+        a: "是的，采用 Apache-2.0 开源协议，无需账号、无订阅、无试用期、无遥测上报，也没有任何隐藏付费功能。",
+      },
+      {
+        q: "什么时候我依然应该选择 Typora？",
+        a: "如果你强依赖 Pandoc 导出（DOCX/EPUB/LaTeX）、大量现成社区主题、或者公司环境要求必须使用已代码签名的商业安装包，Typora 目前依然是非常优秀的工具。",
+      },
+    ]
+  : [
+      {
+        q: "Can oh-my-md open my existing Typora Markdown files?",
+        a: "Yes. Your notes are plain .md files on disk. oh-my-md supports CommonMark + GFM plus ==highlights==, footnotes, KaTeX math, Mermaid diagrams, and <u>underline</u>.",
+      },
+      {
+        q: "Is oh-my-md really free with no feature gates?",
+        a: "Yes. It is licensed under Apache-2.0 with no account, no trial, no subscription, and no telemetry.",
+      },
+      {
+        q: "When should I still choose Typora?",
+        a: "If you rely heavily on Pandoc exports (DOCX, EPUB, LaTeX), want a huge gallery of pre-built community themes, or work in a managed environment that strictly requires code-signed commercial installers today, Typora remains an excellent choice.",
+      },
+    ]
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: faqs.map((item) => ({
+      "@type": "Question",
+      name: item.q,
+      acceptedAnswer: { "@type": "Answer", text: item.a },
+    })),
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: isZh ? "首页" : "Home", item: `${SITE_URL}${lp("/")}` },
+      { "@type": "ListItem", position: 2, name: isZh ? "Typora 替代对比" : "Typora Alternative", item: `${SITE_URL}${lp("/alternatives/typora")}` },
+    ],
+  },
+]
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  locale={locale}
+  path="/alternatives/typora"
+  ogImage="/og/compare.png"
+  ogImageAlt={title}
+  jsonLd={jsonLd}
+>
+  <section class="page-hero">
+    <div class="container">
+      <nav class="breadcrumbs" aria-label={isZh ? "面包屑导航" : "Breadcrumb"}>
+        <a href={lp("/")}>{isZh ? "首页" : "Home"}</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">{isZh ? "Typora 替代对比" : "Typora Alternative"}</span>
+      </nav>
+      <span class="eyebrow ta-eyebrow">{isZh ? "客观对比" : "HONEST COMPARISON"}</span>
+      <h1 class="ta-h1">
+        {isZh ? "oh-my-md vs Typora" : "A free, open-source alternative to Typora."}
+      </h1>
+      <p class="lead">
+        {isZh
+          ? "Typora 的交互设计一直是 oh-my-md 的重要灵感来源。这份对比尽量做到客观、克制：既说清楚 oh-my-md 的优势，也坦诚说明 Typora 目前做得更好的地方。"
+          : "Typora's interaction design has long been an inspiration for oh-my-md. Here is a straightforward comparison—covering both where oh-my-md shines and where Typora is still ahead."}
+      </p>
+      <div class="ta-actions">
+        <a href={lp("/download")} class="btn btn-primary">
+          {isZh ? `免费下载 oh-my-md (${RELEASE.tag})` : `Download oh-my-md (${RELEASE.tag})`}
+        </a>
+        <a href={lp("/editor")} class="btn btn-secondary">
+          {isZh ? "在线试用编辑器" : "Try online first"}
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-tight">
+    <div class="container">
+      <div class="cmp-table-wrap">
+        <table class="cmp-table">
+          <caption class="sr-only">
+            {isZh ? "oh-my-md 与 Typora 核心维度对比表" : "Side-by-side comparison of oh-my-md and Typora"}
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col" class="col-dim-head">{isZh ? "维度" : "Category"}</th>
+              <th scope="col" class="col-omd">oh-my-md</th>
+              <th scope="col">Typora</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr>
+                <th scope="row" class="col-dim">{r.dim}</th>
+                <td class="col-omd">{r.omd}</td>
+                <td class="col-typora">{r.typora}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-tight">
+    <div class="container">
+      <div class="choose-ledger">
+        <div class="choose-col choose-omd">
+          <h2>{isZh ? "选择 oh-my-md，如果你更看重：" : "Choose oh-my-md if you want:"}</h2>
+          <ul>
+            {isZh ? (
+              <>
+                <li><strong>免费且开源（Apache-2.0）</strong>，跨多台设备使用无授权限制。</li>
+                <li><strong>绝对干净的 Git diff</strong>——写技术文档、README、设计稿时不希望编辑器擅自改写格式。</li>
+                <li><strong>超大文档依然流畅</strong>（10 MB 视口窗口化实时预览，20 MB / 75 万行源码档位流畅）。</li>
+                <li><strong>更轻量的安装包</strong>（Windows 约 7 MB）与冲突安全的原子保存/恢复保护。</li>
+              </>
+            ) : (
+              <>
+                <li><strong>Free, open-source software (Apache-2.0)</strong> you can inspect and run on every machine.</li>
+                <li><strong>Clean Git diffs</strong>—live preview without silent reformatting of lists, escapes, or tables.</li>
+                <li><strong>Large-document speed</strong> via viewport-windowed live preview up to 10 MB, and 20 MB / 750k lines in source tier.</li>
+                <li><strong>A tiny footprint</strong> (~7 MB Windows installer) with conflict-safe atomic saves.</li>
+              </>
+            )}
+          </ul>
+        </div>
+
+        <div class="choose-col choose-typora">
+          <h2>{isZh ? "选择 Typora，如果你更看重：" : "Choose Typora if you want:"}</h2>
+          <ul>
+            {isZh ? (
+              <>
+                <li><strong>开箱即用的 Pandoc 导出</strong>（DOCX、EPUB、LaTeX、RTF 等丰富格式）。</li>
+                <li><strong>庞大的现成社区主题库</strong>与更丰富的出版排版选项。</li>
+                <li><strong>已代码签名的商业安装包</strong>（满足严格的企业安全准入策略）。</li>
+                <li><strong>多年积累的产品成熟度</strong>与更长的稳定版本周期。</li>
+              </>
+            ) : (
+              <>
+                <li><strong>Built-in Pandoc workflows</strong> for exporting to DOCX, EPUB, LaTeX, or RTF.</li>
+                <li><strong>A mature gallery of community themes</strong> with extensive publishing presets.</li>
+                <li><strong>Code-signed installers today</strong> for strict managed IT environments.</li>
+                <li><strong>Years of release maturity</strong> rather than a fast-moving 0.1.x open-source release.</li>
+              </>
+            )}
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-tight">
+    <div class="container-narrow">
+      <h2 class="faq-heading">
+        {isZh ? "常见问题" : "Frequently asked questions"}
+      </h2>
+      <div class="faq-list">
+        {faqs.map((item) => (
+          <details class="faq-item" open>
+            <summary>{item.q}</summary>
+            <p>{item.a}</p>
+          </details>
+        ))}
+      </div>
+      <nav class="related-bar" aria-label={isZh ? "延伸对比与指南" : "Related comparisons and guides"}>
+        <span class="related-label mono">{isZh ? "延伸阅读" : "RELATED"}</span>
+        <div class="related-links">
+          <a href={lp("/alternatives/obsidian")}>{isZh ? "对比 Obsidian" : "oh-my-md vs Obsidian"} →</a>
+          <a href={lp("/alternatives/vscode")}>{isZh ? "对比 VS Code" : "oh-my-md vs VS Code"} →</a>
+          <a href={lp("/docs/git-diff-clean-markdown")}>{isZh ? "保持 Git Diff 干净" : "Keep Git diffs clean"} →</a>
+        </div>
+      </nav>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .ta-h1,
+  .faq-heading,
+  .choose-col h2 {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+  }
+
+  .ta-h1,
+  .faq-heading { position: relative; }
+  .ta-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; }
+  .ta-actions .btn { border-radius: var(--radius-sm); }
+
+  /* Flush comparison ledger: keep overflow visible on desktop so sticky thead works against viewport. */
+  .cmp-table-wrap {
+    border-top: 1px solid var(--site-border-strong);
+    border-bottom: 1px solid var(--site-border-strong);
+    border-radius: var(--radius-none);
+    overflow-x: visible;
+  }
+
+  .cmp-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.92rem;
+    text-align: left;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cmp-table thead th {
+    position: sticky;
+    top: var(--header-height);
+    z-index: 2;
+    padding: 13px 20px;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--site-muted);
+    background: var(--site-bg-subtle);
+    border-bottom: 1px solid var(--site-border-strong);
+  }
+
+  .cmp-table thead th.col-omd {
+    color: var(--site-accent-text);
+    background: var(--site-bg-elevated);
+  }
+
+  .cmp-table thead th + th,
+  .cmp-table tbody td {
+    border-left: 1px solid var(--site-border);
+  }
+
+  .cmp-table tbody th,
+  .cmp-table tbody td {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--site-border);
+    vertical-align: top;
+    line-height: 1.58;
+  }
+
+  .cmp-table tbody tr:last-child th,
+  .cmp-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .col-dim-head,
+  .col-dim {
+    width: 22%;
+    min-width: 150px;
+  }
+
+  .col-dim {
+    font-family: var(--font-sans);
+    font-weight: 500;
+    color: var(--site-fg);
+    background: var(--site-bg);
+  }
+
+  .col-omd {
+    width: 40%;
+    background: var(--site-bg-elevated);
+    color: var(--site-fg);
+  }
+
+  .col-typora {
+    color: var(--site-fg-secondary);
+    background: var(--site-bg);
+  }
+
+  /* Two-column flush decision ledger (no rounded cards, no color-mix borders). */
+  .choose-ledger {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    border-radius: var(--radius-none);
+  }
+
+  .choose-col {
+    min-width: 0;
+    padding: 24px 0 0;
+    border-radius: var(--radius-none);
+  }
+
+  .choose-omd {
+    border-top: 1.5px solid var(--site-fg);
+    padding-right: 36px;
+  }
+
+  .choose-typora {
+    border-top: 1.5px solid var(--site-border-strong);
+    border-left: 1px solid var(--site-border);
+    padding-left: 36px;
+  }
+
+  .choose-col h2 {
+    font-size: clamp(1.3rem, 2vw, 1.55rem);
+    font-weight: 400;
+    line-height: 1.22;
+    letter-spacing: -0.015em;
+    margin: 0 0 18px;
+    color: var(--site-fg);
+  }
+
+  .choose-col ul { list-style: none; margin: 0; padding: 0; }
+
+  .choose-col li {
+    position: relative;
+    padding: 13px 0 13px 22px;
+    border-top: 1px solid var(--site-border);
+    font-size: 0.9375rem;
+    color: var(--site-fg-secondary);
+    line-height: 1.62;
+  }
+
+  .choose-col li:last-child {
+    border-bottom: 1px solid var(--site-border);
+  }
+
+  .choose-col li::before {
+    position: absolute;
+    left: 0;
+    top: 13px;
+    font-family: var(--font-mono);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .choose-omd li::before { content: "+" / ""; color: var(--site-accent-text); }
+  .choose-typora li::before { content: "—" / ""; color: var(--site-muted); }
+  .choose-col strong { color: var(--site-fg); font-weight: 500; }
+
+  /* Hairline-ruled FAQ list */
+  .faq-heading {
+    font-size: clamp(1.85rem, 3.2vw, 2.4rem);
+    font-weight: 400;
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+    margin: 0 0 24px;
+    color: var(--site-fg);
+  }
+
+  .faq-list { display: flex; flex-direction: column; }
+  .faq-item { border-top: 1px solid var(--site-border); padding: 20px 0; }
+  .faq-item:last-child { border-bottom: 1px solid var(--site-border); }
+
+  .faq-item summary {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    list-style: none;
+    font-family: var(--font-sans);
+    font-weight: 500;
+    cursor: pointer;
+    color: var(--site-fg);
+    font-size: 1rem;
+    line-height: 1.45;
+  }
+
+  .faq-item summary::-webkit-details-marker { display: none; }
+  .faq-item[open] summary::after { content: "−" / ""; }
+
+  .faq-item summary::after {
+    content: "+" / "";
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    color: var(--site-muted);
+  }
+
+  .faq-item p {
+    margin: 12px 0 0;
+    max-width: 64ch;
+    font-size: 0.9375rem;
+    color: var(--site-fg-secondary);
+    line-height: 1.66;
+  }
+
+  .related-bar { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--site-border); display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+  .related-label { font-size: 0.6875rem; letter-spacing: 0.08em; color: var(--site-muted); }
+  .related-links { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+  .related-links a { font-size: 0.9rem; font-weight: 500; color: var(--site-accent-text); }
+  .related-links a:hover { text-decoration: underline; text-underline-offset: 0.18em; }
+
+  :global(html[lang="zh-Hans"]) .ta-eyebrow,
+  :global(html[lang="zh-Hans"]) .cmp-table thead th {
+    text-transform: none;
+    letter-spacing: 0.02em;
+  }
+
+  :global(html[lang="zh-Hans"]) .choose-col h2,
+  :global(html[lang="zh-Hans"]) .faq-heading {
+    letter-spacing: -0.01em;
+    line-height: 1.24;
+  }
+
+  :global(html[lang="zh-Hans"]) .cmp-table tbody th,
+  :global(html[lang="zh-Hans"]) .cmp-table tbody td,
+  :global(html[lang="zh-Hans"]) .choose-col li,
+  :global(html[lang="zh-Hans"]) .faq-item p {
+    line-height: 1.74;
+  }
+
+  @media (max-width: 820px) {
+    .choose-ledger {
+      grid-template-columns: 1fr;
+      gap: 40px;
+    }
+
+    .choose-omd {
+      padding-right: 0;
+    }
+
+    .choose-typora {
+      border-left: 0;
+      padding-left: 0;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .cmp-table-wrap {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .cmp-table {
+      min-width: 640px;
+    }
+
+    .cmp-table thead th {
+      position: static;
+    }
+  }
+</style>

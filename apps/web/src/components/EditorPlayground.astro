@@ -1,0 +1,478 @@
+---
+import { documentStats } from "@omd/engine"
+import { getSamples } from "../data/samples"
+import { localePath, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const samples = getSamples(locale)
+const isZh = locale === "zh"
+const serialized = JSON.stringify(samples)
+const panelId = `pg-panel-${locale}`
+const firstSample = samples[0]
+const firstContent = firstSample?.content ?? ""
+
+const initialStats = documentStats(firstContent)
+const initialCounter = isZh
+  ? `${initialStats.words} 词 · ${initialStats.chars} 字符 · 实时`
+  : `${initialStats.words} words · ${initialStats.chars} chars · live`
+
+const previewRows = isZh
+  ? [
+      ["实时输入 p95", "~2.5 ms", "~2.5 ms"],
+      ["源码输入 p95", "~2 ms", "~2 ms"],
+      ["主线程打开耗时", "~10 ms", "~15 ms"],
+    ]
+  : [
+      ["Live typing p95", "~2.5 ms", "~2.5 ms"],
+      ["Source typing p95", "~2 ms", "~2 ms"],
+      ["Main-thread open", "~10 ms", "~15 ms"],
+    ]
+---
+
+<div class="pg-folio">
+  <div class="pg-window" data-playground data-samples={serialized} data-locale={locale}>
+    <div class="pg-chrome">
+      <div class="pg-tabs" role="tablist" aria-label={isZh ? "示例文档" : "Sample documents"}>
+        {samples.map((s, idx) => (
+          <button
+            type="button"
+            id={`pg-tab-${locale}-${s.id}`}
+            role="tab"
+            class:list={["pg-tab mono", idx === 0 && "is-active"]}
+            aria-selected={idx === 0 ? "true" : "false"}
+            aria-controls={panelId}
+            tabindex={idx === 0 ? "0" : "-1"}
+            data-pg-tab={s.id}
+          >
+            {s.filename}
+          </button>
+        ))}
+      </div>
+
+      <div class="pg-controls">
+        <div class="pg-seg" role="group" aria-label={isZh ? "编辑模式" : "Editor mode"}>
+          <button type="button" class="pg-seg-btn mono is-active" data-pg-mode="live" aria-pressed="true">
+            {isZh ? "实时" : "Live"}
+          </button>
+          <button type="button" class="pg-seg-btn mono" data-pg-mode="source" aria-pressed="false">
+            {isZh ? "源码" : "Source"}
+          </button>
+        </div>
+        <kbd class="pg-kbd mono" data-os-kbd>⌘E</kbd>
+        <a href={localePath(locale, "/editor")} class="pg-expand mono" title={isZh ? "全屏在线编辑" : "Open full online editor"}>
+          {isZh ? "全屏 ↗" : "Expand ↗"}
+        </a>
+      </div>
+    </div>
+
+    <div id={panelId} class="pg-body" role="tabpanel" aria-labelledby={firstSample ? `pg-tab-${locale}-${firstSample.id}` : undefined}>
+      <div class="pg-mount" data-pg-mount></div>
+
+      <div class="pg-poster" data-pg-poster tabindex="0" role="region" aria-label={isZh ? "overview.md 静态预览，点击开始编辑" : "Static preview of overview.md, click to edit"}>
+        <article class="pg-doc" aria-label={isZh ? "overview.md 静态预览" : "Static preview of overview.md"}>
+          <p class="pg-doc-h1">{isZh ? "所见即所得，字节零改写" : "Live preview. Untouched bytes."}</p>
+
+          <p class="pg-doc-p">
+            {isZh ? (
+              <><strong>oh-my-md</strong> 在你输入时实时渲染 Markdown，且<strong>绝不在保存时偷偷重写你的源码</strong>。按下 <strong>Ctrl/⌘ E</strong>（或点击右上角切换按钮）即可瞬间查看原始文本。</>
+            ) : (
+              <><strong>oh-my-md</strong> renders Markdown as you write—without silently rewriting your file on save. Press <strong>Ctrl/⌘ E</strong> (or click the button above) to inspect the exact raw source.</>
+            )}
+          </p>
+
+          <ul class="pg-doc-list">
+            <li><span class="pg-box is-checked" aria-hidden="true">✓</span><span>{isZh ? "真正的实时预览——光标进入时展开语法标记，离开即渲染" : "True inline live preview — marks appear when your cursor enters them"}</span></li>
+            <li><span class="pg-box is-checked" aria-hidden="true">✓</span><span>{isZh ? <>字节最小化编辑——每次提交都保持干净、易读的 <code>git diff</code></> : <>Byte-minimal edits — clean, readable <code>git diff</code> on every commit</>}</span></li>
+            <li><span class="pg-box is-checked" aria-hidden="true">✓</span><span>{isZh ? <>支持 <mark>高亮</mark>、<del>删除线</del>、<u>下划线</u>、<strong>中文粗体</strong> 与脚注<sup>1</sup></> : <><mark>Highlights</mark>, <del>strikethrough</del>, <u>underline</u>, and clickable footnotes<sup>1</sup></>}</span></li>
+            <li><span class="pg-box" aria-hidden="true"></span><span>{isZh ? "直接点击下方表格的任意单元格试试表内直编" : "Click directly inside the table below to edit a cell"}</span></li>
+          </ul>
+
+          <div class="pg-doc-table-wrap">
+            <table class="pg-doc-table tabular">
+              <thead>
+                <tr>
+                  <th>{isZh ? "指标" : "Metric"}</th>
+                  <th class="is-num">350 KB</th>
+                  <th class="is-num">{isZh ? "10 MB（38 万行）" : "10 MB (380k lines)"}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {previewRows.map(([metric, a, b]) => (
+                  <tr>
+                    <td>{metric}</td>
+                    <td class="is-num">{a}</td>
+                    <td class="is-num">{b}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <blockquote class="pg-doc-quote">
+            {isZh ? (
+              <>实时预览只是原始 <code>.md</code> 字节上的投影，而不是在后台暗自重排你文档的富文本 AST。</>
+            ) : (
+              <>Live preview is a projection over your raw <code>.md</code> bytes, never a rich-text AST that reformats your document behind your back.</>
+            )}
+          </blockquote>
+        </article>
+      </div>
+
+      <button type="button" class="pg-launch-btn mono" data-pg-launch>
+        {isZh ? "启动真实 @omd/engine 编辑 →" : "Launch interactive @omd/engine →"}
+      </button>
+    </div>
+
+    <div class="pg-status mono tabular">
+      <span data-pg-state role="status" aria-live="polite">{isZh ? "纯本地 @omd/engine · 就绪" : "Local @omd/engine · Ready"}</span>
+      <span data-pg-stats>{initialCounter}</span>
+    </div>
+  </div>
+</div>
+
+<style>
+  .pg-folio {
+    position: relative;
+    width: 100%;
+    max-width: 960px;
+    margin-inline: auto;
+  }
+
+  .pg-window {
+    border: 1px solid rgba(17, 19, 21, 0.08);
+    border-radius: 12px;
+    background: var(--omd-bg);
+    box-shadow: var(--shadow-window);
+    overflow: hidden;
+  }
+  :global(html[data-theme="dark"]) .pg-window {
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+
+  .pg-chrome {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 42px;
+    padding: 0 12px 0 8px;
+    background: var(--omd-chrome);
+    border-bottom: 1px solid var(--omd-border);
+  }
+  .pg-tabs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .pg-tabs::-webkit-scrollbar { display: none; }
+  .pg-tab {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 11px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--omd-muted);
+    font-size: 0.74rem;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color var(--dur-fast) var(--ease-press), background-color var(--dur-fast) var(--ease-press), border-color var(--dur-fast) var(--ease-press);
+  }
+  .pg-tab:focus-visible { outline-offset: -2px; }
+  .pg-tab:hover { color: var(--omd-fg); background: var(--omd-row-hover); }
+  .pg-tab.is-active {
+    color: var(--omd-fg);
+    background: var(--omd-bg);
+    border-color: var(--omd-border);
+    box-shadow: 0 1px 2px rgba(17, 19, 21, 0.06);
+  }
+  :global(html[data-theme="dark"]) .pg-tab.is-active {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  }
+
+  .pg-controls { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .pg-seg { display: inline-flex; border: 1px solid var(--omd-border); border-radius: var(--radius-sm); background: var(--omd-bg); overflow: hidden; }
+  .pg-seg-btn {
+    height: 24px;
+    padding: 0 9px;
+    border: 0;
+    background: transparent;
+    color: var(--omd-muted);
+    font-size: 0.7rem;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color var(--dur-fast) var(--ease-press), background-color var(--dur-fast) var(--ease-press);
+  }
+  .pg-seg-btn + .pg-seg-btn { border-left: 1px solid var(--omd-border); }
+  .pg-seg-btn:focus-visible { outline-offset: -2px; }
+  .pg-seg-btn:hover { color: var(--omd-fg); }
+  .pg-seg-btn.is-active { background: var(--site-accent-soft); color: var(--omd-fg); font-weight: 500; }
+  .pg-kbd { font-size: 0.66rem; padding: 2px 5px; color: var(--omd-muted); border: 1px solid var(--omd-border); border-radius: 5px; background: var(--omd-bg); line-height: 1.1; }
+  .pg-expand { font-size: 0.72rem; color: var(--omd-muted); white-space: nowrap; transition: color var(--dur-fast) var(--ease-press); }
+  .pg-expand:hover { color: var(--site-accent-text); }
+
+  .pg-body { position: relative; height: 476px; background: var(--omd-bg); }
+  .pg-mount { position: absolute; inset: 0; }
+  .pg-poster {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    background: var(--omd-bg);
+    overflow-y: auto;
+    cursor: text;
+    scrollbar-width: thin;
+    scrollbar-color: var(--omd-border) transparent;
+    transition: opacity var(--dur-base) var(--ease-press);
+  }
+  .pg-poster::-webkit-scrollbar { width: 8px; }
+  .pg-poster::-webkit-scrollbar-track { background: transparent; }
+  .pg-poster::-webkit-scrollbar-thumb { background: var(--omd-border); border-radius: 4px; }
+  .pg-poster::after {
+    content: "";
+    position: sticky;
+    display: block;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 64px;
+    margin-top: -64px;
+    background: linear-gradient(to bottom, transparent, var(--omd-bg) 82%);
+    pointer-events: none;
+  }
+  .pg-poster.is-hidden,
+  .pg-launch-btn.is-hidden { opacity: 0; pointer-events: none; }
+
+  .pg-doc {
+    max-width: 780px;
+    margin-inline: auto;
+    padding: 32px 40px 68px;
+    font-family: var(--font-serif);
+    font-size: 15.5px;
+    line-height: 1.65;
+    color: var(--omd-fg);
+  }
+  :global(html[lang="zh-Hans"]) .pg-doc { line-height: 1.74; }
+  .pg-doc-h1 { position: relative; margin: 0 0 14px; font: 600 1.75em/1.22 var(--font-serif); letter-spacing: -0.02em; }
+  :global(html[lang="zh-Hans"]) .pg-doc-h1 { letter-spacing: -0.01em; }
+  .pg-doc-p { margin: 0 0 14px; }
+  .pg-doc code { font-family: var(--font-mono); font-size: 0.86em; background: var(--omd-code-bg); padding: 1px 4px; border-radius: var(--radius-sm); }
+  .pg-doc mark {
+    background: rgba(250, 204, 21, 0.42);
+    border-bottom: 1px solid rgba(202, 138, 4, 0.35);
+    color: inherit;
+    padding: 0 3px;
+    border-radius: 2px;
+  }
+  :global(html[data-theme="dark"]) .pg-doc mark {
+    background: rgba(234, 179, 8, 0.2);
+    border-bottom-color: rgba(250, 204, 21, 0.45);
+    color: #fef3c7;
+  }
+  .pg-doc sup { font-size: 0.72em; color: var(--omd-link); margin-left: 1px; }
+
+  .pg-doc-list { list-style: none; margin: 0 0 16px; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .pg-doc-list li { display: flex; align-items: baseline; gap: 9px; }
+  .pg-box {
+    flex: none;
+    width: 13px;
+    height: 13px;
+    border: 1px solid var(--omd-muted);
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font: 400 9px/1 var(--font-mono);
+    transform: translateY(1px);
+  }
+  .pg-box.is-checked { border-color: var(--site-accent-signal); background: var(--site-accent-signal); color: var(--site-accent-fg); }
+
+  .pg-doc-table-wrap { margin: 14px 0 16px; overflow-x: auto; border: 1px solid var(--omd-border); border-radius: var(--radius-sm); }
+  .pg-doc-table { width: 100%; border-collapse: collapse; font-size: 0.9em; line-height: 1.5; }
+  .pg-doc-table th,
+  .pg-doc-table td { padding: 6px 10px; border-bottom: 1px solid var(--omd-border); border-right: 1px solid var(--omd-border); text-align: left; }
+  .pg-doc-table :is(th, td):last-child { border-right: 0; }
+  .pg-doc-table tbody tr:last-child td { border-bottom: 0; }
+  .pg-doc-table th { background: var(--omd-chrome); font: 500 0.8em/1.4 var(--font-sans); color: var(--omd-fg); }
+  .pg-doc-table :is(th, td).is-num { text-align: right; font-family: var(--font-mono); font-size: 0.84em; }
+  .pg-doc-quote { margin: 0; padding-left: 14px; border-left: 3px solid var(--omd-bar); color: var(--omd-quote); }
+
+  .pg-launch-btn {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    z-index: 3;
+    height: 34px;
+    margin: 0 16px 14px 0;
+    padding: 0 16px;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--site-accent);
+    color: #ffffff;
+    box-shadow: 0 6px 20px rgba(8, 28, 72, 0.25);
+    font-size: 0.74rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--dur-fast) var(--ease-press), opacity var(--dur-base) var(--ease-press);
+  }
+  .pg-launch-btn:hover { background: var(--site-accent-hover); }
+
+  .pg-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 28px;
+    padding: 0 14px;
+    background: var(--omd-chrome);
+    border-top: 1px solid var(--omd-border);
+    color: var(--omd-muted);
+    font-size: 0.7rem;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  @media (max-width: 680px) {
+    .pg-body { height: 360px; }
+    .pg-doc { padding: 20px 20px 56px 24px; font-size: 14.5px; }
+    .pg-kbd, .pg-expand { display: none; }
+    .pg-tabs { -webkit-mask-image: linear-gradient(to right, #000 84%, transparent); mask-image: linear-gradient(to right, #000 84%, transparent); padding-right: 14px; }
+    .pg-tab { padding: 0 10px; font-size: 0.72rem; }
+    .pg-status { font-size: 0.66rem; padding: 0 10px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pg-tab, .pg-seg-btn, .pg-expand, .pg-poster, .pg-launch-btn { transition: none; }
+  }
+</style>
+
+<script>
+  import type { EditorStats, MountedEditor } from "../scripts/mountEditor"
+
+  interface Sample { id: string; filename: string; content: string }
+
+  const ua = navigator.userAgent.toLowerCase()
+  const isIos = /iphone|ipad|ipod/.test(ua) || (ua.includes("macintosh") && navigator.maxTouchPoints > 1)
+  const isMac = (ua.includes("mac os") || ua.includes("macintosh")) && !isIos
+
+  document.querySelectorAll<HTMLElement>("[data-playground]").forEach((root) => {
+    const raw = root.dataset.samples
+    const mountEl = root.querySelector<HTMLElement>("[data-pg-mount]")
+    if (!raw || !mountEl) return
+    let samples: Sample[] = []
+    try { samples = JSON.parse(raw) } catch (err) { console.warn("Invalid playground samples:", err); return }
+    const isZh = root.dataset.locale === "zh"
+    const poster = root.querySelector<HTMLElement>("[data-pg-poster]")
+    const launchBtn = root.querySelector<HTMLButtonElement>("[data-pg-launch]")
+    const panel = root.querySelector<HTMLElement>("[role='tabpanel']")
+    const stateEl = root.querySelector<HTMLElement>("[data-pg-state]")
+    const statsEl = root.querySelector<HTMLElement>("[data-pg-stats]")
+    const kbdEl = root.querySelector<HTMLElement>("[data-os-kbd]")
+    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-pg-tab]"))
+    const modeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-pg-mode]"))
+    if (kbdEl) kbdEl.textContent = isMac ? "⌘E" : "Ctrl+E"
+
+    let activeId = samples[0]?.id ?? ""
+    let editor: MountedEditor | null = null
+    let loading = false
+    let pendingModeToggle = false
+    let currentLive = true
+    let lastStats: EditorStats | null = null
+    const drafts = new Map<string, string>(samples.map((s) => [s.id, s.content]))
+
+    const renderStats = () => {
+      if (!statsEl || !lastStats) return
+      const modeWord = currentLive ? (isZh ? "实时" : "live") : (isZh ? "源码" : "source")
+      statsEl.textContent = isZh ? `${lastStats.words} 词 · ${lastStats.chars} 字符 · ${modeWord}` : `${lastStats.words} words · ${lastStats.chars} chars · ${modeWord}`
+    }
+
+    const updateModeUi = (live: boolean) => {
+      currentLive = live
+      modeBtns.forEach((btn) => {
+        const active = (btn.dataset.pgMode === "live") === live
+        btn.classList.toggle("is-active", active)
+        btn.setAttribute("aria-pressed", String(active))
+      })
+      renderStats()
+    }
+
+    const activate = async (shouldFocus: boolean) => {
+      if (editor) { if (shouldFocus) editor.focus(); return }
+      if (loading) return
+      loading = true
+      if (stateEl) stateEl.textContent = isZh ? "正在加载引擎…" : "Loading @omd/engine…"
+      try {
+        const { mountOmdEditor } = await import("../scripts/mountEditor")
+        editor = mountOmdEditor({
+          container: mountEl,
+          doc: drafts.get(activeId) ?? "",
+          defaultLivePreview: true,
+          ariaLabel: isZh ? "oh-my-md 交互式演示编辑器" : "oh-my-md interactive demo editor",
+          onChange: (text, stats) => { drafts.set(activeId, text); lastStats = stats; renderStats() },
+          onModeChange: updateModeUi,
+        })
+        if (stateEl) stateEl.textContent = isZh ? "@omd/engine · 本地运行中" : "@omd/engine · Running locally"
+        poster?.classList.add("is-hidden")
+        if (launchBtn) {
+          launchBtn.classList.add("is-hidden")
+          launchBtn.disabled = true
+          launchBtn.tabIndex = -1
+        }
+        window.setTimeout(() => { poster?.remove(); launchBtn?.remove() }, 240)
+        if (pendingModeToggle) { pendingModeToggle = false; editor.toggleMode() }
+        if (shouldFocus) editor.focus()
+      } catch (err) {
+        console.warn("Failed to load @omd/engine:", err)
+        loading = false
+        pendingModeToggle = false
+        activeId = samples[0]?.id ?? ""
+        tabs.forEach((t, i) => {
+          const active = i === 0
+          t.classList.toggle("is-active", active)
+          t.setAttribute("aria-selected", String(active))
+          t.setAttribute("tabindex", active ? "0" : "-1")
+        })
+        updateModeUi(true)
+        if (stateEl) stateEl.textContent = isZh ? "加载失败，请重试" : "Failed to load — click to retry"
+      }
+    }
+
+    const selectTab = (tab: HTMLButtonElement, moveFocus: boolean) => {
+      const id = tab.dataset.pgTab
+      if (!id) return
+      activeId = id
+      tabs.forEach((t) => {
+        const active = t.dataset.pgTab === id
+        t.classList.toggle("is-active", active)
+        t.setAttribute("aria-selected", String(active))
+        t.setAttribute("tabindex", active ? "0" : "-1")
+      })
+      panel?.setAttribute("aria-labelledby", tab.id)
+      if (moveFocus) tab.focus()
+      if (editor) { editor.setDoc(drafts.get(id) ?? ""); if (!moveFocus) editor.focus() }
+      else void activate(!moveFocus)
+    }
+
+    poster?.addEventListener("click", () => void activate(true))
+    launchBtn?.addEventListener("click", () => void activate(true))
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener("click", () => { if (tab.dataset.pgTab !== activeId || !editor) selectTab(tab, false) })
+      tab.addEventListener("keydown", (e) => {
+        const next = e.key === "ArrowRight" ? (idx + 1) % tabs.length : e.key === "ArrowLeft" ? (idx - 1 + tabs.length) % tabs.length : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : -1
+        if (next === -1) return
+        e.preventDefault()
+        selectTab(tabs[next], true)
+      })
+    })
+
+    modeBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetLive = btn.dataset.pgMode === "live"
+        if (editor) { editor.setMode(targetLive); editor.focus(); return }
+        if (targetLive !== !pendingModeToggle) { pendingModeToggle = !pendingModeToggle; updateModeUi(!pendingModeToggle) }
+        void activate(true)
+      })
+    })
+  })
+</script>
