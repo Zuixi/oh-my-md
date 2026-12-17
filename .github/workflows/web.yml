@@ -38,10 +38,20 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - uses: ./.github/actions/setup-pnpm
         with:
-          install: "true"
+          install: "false"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Type-check Astro & TypeScript
         env:
@@ -51,7 +61,7 @@ jobs:
       - name: Build static site
         env:
           ASTRO_TELEMETRY_DISABLED: "1"
-          FETCH_RELEASE: ${{ github.event_name == 'push' || github.event_name == 'release' || github.event_name == 'workflow_dispatch' ? '1' : '0' }}
+          FETCH_RELEASE: ${{ (github.event_name == 'push' || github.event_name == 'release' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm --filter @omd/web build
 
