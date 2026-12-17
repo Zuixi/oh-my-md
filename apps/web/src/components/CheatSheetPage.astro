@@ -1,0 +1,353 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro"
+import { CHEAT_SHEET_ITEMS } from "../data/cheatSheet"
+import { localePath, SITE_NAME, SITE_URL, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+const lp = (p: string) => localePath(locale, p)
+const items = CHEAT_SHEET_ITEMS[locale]
+const coreItems = items.filter((item) => item.group === "core")
+const extendedItems = items.filter((item) => item.group === "extended")
+
+const title = isZh
+  ? "Markdown 语法速查表（可在线试运行） | oh-my-md"
+  : "Markdown Cheat Sheet — Interactive Syntax Reference | oh-my-md"
+
+const description = isZh
+  ? "一份干净、可一键复制并直接在线试运行的 Markdown 语法速查表：涵盖标题、列表、任务框、代码块、表格、==高亮==、KaTeX 公式、Mermaid 图表与脚注。"
+  : "A clean, interactive Markdown cheat sheet with one-click copy and live preview: headings, lists, task lists, code blocks, tables, highlights, KaTeX math, Mermaid diagrams, and footnotes."
+
+const faqs = isZh
+  ? [
+      {
+        q: "oh-my-md 支持哪套 Markdown 规范？",
+        a: "默认支持 CommonMark 与 GitHub Flavored Markdown（GFM），包括表格、任务列表、删除线与自动链接，并内置 ==高亮==、<u>下划线</u>、脚注、KaTeX 数学公式与 Mermaid 图表。",
+      },
+      {
+        q: "这些示例可以直接编辑测试吗？",
+        a: "可以。点击任意卡片右上角的「试一试」，页面底部的实时预览沙盒就会立即加载该段语法供你修改；按 ⌘E（Windows/Linux 按 Ctrl+E）可在预览与源码间切换。",
+      },
+    ]
+  : [
+      {
+        q: "Which Markdown flavor does oh-my-md support?",
+        a: "oh-my-md supports CommonMark and GitHub Flavored Markdown (GFM)—including tables, task lists, and strikethrough—plus ==highlights==, <u>underline</u>, footnotes, KaTeX math, and Mermaid diagrams.",
+      },
+      {
+        q: "Can I test these examples live in the browser?",
+        a: "Yes. Click Try on any card to load that snippet into the interactive sandbox below. Press ⌘E (Ctrl+E on Windows/Linux) to toggle between live preview and raw Markdown.",
+      },
+    ]
+
+const canonicalUrl = `${SITE_URL}${lp("/tools/markdown-cheat-sheet")}`
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    headline: title,
+    description,
+    url: canonicalUrl,
+    inLanguage: isZh ? "zh-Hans" : "en",
+    image: `${SITE_URL}/og/tools.png`,
+    author: { "@type": "Person", name: "Qing Zee", url: "https://github.com/Zuixi" },
+    publisher: { "@type": "Organization", name: SITE_NAME, url: SITE_URL },
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: faqs.map((item) => ({
+      "@type": "Question",
+      name: item.q,
+      acceptedAnswer: { "@type": "Answer", text: item.a },
+    })),
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: isZh ? "首页" : "Home", item: `${SITE_URL}${lp("/")}` },
+      { "@type": "ListItem", position: 2, name: isZh ? "Markdown 速查表" : "Markdown Cheat Sheet", item: canonicalUrl },
+    ],
+  },
+]
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  locale={locale}
+  path="/tools/markdown-cheat-sheet"
+  ogImage="/og/tools.png"
+  ogImageAlt={title}
+  jsonLd={jsonLd}
+>
+  <section class="page-hero">
+    <div class="container">
+      <nav class="breadcrumbs" aria-label={isZh ? "面包屑导航" : "Breadcrumb"}>
+        <a href={lp("/")}>{isZh ? "首页" : "Home"}</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">{isZh ? "Markdown 速查表" : "Markdown Cheat Sheet"}</span>
+      </nav>
+      <span class="eyebrow cs-eyebrow">{isZh ? "交互式参考" : "INTERACTIVE REFERENCE"}</span>
+      <h1 class="cs-h1">{isZh ? "Markdown 语法速查表" : "Markdown Cheat Sheet"}</h1>
+      <p class="lead">
+        {isZh
+          ? "涵盖日常写作所需的全部 CommonMark、GFM 与扩展语法。每条示例都支持一键复制，或点击「试一试」直接加载到下方实时预览区。"
+          : "Every essential CommonMark, GFM, and extended syntax rule in one place. Copy any snippet with one click, or press Try to test it inside the live preview sandbox below."}
+      </p>
+      <div class="cs-jump">
+        <a href="#core" class="btn btn-secondary">{isZh ? "基础语法" : "Core syntax"}</a>
+        <a href="#extended" class="btn btn-secondary">{isZh ? "表格、公式与图表" : "Tables, math & diagrams"}</a>
+        <a href="#sandbox" class="btn btn-primary">{isZh ? "打开实时沙盒 ↓" : "Jump to live sandbox ↓"}</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="core" class="section-tight">
+    <div class="container">
+      <h2 class="cs-sec-title">{isZh ? "基础语法（CommonMark & GFM）" : "Core syntax (CommonMark & GFM)"}</h2>
+      <div class="cs-grid">
+        {coreItems.map((item) => (
+          <article class="cs-card" id={item.id}>
+            <div class="cs-card-head">
+              <h3>{item.category}</h3>
+              <div class="cs-card-actions">
+                <button type="button" class="cs-btn mono" data-copy-text={item.syntax}>
+                  {isZh ? "复制" : "Copy"}
+                </button>
+                <button type="button" class="cs-btn cs-btn-try mono" data-cs-try={item.syntax}>
+                  {isZh ? "试一试" : "Try"}
+                </button>
+              </div>
+            </div>
+            <pre class="cs-code mono"><code>{item.syntax}</code></pre>
+            <p class="cs-note">{item.note}</p>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section id="extended" class="section-tight">
+    <div class="container">
+      <h2 class="cs-sec-title">{isZh ? "扩展语法（oh-my-md 原生支持）" : "Extended syntax (built into oh-my-md)"}</h2>
+      <div class="cs-grid">
+        {extendedItems.map((item) => (
+          <article class="cs-card" id={item.id}>
+            <div class="cs-card-head">
+              <h3>{item.category}</h3>
+              <div class="cs-card-actions">
+                <button type="button" class="cs-btn mono" data-copy-text={item.syntax}>
+                  {isZh ? "复制" : "Copy"}
+                </button>
+                <button type="button" class="cs-btn cs-btn-try mono" data-cs-try={item.syntax}>
+                  {isZh ? "试一试" : "Try"}
+                </button>
+              </div>
+            </div>
+            <pre class="cs-code mono"><code>{item.syntax}</code></pre>
+            <p class="cs-note">{item.note}</p>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section id="sandbox" class="section-tight">
+    <div class="container">
+      <div class="cs-sandbox" data-cs-sandbox data-locale={locale} data-initial={extendedItems[0].syntax}>
+        <div class="cs-sandbox-head mono">
+          <span>{isZh ? "实时预览沙盒 · 按 ⌘E / Ctrl+E 切换源码" : "Live preview sandbox · ⌘E / Ctrl+E toggles source"}</span>
+          <div class="cs-card-actions">
+            <button type="button" class="cs-btn mono" data-cs-toggle hidden>
+              {isZh ? "切换源码" : "Toggle source"}
+            </button>
+            <a href={lp("/editor")} class="cs-btn mono">{isZh ? "全屏编辑器 →" : "Full editor →"}</a>
+          </div>
+        </div>
+        <div class="cs-sandbox-mount" data-cs-mount>
+          <div class="cs-sandbox-idle">
+            <p>
+              {isZh
+                ? "点击上方任意语法卡片的「试一试」，或点击下方按钮在浏览器本地加载实时预览沙盒。"
+                : "Click Try on any card above, or launch the local live preview sandbox right here."}
+            </p>
+            <button type="button" class="btn btn-primary" data-cs-launch>
+              {isZh ? "启动实时沙盒" : "Launch live sandbox"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-tight">
+    <div class="container-narrow">
+      <h2 class="faq-heading">{isZh ? "常见问题" : "Frequently asked questions"}</h2>
+      <div class="faq-list">
+        {faqs.map((item) => (
+          <details class="faq-item" open>
+            <summary>{item.q}</summary>
+            <p>{item.a}</p>
+          </details>
+        ))}
+      </div>
+      <nav class="related-bar" aria-label={isZh ? "相关工具与指南" : "Related tools and guides"}>
+        <span class="related-label mono">{isZh ? "继续探索" : "NEXT"}</span>
+        <div class="related-links">
+          <a href={lp("/tools/markdown-table-editor")}>{isZh ? "在线表格编辑器" : "Markdown Table Editor"} →</a>
+          <a href={lp("/tools/markdown-to-html")}>{isZh ? "Markdown 转 HTML" : "Markdown to HTML"} →</a>
+          <a href={lp("/docs/keyboard-shortcuts")}>{isZh ? "快捷键参考" : "Keyboard shortcuts"} →</a>
+        </div>
+      </nav>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .cs-h1, .cs-sec-title, .faq-heading { font-family: var(--font-display); font-optical-sizing: auto; }
+  .cs-jump { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+  .cs-sec-title { font-size: clamp(1.35rem, 2.2vw, 1.75rem); font-weight: 500; letter-spacing: -0.02em; margin: 0 0 20px; color: var(--site-fg); }
+
+  .cs-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .cs-card {
+    display: flex; flex-direction: column; min-width: 0;
+    border: 1px solid var(--site-border); border-radius: var(--radius-md);
+    background: var(--site-bg-surface); overflow: hidden;
+  }
+  .cs-card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 14px; border-bottom: 1px solid var(--site-border); background: var(--site-bg-subtle);
+  }
+  .cs-card-head h3 { margin: 0; font-size: 0.9rem; font-weight: 600; color: var(--site-fg); }
+  .cs-card-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .cs-btn {
+    height: 25px; padding: 0 9px; border-radius: var(--radius-sm); border: 1px solid var(--site-border);
+    background: var(--site-bg); color: var(--site-fg-secondary); font-size: 0.7rem; cursor: pointer;
+    display: inline-flex; align-items: center; white-space: nowrap;
+  }
+  .cs-btn:hover { color: var(--site-fg); border-color: var(--site-border-strong); }
+  .cs-btn-try { color: var(--site-accent-text); }
+  .cs-btn.is-copied { border-color: var(--site-accent-signal); color: var(--site-accent-text); }
+  .cs-code {
+    margin: 0; padding: 14px 16px; flex: 1; overflow-x: auto;
+    font-size: 0.8rem; line-height: 1.6; color: var(--site-fg); background: var(--omd-bg);
+  }
+  .cs-note { margin: 0; padding: 10px 14px; border-top: 1px solid var(--site-border); font-size: 0.82rem; color: var(--site-muted); line-height: 1.5; }
+
+  .cs-sandbox { border: 1px solid var(--site-border-strong); border-radius: var(--radius-md); overflow: hidden; background: var(--omd-bg); }
+  .cs-sandbox-head {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 14px; background: var(--omd-chrome); border-bottom: 1px solid var(--omd-border);
+    font-size: 0.72rem; color: var(--omd-muted);
+  }
+  .cs-sandbox-mount { min-height: 280px; }
+  .cs-sandbox-idle {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; gap: 16px; min-height: 280px; padding: 28px; background: var(--site-bg-subtle);
+  }
+  .cs-sandbox-idle p { margin: 0; max-width: 48ch; font-size: 0.92rem; color: var(--site-fg-secondary); line-height: 1.6; }
+
+  .faq-heading { font-size: clamp(1.65rem, 2.8vw, 2.1rem); font-weight: 500; margin: 0 0 20px; color: var(--site-fg); }
+  .faq-list { display: flex; flex-direction: column; }
+  .faq-item { border-top: 1px solid var(--site-border); padding: 18px 0; }
+  .faq-item:last-child { border-bottom: 1px solid var(--site-border); }
+  .faq-item summary { display: flex; justify-content: space-between; gap: 16px; list-style: none; font-weight: 500; cursor: pointer; color: var(--site-fg); }
+  .faq-item summary::-webkit-details-marker { display: none; }
+  .faq-item summary::after { content: "+" / ""; font-family: var(--font-mono); color: var(--site-muted); }
+  .faq-item[open] summary::after { content: "−" / ""; }
+  .faq-item p { margin: 10px 0 0; font-size: 0.9375rem; color: var(--site-fg-secondary); line-height: 1.66; }
+
+  .related-bar { margin-top: 34px; padding-top: 18px; border-top: 1px solid var(--site-border); display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+  .related-label { font-size: 0.6875rem; letter-spacing: 0.08em; color: var(--site-muted); }
+  .related-links { display: flex; flex-wrap: wrap; gap: 10px 18px; }
+  .related-links a { font-size: 0.9rem; font-weight: 500; color: var(--site-accent-text); }
+  .related-links a:hover { text-decoration: underline; text-underline-offset: 0.16em; }
+
+  :global(html[lang="zh-Hans"]) .cs-eyebrow,
+  :global(html[lang="zh-Hans"]) .related-label { text-transform: none; letter-spacing: 0.02em; }
+
+  @media (max-width: 820px) {
+    .cs-grid { grid-template-columns: 1fr; }
+  }
+</style>
+
+<script>
+  import type { MountedEditor } from "../scripts/mountEditor"
+
+  const sandbox = document.querySelector<HTMLElement>("[data-cs-sandbox]")
+  if (sandbox) {
+    const isZh = sandbox.dataset.locale === "zh"
+    const initialDoc = sandbox.dataset.initial ?? ""
+    const mountEl = sandbox.querySelector<HTMLElement>("[data-cs-mount]")
+    const launchBtn = sandbox.querySelector<HTMLButtonElement>("[data-cs-launch]")
+    const toggleBtn = sandbox.querySelector<HTMLButtonElement>("[data-cs-toggle]")
+
+    let editor: MountedEditor | null = null
+    let mounting: Promise<MountedEditor | null> | null = null
+
+    async function ensureMounted(doc: string): Promise<MountedEditor | null> {
+      if (editor) {
+        editor.setDoc(doc)
+        return editor
+      }
+      if (mounting) {
+        const ready = await mounting
+        if (ready) ready.setDoc(doc)
+        return ready
+      }
+      if (!mountEl) return null
+      mountEl.innerHTML = `<div class="cs-sandbox-idle"><p class="mono">${isZh ? "正在加载实时沙盒…" : "Loading live sandbox…"}</p></div>`
+      mounting = import("../scripts/mountEditor")
+        .then(({ mountOmdEditor }) => {
+          mountEl.innerHTML = ""
+          editor = mountOmdEditor({
+            container: mountEl,
+            doc,
+            defaultLivePreview: true,
+            ariaLabel: isZh ? "Markdown 速查表实时沙盒" : "Markdown cheat sheet live sandbox",
+            onModeChange: (live) => {
+              if (!toggleBtn) return
+              toggleBtn.hidden = false
+              toggleBtn.textContent = live
+                ? (isZh ? "切换源码" : "Show source")
+                : (isZh ? "切换预览" : "Show preview")
+            },
+          })
+          return editor
+        })
+        .catch((err) => {
+          console.error("Failed to load cheat sheet sandbox:", err)
+          mountEl.innerHTML = `<div class="cs-sandbox-idle"><p>${isZh ? "沙盒加载失败，请刷新重试。" : "Failed to load sandbox. Please reload."}</p></div>`
+          mounting = null
+          return null
+        })
+      return mounting
+    }
+
+    launchBtn?.addEventListener("click", () => {
+      void ensureMounted(initialDoc)
+    })
+
+    toggleBtn?.addEventListener("click", () => {
+      if (!editor) return
+      editor.toggleMode()
+      editor.focus()
+    })
+
+    document.querySelectorAll<HTMLButtonElement>("[data-cs-try]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const snippet = btn.getAttribute("data-cs-try") ?? initialDoc
+        sandbox.scrollIntoView({ behavior: "smooth", block: "center" })
+        const instance = await ensureMounted(snippet)
+        instance?.focus()
+      })
+    })
+  }
+</script>

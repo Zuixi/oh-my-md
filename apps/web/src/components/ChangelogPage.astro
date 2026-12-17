@@ -1,0 +1,338 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro"
+import changelog from "../data/generated/changelog.json"
+import { localePath, RELEASES_URL, SITE_URL, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+interface ReleaseEntry {
+  tag: string
+  date: string
+  en: string
+  zh: string
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+const lp = (p: string) => localePath(locale, p)
+const entries = changelog as ReleaseEntry[]
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+}
+
+function renderInline(text: string): string {
+  const codeSpans: string[] = []
+  let out = escapeHtml(text)
+  // Protect inline code spans before applying emphasis and link patterns.
+  out = out.replace(/`([^`]+)`/g, (_match, code: string) => {
+    const token = `\u0000CODE${codeSpans.length}\u0000`
+    codeSpans.push(`<code>${code}</code>`)
+    return token
+  })
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+  out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>")
+  out = out.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
+  )
+  out = out.replace(/\u0000CODE(\d+)\u0000/g, (_match, idx: string) => codeSpans[Number(idx)] ?? "")
+  return out
+}
+
+function renderMarkdown(md: string): string {
+  const lines = md.split("\n")
+  const html: string[] = []
+  let inList = false
+
+  const closeList = () => {
+    if (inList) {
+      html.push("</ul>")
+      inList = false
+    }
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line) {
+      closeList()
+      continue
+    }
+    if (line.startsWith("### ")) {
+      closeList()
+      html.push(`<h3>${renderInline(line.slice(4))}</h3>`)
+    } else if (line.startsWith("- ")) {
+      if (!inList) {
+        html.push("<ul>")
+        inList = true
+      }
+      html.push(`<li>${renderInline(line.slice(2))}</li>`)
+    } else if (line.startsWith("> ")) {
+      closeList()
+      html.push(`<blockquote>${renderInline(line.slice(2))}</blockquote>`)
+    } else {
+      closeList()
+      html.push(`<p>${renderInline(line)}</p>`)
+    }
+  }
+  closeList()
+  return html.join("\n")
+}
+
+const title = isZh ? "更新日志 — oh-my-md" : "Changelog — oh-my-md"
+const description = isZh
+  ? "oh-my-md 各版本的新功能、性能优化与问题修复记录。"
+  : "Release history for oh-my-md: new features, performance improvements, and bug fixes."
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  itemListElement: [
+    { "@type": "ListItem", position: 1, name: isZh ? "首页" : "Home", item: `${SITE_URL}${lp("/")}` },
+    { "@type": "ListItem", position: 2, name: isZh ? "更新日志" : "Changelog", item: `${SITE_URL}${lp("/changelog")}` },
+  ],
+}
+---
+
+<BaseLayout title={title} description={description} locale={locale} path="/changelog" jsonLd={jsonLd}>
+  <section class="page-hero">
+    <div class="container">
+      <nav class="breadcrumbs" aria-label={isZh ? "面包屑导航" : "Breadcrumb"}>
+        <a href={lp("/")}>{isZh ? "首页" : "Home"}</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">{isZh ? "更新日志" : "Changelog"}</span>
+      </nav>
+      <span class="eyebrow mono">{isZh ? "版本记录" : "RELEASES"}</span>
+      <h1 class="cl-h1">
+        {isZh ? "更新日志" : "Changelog"}
+      </h1>
+      <p class="lead">
+        {isZh
+          ? "直接同步自仓库根目录 CHANGELOG.md。所有历史版本与安装包校验文件也可在 GitHub Releases 查看。"
+          : "Synced directly from the repository CHANGELOG.md. Full release artifacts and checksums live on GitHub Releases."}
+      </p>
+      <div class="cl-actions">
+        <a href={RELEASES_URL} class="btn btn-secondary btn-sm" target="_blank" rel="noopener noreferrer">
+          {isZh ? "前往 GitHub Releases ↗" : "View all on GitHub Releases ↗"}
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-tight">
+    <div class="container">
+      <div class="cl-ledger">
+        {entries.map((entry, index) => (
+          <article class="cl-entry" id={entry.tag}>
+            <header class="cl-rail">
+              <h2 class="cl-tag mono tabular">
+                <a href={`#${entry.tag}`}>{entry.tag}</a>
+              </h2>
+              <time class="cl-date mono tabular" datetime={entry.date}>{entry.date}</time>
+              {index === 0 && (
+                <span class="cl-latest mono">{isZh ? "最新" : "LATEST"}</span>
+              )}
+            </header>
+            <div class="cl-body" set:html={renderMarkdown(isZh ? entry.zh : entry.en)} />
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .cl-h1 {
+    position: relative;
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+  }
+
+  .cl-actions {
+    margin-top: 22px;
+  }
+
+  .cl-actions .btn {
+    border-radius: var(--radius-sm);
+  }
+
+  .cl-ledger {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .cl-entry {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 48px;
+    padding-block: clamp(32px, 4.5vw, 52px);
+    border-bottom: 1px solid var(--site-border);
+    scroll-margin-top: 72px;
+  }
+
+  .cl-entry:first-child {
+    padding-top: 0;
+  }
+
+  .cl-entry:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .cl-rail {
+    position: sticky;
+    top: 80px;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .cl-tag {
+    font-size: 1.25rem;
+    font-weight: 500;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    margin: 0;
+    color: var(--site-fg);
+  }
+
+  .cl-tag a {
+    transition: color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .cl-tag a:hover {
+    color: var(--site-accent-text);
+  }
+
+  .cl-date {
+    font-size: 0.78rem;
+    color: var(--site-muted);
+  }
+
+  .cl-latest {
+    margin-top: 6px;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--site-accent-text);
+  }
+
+  .cl-body {
+    max-width: 68ch;
+    min-width: 0;
+  }
+
+  .cl-body :global(h3) {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+    font-size: 1.35rem;
+    font-weight: 500;
+    line-height: 1.24;
+    letter-spacing: -0.015em;
+    margin: 28px 0 12px;
+    color: var(--site-fg);
+  }
+
+  .cl-body :global(h3:first-child) {
+    margin-top: 0;
+  }
+
+  .cl-body :global(ul) {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-family: var(--font-sans);
+  }
+
+  .cl-body :global(li),
+  .cl-body :global(p) {
+    font-size: 0.9375rem;
+    line-height: 1.66;
+    color: var(--site-fg-secondary);
+  }
+
+  .cl-body :global(p) {
+    margin: 12px 0 0;
+  }
+
+  .cl-body :global(strong) {
+    color: var(--site-fg);
+    font-weight: 500;
+  }
+
+  .cl-body :global(code) {
+    font-family: var(--font-mono);
+    font-size: 0.84em;
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    background: var(--site-bg-elevated);
+    border: 1px solid var(--site-border);
+    color: var(--site-fg);
+  }
+
+  .cl-body :global(blockquote) {
+    margin: 16px 0 0;
+    padding: 12px 16px;
+    border-left: 2px solid var(--site-border-strong);
+    background: var(--site-bg-subtle);
+    border-radius: var(--radius-none);
+    font-size: 0.9rem;
+    line-height: 1.62;
+    color: var(--site-fg-secondary);
+  }
+
+  .cl-body :global(a) {
+    color: var(--site-accent-text);
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
+  }
+
+  :global(html[lang="zh-Hans"]) .cl-latest {
+    letter-spacing: 0.02em;
+  }
+
+  :global(html[lang="zh-Hans"]) .cl-body :global(h3) {
+    letter-spacing: -0.005em;
+    line-height: 1.32;
+  }
+
+  :global(html[lang="zh-Hans"]) .cl-body :global(li),
+  :global(html[lang="zh-Hans"]) .cl-body :global(p),
+  :global(html[lang="zh-Hans"]) .cl-body :global(blockquote) {
+    line-height: 1.76;
+  }
+
+  @media (max-width: 759px) {
+    .cl-entry {
+      grid-template-columns: 1fr;
+      gap: 18px;
+    }
+
+    .cl-rail {
+      position: static;
+      flex-direction: row;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+    }
+
+    .cl-latest {
+      margin-top: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cl-tag a {
+      transition: none;
+    }
+  }
+</style>

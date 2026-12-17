@@ -1,0 +1,93 @@
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - "packages/engine/**"
+      - "docs/guides/**"
+      - "docs/images/**"
+      - "CHANGELOG.md"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths:
+      - "apps/web/**"
+      - "packages/engine/**"
+      - "docs/guides/**"
+      - "docs/images/**"
+      - "CHANGELOG.md"
+      - ".github/workflows/web.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: website-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & verify oh-my-md.app
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-pnpm
+        with:
+          install: "false"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check Astro & TypeScript
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: pnpm --filter @omd/web check
+
+      - name: Build static site
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+          FETCH_RELEASE: ${{ (github.event_name == 'push' || github.event_name == 'release' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm --filter @omd/web build
+
+      - name: Verify key static SEO outputs
+        run: |
+          test -f apps/web/dist/index.html
+          test -f apps/web/dist/zh/index.html
+          test -f apps/web/dist/download/index.html -o -f apps/web/dist/download.html
+          test -f apps/web/dist/editor/index.html -o -f apps/web/dist/editor.html
+          test -f apps/web/dist/tools/markdown-to-html/index.html
+          test -f apps/web/dist/tools/markdown-cheat-sheet/index.html
+          test -f apps/web/dist/alternatives/obsidian/index.html
+          test -f apps/web/dist/alternatives/vscode/index.html
+          test -f apps/web/dist/og/default.png
+          test -f apps/web/dist/og/docs.png
+          test -f apps/web/dist/og/tools.png
+          test -f apps/web/dist/og/compare.png
+          test -f apps/web/dist/robots.txt
+          test -f apps/web/dist/sitemap-index.xml
+
+      - name: Deploy to Cloudflare Pages (optional)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        if: >-
+          (github.event_name == 'push' || github.event_name == 'release' || github.event_name == 'workflow_dispatch') &&
+          env.CLOUDFLARE_API_TOKEN != '' &&
+          env.CLOUDFLARE_ACCOUNT_ID != ''
+        run: pnpm dlx wrangler@4 pages deploy apps/web/dist --project-name=oh-my-md-app --branch=main

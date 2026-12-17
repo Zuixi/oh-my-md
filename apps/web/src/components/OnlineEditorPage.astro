@@ -1,0 +1,517 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro"
+import { getSamples } from "../data/samples"
+import { localePath, SITE_URL, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+const lp = (p: string) => localePath(locale, p)
+const samples = getSamples(locale)
+
+const title = isZh
+  ? "免费在线 Markdown 编辑器 — 实时预览、纯本地运行 | oh-my-md"
+  : "Free Online Markdown Editor — Live Preview, 100% Private | oh-my-md"
+
+const description = isZh
+  ? "无需登录的免费在线 Markdown 编辑器，直接运行 oh-my-md 桌面端同款 @omd/engine。支持实时预览、源码切换、表内直编、KaTeX 公式、Mermaid 图表与 HTML 导出，所有内容仅保留在本地浏览器。"
+  : "Write Markdown online with true live preview, direct table editing, KaTeX math, Mermaid diagrams, and HTML export. Powered by the real @omd/engine—100% client-side, no login, nothing uploaded."
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  name: isZh ? "oh-my-md 在线 Markdown 编辑器" : "oh-my-md Online Markdown Editor",
+  applicationCategory: "UtilitiesApplication",
+  operatingSystem: "Any",
+  url: `${SITE_URL}${lp("/editor")}`,
+  isAccessibleForFree: true,
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  description,
+}
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  locale={locale}
+  path="/editor"
+  ogImage="/og/tools.png"
+  ogImageAlt={title}
+  jsonLd={jsonLd}
+  hideFooter
+>
+  <div class="oe-shell" data-online-editor data-locale={locale} data-samples={JSON.stringify(samples)}>
+    <header class="oe-toolbar">
+      <div class="oe-left">
+        <h1 class="oe-title">{isZh ? "在线编辑器" : "Online Editor"}</h1>
+        <span class="oe-sep" aria-hidden="true"></span>
+        <label class="sr-only" for="oe-sample-select">{isZh ? "加载示例文档" : "Load sample document"}</label>
+        <select id="oe-sample-select" class="oe-select mono" data-oe-sample>
+          {samples.map((s) => <option value={s.id}>{s.filename}</option>)}
+          <option value="blank">{isZh ? "blank.md（空白）" : "blank.md (empty)"}</option>
+        </select>
+        <div class="oe-seg" role="group" aria-label={isZh ? "编辑模式" : "Editor mode"}>
+          <button type="button" class="oe-seg-btn mono is-active" data-oe-mode="live" aria-pressed="true">
+            {isZh ? "实时" : "Live"}
+          </button>
+          <button type="button" class="oe-seg-btn mono" data-oe-mode="source" aria-pressed="false">
+            {isZh ? "源码" : "Source"}
+          </button>
+        </div>
+        <kbd class="oe-kbd mono" data-oe-kbd>⌘E</kbd>
+      </div>
+
+      <div class="oe-right">
+        <button type="button" class="oe-btn" data-oe-copy>
+          {isZh ? "复制 MD" : "Copy MD"}
+        </button>
+        <button type="button" class="oe-btn" data-oe-download-md>
+          {isZh ? "下载 .md" : "Download .md"}
+        </button>
+        <button type="button" class="oe-btn oe-btn-accent" data-oe-download-html>
+          {isZh ? "导出 HTML" : "Export HTML"}
+        </button>
+      </div>
+    </header>
+
+    <div class="oe-stage">
+      <div class="oe-mount" data-oe-mount>
+        <div class="oe-loading mono">{isZh ? "正在初始化 @omd/engine…" : "Initializing @omd/engine…"}</div>
+      </div>
+    </div>
+
+    <div class="oe-status mono tabular">
+      <span data-oe-storage-note>
+        {isZh
+          ? "100% 在本地浏览器运行 · 自动保存在 localStorage · 绝不上传服务器"
+          : "100% client-side · Auto-saved to localStorage · Nothing leaves your browser"}
+      </span>
+      <span data-oe-stats>—</span>
+    </div>
+
+    <div class="oe-banner">
+      <span>
+        {isZh
+          ? "需要 75 万行大文档性能、Rust 原子保存与分页原生 PDF 导出？"
+          : "Want 750k-line speed, Rust atomic saving, and paginated native PDF export?"}
+      </span>
+      <a href={lp("/download")}>{isZh ? "下载 oh-my-md 桌面版 →" : "Download oh-my-md desktop →"}</a>
+    </div>
+
+    <span class="sr-only" role="status" aria-live="polite" data-oe-live></span>
+  </div>
+</BaseLayout>
+
+<style>
+  .oe-shell {
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - var(--header-height));
+    min-height: 480px;
+    background: var(--omd-bg);
+    border-radius: var(--radius-none);
+  }
+
+  .oe-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    min-height: 40px;
+    padding: 5px 14px;
+    background: var(--omd-chrome);
+    border-bottom: 1px solid var(--omd-border);
+  }
+
+  .oe-left,
+  .oe-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .oe-title {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+    font-size: 1rem;
+    font-weight: 500;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    margin: 0 2px 0 0;
+    color: var(--omd-fg);
+  }
+
+  .oe-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--omd-border);
+    margin-inline: 2px;
+  }
+
+  .oe-select,
+  .oe-btn {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--omd-border);
+    background: var(--omd-bg);
+    color: var(--omd-fg);
+    font-size: 0.76rem;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color var(--dur-fast) var(--ease-press),
+      color var(--dur-fast) var(--ease-press),
+      background-color var(--dur-fast) var(--ease-press);
+  }
+
+  .oe-seg {
+    display: inline-flex;
+    border: 1px solid var(--omd-border);
+    border-radius: var(--radius-sm);
+    background: var(--omd-bg);
+    overflow: hidden;
+  }
+
+  .oe-seg-btn {
+    height: 26px;
+    padding: 0 9px;
+    border: 0;
+    background: transparent;
+    color: var(--omd-muted);
+    font-size: 0.72rem;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .oe-seg-btn + .oe-seg-btn { border-left: 1px solid var(--omd-border); }
+  .oe-seg-btn:hover { color: var(--omd-fg); }
+  .oe-seg-btn:focus-visible { outline-offset: -2px; }
+  .oe-seg-btn.is-active { background: var(--site-accent-soft); color: var(--omd-fg); }
+
+  .oe-kbd {
+    font-size: 0.66rem;
+    padding: 2px 5px;
+    color: var(--omd-muted);
+    border: 1px solid var(--omd-border);
+    border-radius: var(--radius-sm);
+    background: var(--omd-bg);
+    line-height: 1.1;
+  }
+
+  .oe-btn:hover,
+  .oe-select:hover {
+    border-color: var(--site-border-strong);
+  }
+
+  .oe-btn.is-copied {
+    border-color: var(--site-accent-signal);
+    color: var(--site-accent-text);
+  }
+
+  .oe-btn.is-error {
+    border-color: var(--site-diff-del-fg);
+    color: var(--site-diff-del-fg);
+  }
+
+  .oe-btn-accent {
+    background: var(--site-accent);
+    border-color: var(--site-accent);
+    color: var(--site-accent-fg);
+  }
+
+  .oe-btn-accent:hover {
+    background: var(--site-accent-hover);
+    border-color: var(--site-accent-hover);
+  }
+
+  .oe-btn kbd {
+    font-size: 0.66rem;
+    padding: 1px 4px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--omd-border);
+    background: var(--omd-chrome);
+    color: var(--omd-muted);
+    box-shadow: none;
+  }
+
+  .oe-stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .oe-mount {
+    position: absolute;
+    inset: 0;
+  }
+
+  .oe-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: var(--omd-muted);
+    font-size: 0.8rem;
+  }
+
+  .oe-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 16px;
+    min-height: 28px;
+    padding: 4px 14px;
+    background: var(--omd-chrome);
+    border-top: 1px solid var(--omd-border);
+    font-size: 0.72rem;
+    color: var(--omd-muted);
+  }
+
+  .oe-status .is-degraded {
+    color: var(--site-warn-fg);
+  }
+
+  .oe-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px 14px;
+    padding: 7px 14px;
+    background: var(--site-bg-subtle);
+    border-top: 1px solid var(--site-border);
+    font-size: 0.8rem;
+    color: var(--site-fg-secondary);
+  }
+
+  .oe-banner a {
+    color: var(--site-accent-text);
+    font-weight: 500;
+  }
+
+  .oe-banner a:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
+  }
+
+  @media (max-width: 720px) {
+    .oe-title {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .oe-sep,
+    .oe-kbd {
+      display: none;
+    }
+
+    .oe-toolbar {
+      padding: 6px 10px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .oe-select,
+    .oe-btn {
+      transition: none;
+    }
+  }
+</style>
+
+<script>
+  import { mountOmdEditor } from "../scripts/mountEditor"
+
+  interface Sample {
+    id: string
+    filename: string
+    content: string
+  }
+
+  const STORAGE_KEY = "omd-web-online-editor-draft-v1"
+  const AUTOSAVE_DELAY_MS = 300
+  const FEEDBACK_RESET_MS = 1600
+  const REVOKE_URL_DELAY_MS = 1000
+
+  function isAppleDesktop(): boolean {
+    const ua = navigator.userAgent.toLowerCase()
+    const isIpadOs = /macintosh/.test(ua) && navigator.maxTouchPoints > 1
+    const isIos = ua.includes("iphone") || ua.includes("ipad") || ua.includes("ipod")
+    return !isIpadOs && !isIos && (ua.includes("mac os") || ua.includes("macintosh"))
+  }
+
+  const root = document.querySelector<HTMLElement>("[data-online-editor]")
+
+  if (root) {
+    const isZh = root.dataset.locale === "zh"
+    let samples: Sample[] = []
+    try {
+      const parsed: unknown = JSON.parse(root.dataset.samples || "[]")
+      if (Array.isArray(parsed)) samples = parsed as Sample[]
+    } catch {
+      samples = []
+    }
+
+    const mountEl = root.querySelector<HTMLElement>("[data-oe-mount]")
+    const selectEl = root.querySelector<HTMLSelectElement>("[data-oe-sample]")
+    const modeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-oe-mode]"))
+    const kbdEl = root.querySelector<HTMLElement>("[data-oe-kbd]")
+    const copyBtn = root.querySelector<HTMLButtonElement>("[data-oe-copy]")
+    const dlMdBtn = root.querySelector<HTMLButtonElement>("[data-oe-download-md]")
+    const dlHtmlBtn = root.querySelector<HTMLButtonElement>("[data-oe-download-html]")
+    const statsEl = root.querySelector<HTMLElement>("[data-oe-stats]")
+    const storageNoteEl = root.querySelector<HTMLElement>("[data-oe-storage-note]")
+    const liveEl = root.querySelector<HTMLElement>("[data-oe-live]")
+
+    if (kbdEl) {
+      kbdEl.textContent = isAppleDesktop() ? "⌘E" : "Ctrl+E"
+    }
+
+    let storageDegraded = false
+    const markStorageUnavailable = () => {
+      if (storageDegraded) return
+      storageDegraded = true
+      if (storageNoteEl) {
+        storageNoteEl.textContent = isZh
+          ? "100% 在本地浏览器运行 · 浏览器存储不可用（本次草稿不会自动保存）"
+          : "100% client-side · Local storage unavailable (draft not persisted)"
+        storageNoteEl.classList.add("is-degraded")
+      }
+    }
+
+    if (mountEl) {
+      let initial = samples[0]?.content ?? ""
+      let restoredDraft = false
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY)
+        if (saved !== null) {
+          initial = saved
+          restoredDraft = true
+        }
+      } catch {
+        markStorageUnavailable()
+      }
+
+      if (restoredDraft && selectEl) {
+        const opt = document.createElement("option")
+        opt.value = "draft"
+        opt.textContent = isZh ? "草稿（已恢复）" : "Saved draft"
+        selectEl.prepend(opt)
+        selectEl.value = "draft"
+      }
+
+      mountEl.innerHTML = ""
+      let saveTimer = 0
+      try {
+        const editor = mountOmdEditor({
+          container: mountEl,
+          doc: initial,
+          defaultLivePreview: true,
+          ariaLabel: isZh ? "oh-my-md 在线 Markdown 编辑器" : "oh-my-md online Markdown editor",
+          onChange: (text, stats, isInitial) => {
+            if (statsEl) {
+              statsEl.textContent = isZh
+                ? `${stats.lines} 行 · ${stats.words} 词 · ${stats.chars} 字符 · ${stats.bytes} B`
+                : `${stats.lines} lines · ${stats.words} words · ${stats.chars} chars · ${stats.bytes} B`
+            }
+            if (isInitial || storageDegraded) return
+            window.clearTimeout(saveTimer)
+            saveTimer = window.setTimeout(() => {
+              try {
+                localStorage.setItem(STORAGE_KEY, text)
+              } catch {
+                markStorageUnavailable()
+              }
+            }, AUTOSAVE_DELAY_MS)
+          },
+          onModeChange: (live) => {
+            modeBtns.forEach((btn) => {
+              const active = (btn.dataset.oeMode === "live") === live
+              btn.classList.toggle("is-active", active)
+              btn.setAttribute("aria-pressed", String(active))
+            })
+          },
+        })
+
+        modeBtns.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            editor.setMode(btn.dataset.oeMode === "live")
+            editor.focus()
+          })
+        })
+
+        selectEl?.addEventListener("change", () => {
+          const id = selectEl.value
+          if (id === "draft") return
+          if (id === "blank") {
+            editor.setDoc("")
+          } else {
+            const found = samples.find((s) => s.id === id)
+            if (found) editor.setDoc(found.content)
+          }
+          editor.focus()
+        })
+
+        copyBtn?.addEventListener("click", async () => {
+          const prev = copyBtn.dataset.defaultLabel ?? copyBtn.textContent ?? ""
+          copyBtn.dataset.defaultLabel = prev
+          try {
+            await navigator.clipboard.writeText(editor.getDoc())
+            const msg = isZh ? "已复制" : "Copied"
+            copyBtn.textContent = msg
+            copyBtn.classList.remove("is-error")
+            copyBtn.classList.add("is-copied")
+            if (liveEl) liveEl.textContent = msg
+          } catch (err) {
+            console.warn("Clipboard write failed:", err)
+            const msg = isZh ? "复制失败" : "Copy failed"
+            copyBtn.textContent = msg
+            copyBtn.classList.remove("is-copied")
+            copyBtn.classList.add("is-error")
+            if (liveEl) liveEl.textContent = msg
+          }
+          window.setTimeout(() => {
+            copyBtn.textContent = prev
+            copyBtn.classList.remove("is-copied", "is-error")
+          }, FEEDBACK_RESET_MS)
+        })
+
+        const downloadBlob = (content: string, mime: string, filename: string) => {
+          const blob = new Blob([content], { type: mime })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement("a")
+          a.href = url
+          a.download = filename
+          a.click()
+          window.setTimeout(() => URL.revokeObjectURL(url), REVOKE_URL_DELAY_MS)
+        }
+
+        dlMdBtn?.addEventListener("click", () => {
+          downloadBlob(editor.getDoc(), "text/markdown;charset=utf-8", "document.md")
+        })
+
+        dlHtmlBtn?.addEventListener("click", () => {
+          downloadBlob(editor.toHtml(), "text/html;charset=utf-8", "document.html")
+        })
+      } catch (err) {
+        console.error("Failed to initialize online editor:", err)
+        mountEl.innerHTML = `<div class="oe-loading mono">${isZh ? "编辑器初始化失败，请刷新页面重试。" : "Failed to initialize the editor. Please reload the page."}</div>`
+      }
+    }
+  }
+</script>

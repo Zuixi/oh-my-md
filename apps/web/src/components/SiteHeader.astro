@@ -1,0 +1,321 @@
+---
+import BrandMark from "./BrandMark.astro"
+import { getNav } from "../lib/i18n"
+import { localePath, REPO_URL, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+  currentPath: string
+}
+
+const { locale, currentPath } = Astro.props
+const nav = getNav(locale)
+const otherLocale: Locale = locale === "en" ? "zh" : "en"
+const switchHref = localePath(otherLocale, currentPath === "/404" ? "/" : currentPath)
+const lp = (p: string) => localePath(locale, p)
+
+const isEditor = currentPath === "/editor"
+const isTableEditor = currentPath === "/tools/markdown-table-editor"
+const isDocs = currentPath === "/docs" || currentPath.startsWith("/docs/")
+const isChangelog = currentPath === "/changelog"
+const isDownload = currentPath === "/download"
+---
+
+<header class="site-header" data-site-header>
+  <div class="container header-inner">
+    <a href={lp("/")} class="brand-link" aria-label={nav.homeLabel}>
+      <BrandMark height={20} />
+      <span class="brand-word">oh-my-md</span>
+    </a>
+
+    <nav class="header-nav" aria-label={nav.primaryNav}>
+      <a href={`${lp("/")}#features`}>{nav.features}</a>
+      <a href={`${lp("/")}#performance`}>{nav.performance}</a>
+      <a href={lp("/editor")} aria-current={isEditor ? "page" : undefined}>{nav.editor}</a>
+      <a href={lp("/docs")} aria-current={isDocs ? "page" : undefined}>{nav.docs}</a>
+      <a href={lp("/changelog")} aria-current={isChangelog ? "page" : undefined}>{nav.changelog}</a>
+    </nav>
+
+    <div class="header-actions">
+      <a href={switchHref} class="ctrl-btn lang-btn" hreflang={otherLocale === "zh" ? "zh-Hans" : "en"}>
+        {nav.switchLang}
+      </a>
+
+      <span class="action-divider" aria-hidden="true"></span>
+
+      <button type="button" class="ctrl-btn" data-theme-toggle aria-label={nav.toggleTheme} title={nav.toggleTheme}>
+        <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+        </svg>
+      </button>
+
+      <span class="action-divider hide-xs" aria-hidden="true"></span>
+
+      <a href={REPO_URL} class="ctrl-btn hide-xs" target="_blank" rel="noopener noreferrer" aria-label={nav.githubLabel} title={nav.github}>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+        </svg>
+      </a>
+
+      <a href={lp("/download")} class="btn btn-primary btn-sm download-btn hide-xs" aria-current={isDownload ? "page" : undefined}>
+        {nav.download}
+      </a>
+
+      <span class="action-divider menu-divider" aria-hidden="true"></span>
+
+      <button type="button" class="ctrl-btn menu-btn" data-menu-toggle aria-expanded="false" aria-controls="mobile-nav" aria-label={nav.openMenu}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <line x1="4" y1="7" x2="20" y2="7"></line>
+          <line x1="4" y1="12" x2="20" y2="12"></line>
+          <line x1="4" y1="17" x2="20" y2="17"></line>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <nav id="mobile-nav" class="mobile-nav" hidden aria-label={nav.mobileNav}>
+    <div class="container mobile-nav-inner">
+      <a href={`${lp("/")}#features`}>{nav.features}</a>
+      <a href={`${lp("/")}#performance`}>{nav.performance}</a>
+      <a href={lp("/editor")} aria-current={isEditor ? "page" : undefined}>{nav.editor}</a>
+      <a href={lp("/tools/markdown-table-editor")} aria-current={isTableEditor ? "page" : undefined}>{nav.tableEditor}</a>
+      <a href={lp("/docs")} aria-current={isDocs ? "page" : undefined}>{nav.docs}</a>
+      <a href={lp("/changelog")} aria-current={isChangelog ? "page" : undefined}>{nav.changelog}</a>
+      <a href={REPO_URL} target="_blank" rel="noopener noreferrer" aria-label={nav.githubLabel}>{nav.github} ↗</a>
+      <a href={lp("/download")} class="btn btn-primary" aria-current={isDownload ? "page" : undefined}>{nav.download}</a>
+    </div>
+  </nav>
+</header>
+
+<style>
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    border-bottom: 1px solid var(--site-border);
+    background: var(--site-bg);
+  }
+
+  .header-inner {
+    height: var(--header-height);
+    display: flex;
+    align-items: center;
+    gap: 0;
+  }
+
+  .brand-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--site-fg);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    flex-shrink: 0;
+  }
+
+  .header-nav {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    margin-left: 36px;
+    margin-right: auto;
+    gap: 24px;
+    font-size: 0.84375rem;
+    color: var(--site-fg-secondary);
+  }
+
+  .header-nav a {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    height: 100%;
+    transition: color var(--dur-fast) var(--ease-press);
+    white-space: nowrap;
+  }
+
+  .header-nav a:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .header-nav a:hover,
+  .header-nav a[aria-current="page"] {
+    color: var(--site-fg);
+  }
+
+  .header-nav a[aria-current="page"]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 1.5px;
+    background: var(--site-accent-signal);
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .action-divider {
+    width: 1px;
+    height: 16px;
+    background: var(--site-border);
+    margin-inline: 4px;
+    flex-shrink: 0;
+  }
+
+  .ctrl-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    min-width: 30px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--site-fg-secondary);
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 500;
+    transition: color var(--dur-fast) var(--ease-press);
+  }
+
+  .ctrl-btn:hover {
+    color: var(--site-fg);
+  }
+
+  .lang-btn {
+    padding: 0 8px;
+  }
+
+  .download-btn {
+    margin-left: 8px;
+  }
+
+  :global(html[data-theme="dark"]) .icon-moon {
+    display: none;
+  }
+
+  :global(html[data-theme="light"]) .icon-sun {
+    display: none;
+  }
+
+  .menu-btn,
+  .menu-divider {
+    display: none;
+  }
+
+  .mobile-nav {
+    border-top: 1px solid var(--site-border);
+    background: var(--site-bg);
+  }
+
+  .mobile-nav-inner {
+    display: flex;
+    flex-direction: column;
+    padding-block: 10px 20px;
+  }
+
+  .mobile-nav-inner a:not(.btn) {
+    padding: 11px 2px;
+    font-size: 0.9375rem;
+    color: var(--site-fg-secondary);
+    border-bottom: 1px solid var(--site-border);
+  }
+
+  .mobile-nav-inner a:not(.btn):hover,
+  .mobile-nav-inner a:not(.btn)[aria-current="page"] {
+    color: var(--site-fg);
+  }
+
+  .mobile-nav-inner a:not(.btn)[aria-current="page"] {
+    border-bottom-color: var(--site-accent-signal);
+  }
+
+  .mobile-nav-inner a.btn {
+    margin-top: 14px;
+    width: 100%;
+  }
+
+  @media (min-width: 861px) {
+    .mobile-nav {
+      display: none !important;
+    }
+  }
+
+  @media (max-width: 860px) {
+    .header-nav {
+      display: none;
+    }
+
+    .menu-btn {
+      display: inline-flex;
+    }
+
+    .menu-divider {
+      display: block;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .hide-xs {
+      display: none;
+    }
+
+    .brand-word {
+      display: none;
+    }
+  }
+</style>
+
+<script is:inline>
+  (() => {
+    const header = document.querySelector("[data-site-header]")
+    const toggle = document.querySelector("[data-menu-toggle]")
+    const menu = document.getElementById("mobile-nav")
+    if (!header || !toggle || !menu) return
+
+    const closeMenu = (restoreFocus) => {
+      if (menu.hidden) return
+      toggle.setAttribute("aria-expanded", "false")
+      menu.hidden = true
+      if (restoreFocus && toggle instanceof HTMLElement) {
+        toggle.focus()
+      }
+    }
+
+    toggle.addEventListener("click", () => {
+      const open = toggle.getAttribute("aria-expanded") === "true"
+      toggle.setAttribute("aria-expanded", String(!open))
+      menu.hidden = open
+    })
+
+    menu.querySelectorAll("a").forEach((link) => {
+      link.addEventListener("click", () => closeMenu(false))
+    })
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        closeMenu(true)
+      }
+    })
+
+    document.addEventListener("click", (event) => {
+      if (!menu.hidden && event.target instanceof Node && !header.contains(event.target)) {
+        closeMenu(false)
+      }
+    })
+  })()
+</script>

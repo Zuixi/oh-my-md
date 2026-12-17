@@ -1,0 +1,437 @@
+---
+import type { Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+
+interface DiffLine {
+  type: "ctx" | "add" | "del"
+  text: string
+}
+
+interface DiffCase {
+  id: string
+  label: string
+  action: string
+  omdNote: string
+  astNote: string
+  omdLines: DiffLine[]
+  astLines: DiffLine[]
+}
+
+const cases: DiffCase[] = isZh
+  ? [
+      {
+        id: "cell",
+        label: "修改表格单元格",
+        action: "将第 1 条数据行的「Beta」改为「Published」",
+        omdNote: "仅改动 1 个单元格",
+        astNote: "整表被重新填充对齐",
+        omdLines: [
+          { type: "ctx", text: "  | Release | Status | Date |" },
+          { type: "ctx", text: "  | --- | --- | --- |" },
+          { type: "del", text: "- | v0.1.11 | Beta | 2026-12-17 |" },
+          { type: "add", text: "+ | v0.1.11 | Published | 2026-12-17 |" },
+          { type: "ctx", text: "  | v0.1.10 | Stable | 2026-12-10 |" },
+        ],
+        astLines: [
+          { type: "del", text: "- | Release | Status | Date |" },
+          { type: "del", text: "- | --- | --- | --- |" },
+          { type: "del", text: "- | v0.1.11 | Beta | 2026-12-17 |" },
+          { type: "del", text: "- | v0.1.10 | Stable | 2026-12-10 |" },
+          { type: "add", text: "+ | Release | Status    | Date       |" },
+          { type: "add", text: "+ | ------- | --------- | ---------- |" },
+          { type: "add", text: "+ | v0.1.11 | Published | 2026-12-17 |" },
+          { type: "add", text: "+ | v0.1.10 | Stable    | 2026-12-10 |" },
+        ],
+      },
+      {
+        id: "list",
+        label: "修改列表与下划线",
+        action: "在列表中新增 1 条",
+        omdNote: "保留原始 * 符号与下划线",
+        astNote: "符号被改写、下划线被转义",
+        omdLines: [
+          { type: "ctx", text: "  * Keep snake_case_ids intact" },
+          { type: "ctx", text: "  * Ship paginated PDF on Linux" },
+          { type: "add", text: "+ * Verify SHA256SUMS.txt" },
+        ],
+        astLines: [
+          { type: "del", text: "- * Keep snake_case_ids intact" },
+          { type: "del", text: "- * Ship paginated PDF on Linux" },
+          { type: "add", text: "+ - Keep snake\\_case\\_ids intact" },
+          { type: "add", text: "+ - Ship paginated PDF on Linux" },
+          { type: "add", text: "+ - Verify SHA256SUMS.txt" },
+        ],
+      },
+      {
+        id: "heading",
+        label: "编辑段落",
+        action: "修正第 3 行一个拼写",
+        omdNote: "保留引用链接与换行",
+        astNote: "链接被内联展开并重排折行",
+        omdLines: [
+          { type: "ctx", text: "  ## Architecture" },
+          { type: "ctx", text: "  See the [security model][sec] for details." },
+          { type: "del", text: "- Saves are atomicly verified in Rust." },
+          { type: "add", text: "+ Saves are atomically verified in Rust." },
+        ],
+        astLines: [
+          { type: "del", text: "- See the [security model][sec] for details." },
+          { type: "del", text: "- Saves are atomicly verified in Rust." },
+          { type: "add", text: "+ See the [security model](./security.md) for" },
+          { type: "add", text: "+ details. Saves are atomically verified in Rust." },
+        ],
+      },
+    ]
+  : [
+      {
+        id: "cell",
+        label: "Edit a table cell",
+        action: 'Change "Beta" to "Published" in the first data row',
+        omdNote: "1 cell patched",
+        astNote: "whole table repadded",
+        omdLines: [
+          { type: "ctx", text: "  | Release | Status | Date |" },
+          { type: "ctx", text: "  | --- | --- | --- |" },
+          { type: "del", text: "- | v0.1.11 | Beta | 2026-12-17 |" },
+          { type: "add", text: "+ | v0.1.11 | Published | 2026-12-17 |" },
+          { type: "ctx", text: "  | v0.1.10 | Stable | 2026-12-10 |" },
+        ],
+        astLines: [
+          { type: "del", text: "- | Release | Status | Date |" },
+          { type: "del", text: "- | --- | --- | --- |" },
+          { type: "del", text: "- | v0.1.11 | Beta | 2026-12-17 |" },
+          { type: "del", text: "- | v0.1.10 | Stable | 2026-12-10 |" },
+          { type: "add", text: "+ | Release | Status    | Date       |" },
+          { type: "add", text: "+ | ------- | --------- | ---------- |" },
+          { type: "add", text: "+ | v0.1.11 | Published | 2026-12-17 |" },
+          { type: "add", text: "+ | v0.1.10 | Stable    | 2026-12-10 |" },
+        ],
+      },
+      {
+        id: "list",
+        label: "Append a list item",
+        action: "Add one bullet below existing items",
+        omdNote: "markers & underscores kept",
+        astNote: "markers rewritten & escaped",
+        omdLines: [
+          { type: "ctx", text: "  * Keep snake_case_ids intact" },
+          { type: "ctx", text: "  * Ship paginated PDF on Linux" },
+          { type: "add", text: "+ * Verify SHA256SUMS.txt" },
+        ],
+        astLines: [
+          { type: "del", text: "- * Keep snake_case_ids intact" },
+          { type: "del", text: "- * Ship paginated PDF on Linux" },
+          { type: "add", text: "+ - Keep snake\\_case\\_ids intact" },
+          { type: "add", text: "+ - Ship paginated PDF on Linux" },
+          { type: "add", text: "+ - Verify SHA256SUMS.txt" },
+        ],
+      },
+      {
+        id: "heading",
+        label: "Fix a single typo",
+        action: "Correct one word on line 3",
+        omdNote: "reference link untouched",
+        astNote: "link inlined & rewrapped",
+        omdLines: [
+          { type: "ctx", text: "  ## Architecture" },
+          { type: "ctx", text: "  See the [security model][sec] for details." },
+          { type: "del", text: "- Saves are atomicly verified in Rust." },
+          { type: "add", text: "+ Saves are atomically verified in Rust." },
+        ],
+        astLines: [
+          { type: "del", text: "- See the [security model][sec] for details." },
+          { type: "del", text: "- Saves are atomicly verified in Rust." },
+          { type: "add", text: "+ See the [security model](./security.md) for" },
+          { type: "add", text: "+ details. Saves are atomically verified in Rust." },
+        ],
+      },
+    ]
+
+function countDelta(lines: DiffLine[]): { add: number; del: number } {
+  return {
+    add: lines.filter((l) => l.type === "add").length,
+    del: lines.filter((l) => l.type === "del").length,
+  }
+}
+
+const fmtLineNo = (idx: number) => String(idx + 1).padStart(2, "0")
+---
+
+<div class="diff-wrap" data-diff-showcase>
+  <div class="diff-tabs" role="tablist" aria-label={isZh ? "编辑场景对比" : "Edit scenario comparison"}>
+    {cases.map((c, idx) => (
+      <button
+        type="button"
+        id={`diff-tab-${locale}-${c.id}`}
+        role="tab"
+        class:list={["diff-tab", idx === 0 && "is-active"]}
+        aria-selected={idx === 0 ? "true" : "false"}
+        aria-controls={`diff-panel-${locale}-${c.id}`}
+        tabindex={idx === 0 ? "0" : "-1"}
+        data-diff-tab={c.id}
+      >
+        {c.label}
+      </button>
+    ))}
+  </div>
+
+  {cases.map((c, idx) => {
+    const omdDelta = countDelta(c.omdLines)
+    const astDelta = countDelta(c.astLines)
+    return (
+      <div
+        id={`diff-panel-${locale}-${c.id}`}
+        class="diff-panel"
+        role="tabpanel"
+        aria-labelledby={`diff-tab-${locale}-${c.id}`}
+        data-diff-panel={c.id}
+        hidden={idx !== 0}
+      >
+        <p class="diff-action mono">{c.action}</p>
+        <div class="diff-grid">
+          <div class="diff-pane diff-pane--left">
+            <div class="diff-head">
+              <span class="diff-title">oh-my-md</span>
+              <span class="diff-delta mono tabular">
+                <span class="delta-add">+{omdDelta.add}</span>
+                <span class="delta-sep">/</span>
+                <span class="delta-del">-{omdDelta.del}</span>
+                <span class="delta-note">· {c.omdNote}</span>
+              </span>
+            </div>
+            <pre class="diff-code"><code>{c.omdLines.map((line, i) => (
+              <span class={`dl dl-${line.type}`}><span class="dl-no tabular" aria-hidden="true">{fmtLineNo(i)}</span><span class="dl-txt">{line.text}</span></span>
+            ))}</code></pre>
+          </div>
+
+          <div class="diff-pane">
+            <div class="diff-head">
+              <span class="diff-title">{isZh ? "典型富文本 AST 编辑器" : "Typical rich-text AST editor"}</span>
+              <span class="diff-delta mono tabular">
+                <span class="delta-add">+{astDelta.add}</span>
+                <span class="delta-sep">/</span>
+                <span class="delta-del">-{astDelta.del}</span>
+                <span class="delta-note">· {c.astNote}</span>
+              </span>
+            </div>
+            <pre class="diff-code"><code>{c.astLines.map((line, i) => (
+              <span class={`dl dl-${line.type}`}><span class="dl-no tabular" aria-hidden="true">{fmtLineNo(i)}</span><span class="dl-txt">{line.text}</span></span>
+            ))}</code></pre>
+          </div>
+        </div>
+      </div>
+    )
+  })}
+</div>
+
+<style>
+  .diff-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    border-bottom: 1px solid var(--site-border);
+    margin-bottom: 14px;
+  }
+
+  .diff-tab {
+    position: relative;
+    padding: 0 0 11px;
+    border: 0;
+    border-radius: var(--radius-none);
+    background: transparent;
+    color: var(--site-muted);
+    font-size: 0.875rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-press);
+  }
+
+  .diff-tab:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .diff-tab:hover {
+    color: var(--site-fg);
+  }
+
+  .diff-tab.is-active {
+    color: var(--site-fg);
+  }
+
+  .diff-tab.is-active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 1.5px;
+    background: var(--site-accent-signal);
+  }
+
+  .diff-action {
+    margin: 0 0 14px;
+    font-size: 0.78rem;
+    color: var(--site-muted);
+  }
+
+  .diff-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    border: 1px solid var(--site-border);
+    border-radius: var(--radius-md);
+    background: var(--site-bg-surface);
+    overflow: hidden;
+  }
+
+  .diff-pane {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .diff-pane--left {
+    border-right: 1px solid var(--site-border);
+  }
+
+  .diff-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--site-border);
+    background: var(--site-bg);
+  }
+
+  .diff-title {
+    font-family: var(--font-display);
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--site-fg);
+  }
+
+  .diff-delta {
+    font-size: 0.72rem;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 3px;
+    white-space: nowrap;
+  }
+
+  .delta-add { color: var(--site-diff-add-fg); }
+  .delta-del { color: var(--site-diff-del-fg); }
+  .delta-sep { color: var(--site-muted); }
+  .delta-note { color: var(--site-muted); margin-left: 3px; }
+
+  .diff-code {
+    margin: 0;
+    padding: 10px 0;
+    font-size: 0.76rem;
+    line-height: 1.68;
+    overflow-x: auto;
+    flex: 1;
+  }
+
+  .diff-code code {
+    display: flex;
+    flex-direction: column;
+    min-width: max-content;
+  }
+
+  .dl {
+    display: flex;
+    align-items: baseline;
+    padding-right: 14px;
+    color: var(--site-fg-secondary);
+  }
+
+  .dl-no {
+    flex: none;
+    width: 34px;
+    padding-left: 12px;
+    padding-right: 10px;
+    font-size: 0.68rem;
+    color: var(--site-muted);
+    user-select: none;
+  }
+
+  .dl-txt {
+    white-space: pre;
+  }
+
+  .dl-add {
+    background: var(--site-diff-add-bg);
+    color: var(--site-diff-add-fg);
+  }
+
+  .dl-add .dl-no {
+    color: var(--site-diff-add-fg);
+  }
+
+  .dl-del {
+    background: var(--site-diff-del-bg);
+    color: var(--site-diff-del-fg);
+  }
+
+  .dl-del .dl-no {
+    color: var(--site-diff-del-fg);
+  }
+
+  @media (max-width: 860px) {
+    .diff-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .diff-pane--left {
+      border-right: 0;
+      border-bottom: 1px solid var(--site-border);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .diff-tab { transition: none; }
+  }
+</style>
+
+<script is:inline>
+  (() => {
+    document.querySelectorAll("[data-diff-showcase]").forEach((root) => {
+      const tabs = Array.from(root.querySelectorAll("[data-diff-tab]"))
+      const panels = Array.from(root.querySelectorAll("[data-diff-panel]"))
+      const select = (tab, moveFocus) => {
+        const id = tab.getAttribute("data-diff-tab")
+        tabs.forEach((t) => {
+          const active = t.getAttribute("data-diff-tab") === id
+          t.classList.toggle("is-active", active)
+          t.setAttribute("aria-selected", String(active))
+          t.setAttribute("tabindex", active ? "0" : "-1")
+          if (active && moveFocus) t.focus()
+        })
+        panels.forEach((p) => {
+          p.hidden = p.getAttribute("data-diff-panel") !== id
+        })
+      }
+      tabs.forEach((tab, idx) => {
+        tab.addEventListener("click", () => select(tab, false))
+        tab.addEventListener("keydown", (e) => {
+          let next = -1
+          if (e.key === "ArrowRight") next = (idx + 1) % tabs.length
+          else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length
+          else if (e.key === "Home") next = 0
+          else if (e.key === "End") next = tabs.length - 1
+          if (next === -1) return
+          e.preventDefault()
+          select(tabs[next], true)
+        })
+      })
+    })
+  })()
+</script>

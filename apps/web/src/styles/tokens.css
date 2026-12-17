@@ -1,0 +1,170 @@
+/* Shared design tokens for oh-my-md.app.
+ * Modern airy light default (inspired by crisp developer product showcases)
+ * paired with a calm, balanced carbon dark mode — both anchored by
+ * oh-my-md's signature cobalt/sapphire blue accent from logo.png.
+ *
+ * Editor surface variables (--omd-*) mirror apps/desktop/src/styles.css 1:1.
+ * Theme state shares html[data-theme="light"|"dark"] and
+ * localStorage["starlight-theme"] seamlessly with Starlight (/docs).
+ */
+
+:root,
+html[data-theme="light"] {
+  color-scheme: only light;
+
+  /* Site surfaces */
+  --site-bg: #f4f5f6;
+  --site-bg-surface: #ffffff;
+  --site-bg-subtle: #eceef1;
+  --site-bg-elevated: #ffffff;
+  --site-bg-canvas: #ffffff;
+
+  /* Ink & borders */
+  --site-fg: #111315;
+  --site-fg-secondary: #4b525c;
+  --site-muted: #5f6672;
+  --site-border: rgba(17, 19, 21, 0.085);
+  --site-border-strong: rgba(17, 19, 21, 0.16);
+
+  /* Signature cobalt / sapphire accent (WCAG AA verified) */
+  --site-accent: #0d3b8e;        /* deep rich sapphire for pill CTA (#fff = 10.6:1) */
+  --site-accent-hover: #092c6b;  /* deeper sapphire on hover */
+  --site-accent-signal: #0066ff; /* vivid logo cobalt for active indicators & focus */
+  --site-accent-text: #0052cc;   /* crisp accessible blue for inline links (6.8:1) */
+  --site-accent-soft: rgba(0, 102, 255, 0.09);
+  --site-accent-fg: #ffffff;
+
+  /* Semantic diff & notice */
+  --site-diff-add-bg: rgba(22, 163, 74, 0.09);
+  --site-diff-add-fg: #116329;
+  --site-diff-del-bg: rgba(220, 38, 38, 0.08);
+  --site-diff-del-fg: #a40e26;
+  --site-warn-bg: rgba(217, 119, 6, 0.08);
+  --site-warn-border: rgba(180, 105, 0, 0.35);
+  --site-warn-fg: #8a5300;
+
+  /* Typography — crisp modern sans for UI/display, mono for specs, serif inside editor */
+  --font-display: "Plus Jakarta Sans", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-serif: "Newsreader", Georgia, "Songti SC", "Noto Serif CJK SC", serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Radii & layout */
+  --header-height: 60px;
+  --radius-none: 0px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* Motion */
+  --ease-press: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 140ms;
+  --dur-base: 220ms;
+
+  /* Elevation */
+  --shadow-none: none;
+  --shadow-sm: 0 1px 2px rgba(17, 19, 21, 0.05);
+  --shadow-window: 0 28px 72px rgba(8, 28, 72, 0.26), 0 4px 16px rgba(8, 28, 72, 0.12), 0 0 0 1px rgba(17, 19, 21, 0.07);
+  --shadow-folio: 0 18px 44px rgba(17, 19, 21, 0.09);
+
+  /* Desktop @omd/engine mirror tokens (light) */
+  --omd-bg: #ffffff;
+  --omd-fg: #1a1a1a;
+  --omd-muted: #666666;
+  --omd-border: #eeeeee;
+  --omd-link: #0969da;
+  --omd-code-bg: rgba(0, 0, 0, 0.04);
+  --omd-code-block-bg: #f8f8f8;
+  --omd-ui-font-family: var(--font-sans);
+  --omd-font-family: var(--font-serif);
+  --omd-font-family-mono: var(--font-mono);
+  --omd-quote: #555555;
+  --omd-bar: #d0d0d0;
+  --omd-error-bg: #fff5f5;
+  --omd-error-fg: #aa0000;
+  --omd-error-border: #f0c0c0;
+  --omd-warning-border: #d97706;
+  --omd-chrome: #f7f7f7;
+  --omd-panel-bg: #ffffff;
+  --omd-cursor: #1a1a1a;
+  --omd-selection-bg: #d7d4f0;
+  --omd-selection-bg-unfocused: #d9d9d9;
+  --omd-row-hover: rgba(0, 0, 0, 0.045);
+  --omd-syn-keyword: #cf222e;
+  --omd-syn-string: #0a3069;
+  --omd-syn-number: #0550ae;
+  --omd-syn-comment: #6e7781;
+  --omd-syn-function: #8250df;
+  --omd-syn-definition: #953800;
+  --omd-syn-type: #953800;
+  --omd-syn-tag: #116329;
+  --omd-syn-attribute: #0550ae;
+  --omd-syn-punctuation: #24292f;
+}
+
+html[data-theme="dark"] {
+  color-scheme: only dark;
+
+  --site-bg: #121212;
+  --site-bg-surface: #171717;
+  --site-bg-subtle: #1c1c1c;
+  --site-bg-elevated: #1e1e1e;
+  --site-bg-canvas: #1e1e1e;
+
+  --site-fg: #ededed;
+  --site-fg-secondary: #a6a6a6;
+  --site-muted: #8a8a8a;
+  --site-border: rgba(255, 255, 255, 0.09);
+  --site-border-strong: rgba(255, 255, 255, 0.18);
+
+  --site-accent: #1d5fd6;        /* rich cobalt for dark pill CTA (#fff = 5.9:1) */
+  --site-accent-hover: #174eb3;
+  --site-accent-signal: #3b82f6;
+  --site-accent-text: #6ea8ff;   /* 7.9:1 on #121212 */
+  --site-accent-soft: rgba(59, 130, 246, 0.15);
+  --site-accent-fg: #ffffff;
+
+  --site-diff-add-bg: rgba(63, 185, 80, 0.14);
+  --site-diff-add-fg: #7ce095;
+  --site-diff-del-bg: rgba(248, 81, 73, 0.14);
+  --site-diff-del-fg: #ff9b93;
+  --site-warn-bg: rgba(232, 176, 75, 0.1);
+  --site-warn-border: rgba(232, 176, 75, 0.42);
+  --site-warn-fg: #e8b04b;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-window: 0 32px 84px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --shadow-folio: 0 24px 60px rgba(0, 0, 0, 0.45);
+
+  /* Desktop @omd/engine mirror tokens (dark) */
+  --omd-bg: #1e1e1e;
+  --omd-fg: #e8e8e8;
+  --omd-muted: #9a9a9a;
+  --omd-border: #333333;
+  --omd-link: #79b8ff;
+  --omd-code-bg: rgba(255, 255, 255, 0.06);
+  --omd-code-block-bg: #2d2d2d;
+  --omd-quote: #b0b0b0;
+  --omd-bar: #555555;
+  --omd-error-bg: #3a1f1f;
+  --omd-error-fg: #ff8a8a;
+  --omd-error-border: #7c4040;
+  --omd-warning-border: #f59e0b;
+  --omd-chrome: #161616;
+  --omd-panel-bg: #252526;
+  --omd-cursor: #ffffff;
+  --omd-selection-bg: #264f78;
+  --omd-selection-bg-unfocused: #3a3d41;
+  --omd-row-hover: rgba(255, 255, 255, 0.06);
+  --omd-syn-keyword: #ff7b72;
+  --omd-syn-string: #a5d6ff;
+  --omd-syn-number: #79c0ff;
+  --omd-syn-comment: #8b949e;
+  --omd-syn-function: #d2a8ff;
+  --omd-syn-definition: #ffa657;
+  --omd-syn-type: #ffa657;
+  --omd-syn-tag: #7ee787;
+  --omd-syn-attribute: #79c0ff;
+  --omd-syn-punctuation: #c9d1d9;
+}

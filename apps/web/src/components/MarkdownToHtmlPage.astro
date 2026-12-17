@@ -1,0 +1,420 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro"
+import { localePath, SITE_URL, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+const lp = (p: string) => localePath(locale, p)
+
+const title = isZh
+  ? "免费在线 Markdown 转 HTML 工具 — 纯本地即时导出 | oh-my-md"
+  : "Free Online Markdown to HTML Converter — Instant & Local | oh-my-md"
+
+const description = isZh
+  ? "免费在线将 Markdown 实时转换为干净的 HTML 片段或完整自包含 HTML 文档。支持 GFM 表格、代码块、高亮与公式，100% 浏览器本地运行、不上传文件。"
+  : "Convert Markdown to clean HTML fragments or full standalone HTML documents right in your browser. Supports GFM tables, code blocks, highlights, and math—100% client-side with zero uploads."
+
+const sample = isZh
+  ? `# 发布说明示例
+
+使用 **oh-my-md** 在浏览器本地将 Markdown 实时转为干净的 HTML。
+
+- 支持 CommonMark 与 GFM 语法
+- 支持 ==高亮文本==、~~删除线~~ 与 \`行内代码\`
+- 点击右上角切换 **正文片段** 或 **完整文档**
+
+| 输出模式 | 适用场景 |
+| --- | --- |
+| 正文片段 | 粘贴到博客、CMS、邮件或文档系统 |
+| 完整文档 | 下载为独立 \`.html\` 文件直接分享 |
+
+> 所有转换均在你的浏览器本地完成，不会向任何服务器发送内容。`
+  : `# Release note example
+
+Convert **Markdown** into clean HTML directly in your browser with oh-my-md.
+
+- CommonMark and GitHub Flavored Markdown
+- Inline ==highlights==, ~~strikethrough~~, and \`code spans\`
+- Switch between a **body fragment** and a **full document** on the right
+
+| Output mode | Best for |
+| --- | --- |
+| Body fragment | Pasting into blogs, CMS tools, or templates |
+| Full document | Downloading a standalone \`.html\` file to share |
+
+> Everything runs locally inside your browser—nothing is uploaded.`
+
+const faqs = isZh
+  ? [
+      {
+        q: "“正文片段”和“完整文档”有什么区别？",
+        a: "「正文片段」只提取 <body> 内部渲染好的 HTML 标签，适合粘贴进现有网页、博客或 CMS；「完整文档」包含 <!doctype html>、<head> 与完整排版样式，下载后双击即可在浏览器打开。",
+      },
+      {
+        q: "我粘贴的 Markdown 会上传到服务器吗？",
+        a: "不会。整个转换由 oh-my-md 的前端编辑引擎在你的浏览器本地完成，断开网络后同样可以正常使用。",
+      },
+      {
+        q: "如果需要导出分页 PDF、高清 PNG 或内联本地图片怎么办？",
+        a: "请下载免费的 oh-my-md 桌面版，支持在 macOS、Windows 与 Linux 上将文档一键导出为自包含 HTML（自动内联本地图片）、分页原生 PDF 与 1x/2x/3x PNG。",
+      },
+    ]
+  : [
+      {
+        q: "What is the difference between Fragment and Full HTML?",
+        a: "Fragment extracts only the rendered markup inside <body>, ready to paste into an existing blog, CMS, or template. Full HTML outputs a complete standalone document with <!doctype html>, <head>, and embedded styling you can open directly in any browser.",
+      },
+      {
+        q: "Is my Markdown uploaded to a server?",
+        a: "No. Conversion runs entirely inside your browser using oh-my-md's local engine. Your text never leaves your device.",
+      },
+      {
+        q: "How do I export paginated PDF, PNG, or inline local images?",
+        a: "Download the free oh-my-md desktop app. It exports self-contained HTML (with inlined local images), paginated native PDF, and 1x/2x/3x PNG consistently on macOS, Windows, and Linux.",
+      },
+    ]
+
+const canonicalUrl = `${SITE_URL}${lp("/tools/markdown-to-html")}`
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    name: isZh ? "oh-my-md 在线 Markdown 转 HTML 工具" : "oh-my-md Online Markdown to HTML Converter",
+    applicationCategory: "UtilitiesApplication",
+    operatingSystem: "Any",
+    url: canonicalUrl,
+    isAccessibleForFree: true,
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+    description,
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: faqs.map((item) => ({
+      "@type": "Question",
+      name: item.q,
+      acceptedAnswer: { "@type": "Answer", text: item.a },
+    })),
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: isZh ? "首页" : "Home", item: `${SITE_URL}${lp("/")}` },
+      { "@type": "ListItem", position: 2, name: isZh ? "Markdown 转 HTML" : "Markdown to HTML", item: canonicalUrl },
+    ],
+  },
+]
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  locale={locale}
+  path="/tools/markdown-to-html"
+  ogImage="/og/tools.png"
+  ogImageAlt={title}
+  jsonLd={jsonLd}
+>
+  <section class="page-hero m2h-hero">
+    <div class="container">
+      <nav class="breadcrumbs" aria-label={isZh ? "面包屑导航" : "Breadcrumb"}>
+        <a href={lp("/")}>{isZh ? "首页" : "Home"}</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">{isZh ? "Markdown 转 HTML" : "Markdown to HTML"}</span>
+      </nav>
+      <span class="eyebrow m2h-eyebrow">{isZh ? "免费本地工具" : "FREE CLIENT-SIDE TOOL"}</span>
+      <h1 class="m2h-h1">{isZh ? "在线 Markdown 转 HTML" : "Markdown to HTML Converter"}</h1>
+      <p class="lead">
+        {isZh
+          ? "左侧输入或粘贴 Markdown，右侧实时生成干净的 HTML。支持一键复制正文片段或下载完整独立 .html 文件。"
+          : "Write or paste Markdown on the left to generate clean HTML in real time. Copy a body fragment or download a standalone .html document—nothing is uploaded."}
+      </p>
+    </div>
+  </section>
+
+  <section class="m2h-workbench">
+    <div class="m2h-grid" data-m2h-tool data-sample={sample} data-locale={locale}>
+      <div class="m2h-pane">
+        <div class="m2h-pane-head mono">
+          <span class="m2h-pane-label">{isZh ? "Markdown 输入" : "Markdown input"}</span>
+          <div class="m2h-controls">
+            <div class="m2h-seg" role="group" aria-label={isZh ? "编辑模式" : "Editor mode"}>
+              <button type="button" class="m2h-seg-btn mono is-active" data-m2h-edit="live" aria-pressed="true">
+                {isZh ? "预览" : "Live"}
+              </button>
+              <button type="button" class="m2h-seg-btn mono" data-m2h-edit="source" aria-pressed="false">
+                {isZh ? "源码" : "Source"}
+              </button>
+            </div>
+            <kbd class="m2h-kbd mono" data-m2h-kbd>⌘E</kbd>
+          </div>
+        </div>
+        <div class="m2h-mount" data-m2h-mount>
+          <div class="m2h-loading mono">{isZh ? "正在加载编辑器…" : "Loading editor…"}</div>
+        </div>
+      </div>
+
+      <div class="m2h-pane m2h-pane-out">
+        <div class="m2h-pane-head mono">
+          <div class="m2h-seg" role="group" aria-label={isZh ? "HTML 输出模式" : "HTML output mode"}>
+            <button type="button" class="m2h-seg-btn mono is-active" data-m2h-out-mode="fragment" aria-pressed="true">
+              {isZh ? "正文片段" : "Fragment"}
+            </button>
+            <button type="button" class="m2h-seg-btn mono" data-m2h-out-mode="full" aria-pressed="false">
+              {isZh ? "完整文档" : "Full HTML"}
+            </button>
+          </div>
+          <div class="m2h-controls">
+            <button type="button" class="m2h-btn mono" data-m2h-copy>
+              {isZh ? "复制 HTML" : "Copy HTML"}
+            </button>
+            <button type="button" class="m2h-btn mono" data-m2h-download>
+              {isZh ? "下载 .html" : "Download"}
+            </button>
+          </div>
+        </div>
+        <pre class="m2h-output mono"><code data-m2h-output>{isZh ? "正在生成 HTML…" : "Generating HTML…"}</code></pre>
+      </div>
+      <span class="sr-only" role="status" aria-live="polite" data-m2h-live></span>
+    </div>
+
+    <div class="m2h-banner">
+      <div class="container m2h-banner-inner">
+        <span>
+          {isZh
+            ? "需要内联本地图片、分页原生 PDF 或 1x/2x/3x 高清 PNG 导出？"
+            : "Need inlined local images, paginated native PDF, or 1x/2x/3x PNG export?"}
+        </span>
+        <div class="m2h-banner-links">
+          <a href={lp("/docs/export-markdown-pdf-html")}>{isZh ? "查看导出指南" : "Export guide"}</a>
+          <a href={lp("/download")}>{isZh ? "下载桌面版 →" : "Download desktop app →"}</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-tight">
+    <div class="container-narrow">
+      <h2 class="faq-heading">{isZh ? "常见问题" : "Frequently asked questions"}</h2>
+      <div class="faq-list">
+        {faqs.map((item) => (
+          <details class="faq-item" open>
+            <summary>{item.q}</summary>
+            <p>{item.a}</p>
+          </details>
+        ))}
+      </div>
+      <nav class="related-bar" aria-label={isZh ? "其他工具" : "More tools"}>
+        <span class="related-label mono">{isZh ? "更多工具" : "MORE TOOLS"}</span>
+        <div class="related-links">
+          <a href={lp("/editor")}>{isZh ? "在线 Markdown 编辑器" : "Online Markdown Editor"} →</a>
+          <a href={lp("/tools/markdown-table-editor")}>{isZh ? "在线表格编辑器" : "Markdown Table Editor"} →</a>
+          <a href={lp("/tools/markdown-cheat-sheet")}>{isZh ? "Markdown 速查表" : "Markdown Cheat Sheet"} →</a>
+        </div>
+      </nav>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .m2h-hero { padding-bottom: clamp(28px, 3.5vw, 40px); }
+  .m2h-h1, .faq-heading { font-family: var(--font-display); font-optical-sizing: auto; }
+  .m2h-workbench { border-top: 1px solid var(--site-border); }
+  .m2h-grid { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--site-border); }
+  .m2h-pane { display: flex; flex-direction: column; min-width: 0; background: var(--omd-bg); height: 520px; }
+  .m2h-pane-out { border-left: 1px solid var(--site-border); }
+  .m2h-pane-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    height: 40px; padding: 0 14px; background: var(--omd-chrome);
+    border-bottom: 1px solid var(--omd-border); font-size: 0.72rem; color: var(--omd-muted);
+  }
+  .m2h-pane-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .m2h-controls { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .m2h-seg { display: inline-flex; border: 1px solid var(--omd-border); border-radius: var(--radius-sm); background: var(--omd-bg); overflow: hidden; }
+  .m2h-seg-btn { height: 24px; padding: 0 9px; border: 0; background: transparent; color: var(--omd-muted); font-size: 0.7rem; cursor: pointer; white-space: nowrap; }
+  .m2h-seg-btn + .m2h-seg-btn { border-left: 1px solid var(--omd-border); }
+  .m2h-seg-btn:hover { color: var(--omd-fg); }
+  .m2h-seg-btn.is-active { background: var(--site-accent-soft); color: var(--omd-fg); }
+  .m2h-kbd { font-size: 0.64rem; padding: 1px 4px; border-radius: var(--radius-sm); border: 1px solid var(--omd-border); background: var(--omd-bg); color: var(--omd-muted); }
+  .m2h-btn {
+    height: 26px; padding: 0 9px; border-radius: var(--radius-sm); border: 1px solid var(--omd-border);
+    background: var(--omd-bg); color: var(--omd-fg); font-size: 0.72rem; cursor: pointer; white-space: nowrap;
+  }
+  .m2h-btn:hover { border-color: var(--site-border-strong); }
+  .m2h-btn.is-copied { border-color: var(--site-accent-signal); color: var(--site-accent-text); }
+  .m2h-btn.is-error { border-color: var(--site-diff-del-fg); color: var(--site-diff-del-fg); }
+  .m2h-mount { position: relative; flex: 1; min-height: 0; overflow: auto; }
+  .m2h-loading { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--omd-muted); font-size: 0.8rem; }
+  .m2h-output {
+    margin: 0; padding: 18px 20px; flex: 1; min-height: 0; overflow: auto;
+    font-size: 0.8rem; line-height: 1.62; color: var(--omd-fg);
+    white-space: pre-wrap; word-break: break-word; background: var(--site-bg-subtle);
+  }
+  .m2h-banner { background: var(--site-bg-subtle); border-bottom: 1px solid var(--site-border); padding: 12px 0; font-size: 0.84rem; color: var(--site-fg-secondary); }
+  .m2h-banner-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+  .m2h-banner-links { display: flex; flex-wrap: wrap; gap: 16px; }
+  .m2h-banner-links a { color: var(--site-accent-text); font-weight: 500; white-space: nowrap; }
+  .m2h-banner-links a:hover { text-decoration: underline; text-underline-offset: 0.16em; }
+
+  .faq-heading { font-size: clamp(1.7rem, 2.8vw, 2.15rem); font-weight: 500; line-height: 1.18; letter-spacing: -0.02em; margin: 0 0 22px; color: var(--site-fg); }
+  .faq-list { display: flex; flex-direction: column; }
+  .faq-item { border-top: 1px solid var(--site-border); padding: 18px 0; }
+  .faq-item:last-child { border-bottom: 1px solid var(--site-border); }
+  .faq-item summary { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; list-style: none; font-weight: 500; cursor: pointer; color: var(--site-fg); font-size: 1rem; }
+  .faq-item summary::-webkit-details-marker { display: none; }
+  .faq-item summary::after { content: "+" / ""; font-family: var(--font-mono); color: var(--site-muted); }
+  .faq-item[open] summary::after { content: "−" / ""; }
+  .faq-item p { margin: 10px 0 0; max-width: 64ch; font-size: 0.9375rem; color: var(--site-fg-secondary); line-height: 1.66; }
+
+  .related-bar { margin-top: 36px; padding-top: 18px; border-top: 1px solid var(--site-border); display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+  .related-label { font-size: 0.6875rem; letter-spacing: 0.08em; color: var(--site-muted); }
+  .related-links { display: flex; flex-wrap: wrap; gap: 10px 18px; }
+  .related-links a { font-size: 0.9rem; font-weight: 500; color: var(--site-accent-text); }
+  .related-links a:hover { text-decoration: underline; text-underline-offset: 0.16em; }
+
+  :global(html[lang="zh-Hans"]) .m2h-eyebrow,
+  :global(html[lang="zh-Hans"]) .related-label { text-transform: none; letter-spacing: 0.02em; }
+
+  @media (max-width: 900px) {
+    .m2h-grid { grid-template-columns: 1fr; }
+    .m2h-pane { height: 380px; }
+    .m2h-pane-out { border-left: 0; border-top: 1px solid var(--site-border); }
+    .m2h-kbd { display: none; }
+  }
+</style>
+
+<script>
+  import { mountOmdEditor } from "../scripts/mountEditor"
+
+  const FEEDBACK_RESET_MS = 1600
+  const RENDER_DEBOUNCE_MS = 80
+
+  function extractBodyFragment(fullHtml: string): string {
+    const match = fullHtml.match(/<body[^>]*>([\s\S]*?)<\/body>/i)
+    return (match ? match[1] : fullHtml).trim()
+  }
+
+  function isAppleDesktop(): boolean {
+    const ua = navigator.userAgent.toLowerCase()
+    const isIpadOs = /macintosh/.test(ua) && navigator.maxTouchPoints > 1
+    const isIos = ua.includes("iphone") || ua.includes("ipad") || ua.includes("ipod")
+    return !isIpadOs && !isIos && (ua.includes("mac os") || ua.includes("macintosh"))
+  }
+
+  const root = document.querySelector<HTMLElement>("[data-m2h-tool]")
+  if (root) {
+    const isZh = root.dataset.locale === "zh"
+    const sample = root.dataset.sample ?? ""
+    const mountEl = root.querySelector<HTMLElement>("[data-m2h-mount]")
+    const outputEl = root.querySelector<HTMLElement>("[data-m2h-output]")
+    const copyBtn = root.querySelector<HTMLButtonElement>("[data-m2h-copy]")
+    const downloadBtn = root.querySelector<HTMLButtonElement>("[data-m2h-download]")
+    const editBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-m2h-edit]"))
+    const outBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-m2h-out-mode]"))
+    const kbdEl = root.querySelector<HTMLElement>("[data-m2h-kbd]")
+    const liveEl = root.querySelector<HTMLElement>("[data-m2h-live]")
+
+    if (kbdEl) kbdEl.textContent = isAppleDesktop() ? "⌘E" : "Ctrl+E"
+
+    if (mountEl) {
+      mountEl.innerHTML = ""
+      let outputMode: "fragment" | "full" = "fragment"
+      let latestHtml = ""
+      let renderTimer = 0
+      let copyTimer = 0
+
+      try {
+        const editor = mountOmdEditor({
+          container: mountEl,
+          doc: sample,
+          defaultLivePreview: true,
+          ariaLabel: isZh ? "Markdown 转 HTML 编辑器" : "Markdown to HTML editor",
+          onChange: () => {
+            window.clearTimeout(renderTimer)
+            renderTimer = window.setTimeout(updateOutput, RENDER_DEBOUNCE_MS)
+          },
+          onModeChange: (live) => {
+            editBtns.forEach((btn) => {
+              const active = (btn.dataset.m2hEdit === "live") === live
+              btn.classList.toggle("is-active", active)
+              btn.setAttribute("aria-pressed", String(active))
+            })
+          },
+        })
+
+        function updateOutput() {
+          const full = editor.toHtml()
+          latestHtml = outputMode === "fragment" ? extractBodyFragment(full) : full
+          if (outputEl) outputEl.textContent = latestHtml
+        }
+
+        updateOutput()
+
+        editBtns.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            editor.setMode(btn.dataset.m2hEdit === "live")
+            editor.focus()
+          })
+        })
+
+        outBtns.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            outputMode = btn.dataset.m2hOutMode === "full" ? "full" : "fragment"
+            outBtns.forEach((b) => {
+              const active = b.dataset.m2hOutMode === outputMode
+              b.classList.toggle("is-active", active)
+              b.setAttribute("aria-pressed", String(active))
+            })
+            updateOutput()
+          })
+        })
+
+        const defaultCopy = copyBtn?.textContent ?? ""
+        copyBtn?.addEventListener("click", async () => {
+          if (!copyBtn) return
+          window.clearTimeout(copyTimer)
+          try {
+            await navigator.clipboard.writeText(latestHtml)
+            const msg = isZh ? "已复制" : "Copied"
+            copyBtn.textContent = msg
+            copyBtn.classList.remove("is-error")
+            copyBtn.classList.add("is-copied")
+            if (liveEl) liveEl.textContent = msg
+          } catch (err) {
+            console.warn("Clipboard write failed:", err)
+            const msg = isZh ? "复制失败" : "Copy failed"
+            copyBtn.textContent = msg
+            copyBtn.classList.remove("is-copied")
+            copyBtn.classList.add("is-error")
+            if (liveEl) liveEl.textContent = msg
+          }
+          copyTimer = window.setTimeout(() => {
+            copyBtn.textContent = defaultCopy
+            copyBtn.classList.remove("is-copied", "is-error")
+          }, FEEDBACK_RESET_MS)
+        })
+
+        downloadBtn?.addEventListener("click", () => {
+          const full = editor.toHtml()
+          const blob = new Blob([full], { type: "text/html;charset=utf-8" })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement("a")
+          a.href = url
+          a.download = "document.html"
+          a.click()
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+          if (liveEl) liveEl.textContent = isZh ? "已开始下载 document.html" : "Downloading document.html"
+        })
+      } catch (err) {
+        console.error("Failed to initialize Markdown to HTML converter:", err)
+        mountEl.innerHTML = `<div class="m2h-loading mono">${isZh ? "转换器初始化失败，请刷新页面重试。" : "Failed to initialize the converter. Please reload the page."}</div>`
+      }
+    }
+  }
+</script>

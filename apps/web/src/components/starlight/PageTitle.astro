@@ -1,0 +1,227 @@
+---
+import { localePath, type Locale } from "../../lib/site"
+
+const { entry, locale, id } = Astro.locals.starlightRoute
+const isZh = locale === "zh"
+const currentLocale: Locale = isZh ? "zh" : "en"
+const lp = (p: string) => localePath(currentLocale, p)
+const { title, description } = entry.data
+
+const isStartHere = id === "docs" || id === "zh/docs" || id.endsWith("/index")
+const groupLabel = isStartHere
+  ? isZh ? "快速开始" : "Start Here"
+  : isZh ? "使用指南" : "Guides"
+
+const homeLabel = isZh ? "首页" : "Home"
+const docsLabel = isZh ? "文档" : "Docs"
+const breadcrumbLabel = isZh ? "面包屑导航" : "Breadcrumb"
+const copyLabel = isZh ? "复制页面链接" : "Copy page link"
+const copiedLabel = isZh ? "已复制链接" : "Link copied"
+---
+
+<header class="doc-title-block">
+  <nav class="doc-breadcrumb" aria-label={breadcrumbLabel}>
+    <ol>
+      <li><a href={lp("/")}>{homeLabel}</a></li>
+      <li aria-hidden="true" class="doc-crumb-sep">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      </li>
+      <li><a href={lp("/docs")}>{docsLabel}</a></li>
+      <li aria-hidden="true" class="doc-crumb-sep">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      </li>
+      <li class="doc-crumb-group">{groupLabel}</li>
+      <li aria-hidden="true" class="doc-crumb-sep">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      </li>
+      <li class="doc-crumb-current" aria-current="page">{title}</li>
+    </ol>
+  </nav>
+
+  <div class="doc-title-row">
+    <h1 id="_top" class="doc-h1">{title}</h1>
+    <button
+      type="button"
+      class="doc-copy-btn print:hidden"
+      data-doc-copy-page
+      data-label-default={copyLabel}
+      data-label-copied={copiedLabel}
+      aria-label={copyLabel}
+      title={copyLabel}
+    >
+      <svg class="icon-copy" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect width="13" height="13" x="9" y="9" rx="2" ry="2" />
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+      </svg>
+      <svg class="icon-check" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M20 6 9 17l-5-5" />
+      </svg>
+    </button>
+  </div>
+
+  {description && <p class="doc-deck">{description}</p>}
+</header>
+
+<script is:inline>
+  (() => {
+    const FEEDBACK_MS = 1800
+    const btn = document.querySelector("[data-doc-copy-page]")
+    if (!(btn instanceof HTMLButtonElement)) return
+    let resetTimer = 0
+
+    btn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(window.location.href)
+      } catch (err) {
+        console.warn("Unable to copy page link:", err)
+        return
+      }
+      const copied = btn.dataset.labelCopied || "Link copied"
+      const fallback = btn.dataset.labelDefault || "Copy page link"
+      btn.dataset.copied = "true"
+      btn.setAttribute("aria-label", copied)
+      btn.setAttribute("title", copied)
+      window.clearTimeout(resetTimer)
+      resetTimer = window.setTimeout(() => {
+        delete btn.dataset.copied
+        btn.setAttribute("aria-label", fallback)
+        btn.setAttribute("title", fallback)
+      }, FEEDBACK_MS)
+    })
+  })()
+</script>
+
+<style>
+  .doc-title-block {
+    margin: 0;
+  }
+
+  .doc-breadcrumb {
+    margin: 0 0 0.9rem;
+  }
+
+  .doc-breadcrumb ol {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-family: var(--font-sans);
+    font-size: 0.78125rem;
+    line-height: 1.4;
+    color: var(--site-muted);
+  }
+
+  .doc-breadcrumb li {
+    display: inline-flex;
+    align-items: center;
+    margin: 0;
+  }
+
+  .doc-breadcrumb a {
+    color: var(--site-muted);
+    text-decoration: none;
+    transition: color var(--dur-fast) var(--ease-press);
+  }
+
+  .doc-breadcrumb a:hover {
+    color: var(--site-fg);
+  }
+
+  .doc-crumb-sep {
+    opacity: 0.6;
+    flex-shrink: 0;
+  }
+
+  .doc-crumb-current {
+    color: var(--site-fg-secondary);
+  }
+
+  .doc-title-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .doc-h1 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.85rem, 3vw, 2.25rem);
+    font-weight: 600;
+    line-height: 1.18;
+    letter-spacing: -0.025em;
+    color: var(--site-fg);
+  }
+
+  .doc-copy-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    margin-top: 0.25rem;
+    padding: 0;
+    flex-shrink: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--site-muted);
+    cursor: pointer;
+    transition:
+      color var(--dur-fast) var(--ease-press),
+      background-color var(--dur-fast) var(--ease-press),
+      border-color var(--dur-fast) var(--ease-press);
+  }
+
+  .doc-copy-btn:hover {
+    color: var(--site-fg);
+    background: var(--docs-bg-subtle, var(--site-bg-subtle));
+    border-color: var(--site-border);
+  }
+
+  .doc-copy-btn .icon-check {
+    display: none;
+  }
+
+  .doc-copy-btn[data-copied="true"] {
+    color: var(--site-accent-text);
+    background: var(--site-accent-soft);
+    border-color: transparent;
+  }
+
+  .doc-copy-btn[data-copied="true"] .icon-copy {
+    display: none;
+  }
+
+  .doc-copy-btn[data-copied="true"] .icon-check {
+    display: block;
+  }
+
+  .doc-deck {
+    margin: 0.65rem 0 0;
+    font-family: var(--font-sans);
+    font-size: 0.95rem;
+    line-height: 1.62;
+    color: var(--site-muted);
+    max-width: 62ch;
+  }
+
+  :global(html[lang="zh-Hans"]) .doc-h1 {
+    letter-spacing: -0.015em;
+    line-height: 1.28;
+  }
+
+  :global(html[lang="zh-Hans"]) .doc-deck {
+    line-height: 1.75;
+  }
+</style>

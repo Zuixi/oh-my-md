@@ -1,0 +1,57 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro"
+---
+
+<BaseLayout
+  title="Page Not Found — oh-my-md"
+  description="The requested page could not be found."
+  locale="en"
+  path="/404"
+  noindex
+>
+  <section class="page-hero nf-hero">
+    <div class="container-narrow">
+      <span class="eyebrow mono tabular">ERROR 404 · NOT FOUND</span>
+      <h1 class="nf-h1">
+        Page not found.
+      </h1>
+      <p class="lead">The page you are looking for does not exist or may have moved.</p>
+      <div class="nf-rule" aria-hidden="true"></div>
+      <nav class="nf-actions" aria-label="Recovery links">
+        <a href="/" class="btn btn-primary">Back to home</a>
+        <a href="/download" class="btn btn-secondary">Download</a>
+        <a href="/docs" class="btn btn-ghost">Docs</a>
+      </nav>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .nf-hero {
+    min-height: 62vh;
+    display: flex;
+    align-items: center;
+  }
+
+  .nf-h1 {
+    position: relative;
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+  }
+
+  .nf-rule {
+    height: 1px;
+    margin: 30px 0 24px;
+    background: var(--site-border);
+  }
+
+  .nf-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .nf-actions .btn {
+    border-radius: var(--radius-sm);
+  }
+</style>

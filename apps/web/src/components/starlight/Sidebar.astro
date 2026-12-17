@@ -1,0 +1,51 @@
+---
+import MobileMenuFooter from "@astrojs/starlight/components/MobileMenuFooter.astro"
+import SidebarPersister from "@astrojs/starlight/components/SidebarPersister.astro"
+import SidebarSublist from "@astrojs/starlight/components/SidebarSublist.astro"
+import type { StarlightRouteData } from "@astrojs/starlight/route-data"
+
+type SidebarEntry = StarlightRouteData["sidebar"][number]
+
+const { sidebar, locale } = Astro.locals.starlightRoute
+const isZh = locale === "zh"
+
+const LOCALIZED_EXTERNAL_ROUTES = new Set([
+  "/download",
+  "/changelog",
+  "/editor",
+  "/tools/markdown-table-editor",
+  "/tools/markdown-to-html",
+  "/tools/markdown-cheat-sheet",
+  "/alternatives/typora",
+  "/alternatives/obsidian",
+  "/alternatives/vscode",
+])
+
+function localizeEntries(entries: SidebarEntry[]): SidebarEntry[] {
+  if (!isZh) return entries
+  return entries.map((entry) => {
+    if (entry.type === "group") {
+      return { ...entry, entries: localizeEntries(entry.entries) }
+    }
+    const clean = entry.href.replace(/\/+$/, "")
+    if (LOCALIZED_EXTERNAL_ROUTES.has(clean)) {
+      return { ...entry, href: `/zh${clean}` }
+    }
+    return entry
+  })
+}
+
+const localizedSidebar = localizeEntries(sidebar)
+---
+
+<div class="docs-sidebar-wrap">
+  <SidebarPersister><SidebarSublist sublist={localizedSidebar} /></SidebarPersister>
+</div>
+
+<div class="md:sl-hidden"><MobileMenuFooter /></div>
+
+<style>
+  .docs-sidebar-wrap {
+    padding-top: 0.5rem;
+  }
+</style>

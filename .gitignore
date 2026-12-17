@@ -19,6 +19,12 @@ out/
 output/
 .vite/
 **/.vite/
+.astro/
+**/.astro/
+
+# Website synced build artifacts (generated from docs/ and CHANGELOG.md)
+apps/web/public/images/
+apps/web/src/data/generated/
 
 # Python
 __pycache__/

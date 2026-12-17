@@ -1,0 +1,193 @@
+---
+import "../styles/tokens.css"
+import "../styles/global.css"
+import SiteHeader from "../components/SiteHeader.astro"
+import SiteFooter from "../components/SiteFooter.astro"
+import { getNav, getUi } from "../lib/i18n"
+import { alternateUrls, SITE_NAME, SITE_URL, type Locale } from "../lib/site"
+
+interface Props {
+  title: string
+  description: string
+  locale: Locale
+  /** Locale-neutral canonical path, e.g. "/" or "/download" */
+  path: string
+  ogImage?: string
+  ogImageAlt?: string
+  ogImageWidth?: number
+  ogImageHeight?: number
+  jsonLd?: Record<string, unknown> | Record<string, unknown>[]
+  hideFooter?: boolean
+  noindex?: boolean
+}
+
+const {
+  title,
+  description,
+  locale,
+  path,
+  ogImage = "/og/default.png",
+  ogImageAlt = title,
+  ogImageWidth = 1200,
+  ogImageHeight = 630,
+  jsonLd,
+  hideFooter = false,
+  noindex = false,
+} = Astro.props
+
+const GOOGLE_FONTS_URL =
+  "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+
+const nav = getNav(locale)
+const ui = getUi(locale)
+const alts = alternateUrls(path)
+const canonical = locale === "zh" ? alts.zh : alts.en
+const htmlLang = locale === "zh" ? "zh-Hans" : "en"
+const ogImageUrl = ogImage.startsWith("http") ? ogImage : `${SITE_URL}${ogImage}`
+const schemas = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : []
+---
+
+<!doctype html>
+<html lang={htmlLang} data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
+    <link rel="canonical" href={canonical} />
+    {!noindex && (
+      <>
+        <link rel="alternate" hreflang="en" href={alts.en} />
+        <link rel="alternate" hreflang="zh-Hans" href={alts.zh} />
+        <link rel="alternate" hreflang="x-default" href={alts.xDefault} />
+      </>
+    )}
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/images/logo.png" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#F4F5F6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={SITE_NAME} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImageUrl} />
+    <meta property="og:image:width" content={String(ogImageWidth)} />
+    <meta property="og:image:height" content={String(ogImageHeight)} />
+    <meta property="og:image:alt" content={ogImageAlt} />
+    <meta property="og:locale" content={locale === "zh" ? "zh_CN" : "en_US"} />
+    <meta property="og:locale:alternate" content={locale === "zh" ? "en_US" : "zh_CN"} />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
+    <meta name="twitter:image:alt" content={ogImageAlt} />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href={GOOGLE_FONTS_URL} rel="stylesheet" />
+
+    {schemas.map((schema) => (
+      <script is:inline type="application/ld+json" set:html={JSON.stringify(schema).replace(/</g, "\\u003c")} />
+    ))}
+
+    <script is:inline>
+      (() => {
+        try {
+          const saved = localStorage.getItem("starlight-theme")
+          document.documentElement.dataset.theme = saved === "dark" || saved === "light" ? saved : "light"
+        } catch (err) {
+          document.documentElement.dataset.theme = "light"
+          console.warn("Unable to read saved theme preference:", err)
+        }
+      })()
+    </script>
+    <slot name="head" />
+  </head>
+  <body data-copied-label={ui.copied} data-copy-error={ui.copyFailed}>
+    <a class="skip-link" href="#main">{nav.skipToContent}</a>
+    <SiteHeader locale={locale} currentPath={path} />
+    <main id="main">
+      <slot />
+    </main>
+    {!hideFooter && <SiteFooter locale={locale} />}
+    <div id="omd-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <script is:inline>
+      (() => {
+        const COPY_RESET_MS = 1600
+
+        document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const current = document.documentElement.dataset.theme === "light" ? "light" : "dark"
+            const next = current === "dark" ? "light" : "dark"
+            document.documentElement.dataset.theme = next
+            try {
+              localStorage.setItem("starlight-theme", next)
+            } catch (err) {
+              console.warn("Unable to persist theme preference:", err)
+            }
+            window.dispatchEvent(new CustomEvent("omd-theme-change", { detail: { theme: next } }))
+          })
+        })
+
+        const copyTimers = new WeakMap()
+        const liveRegion = document.getElementById("omd-live-region")
+        const defaultCopied = document.body.dataset.copiedLabel || "Copied"
+        const defaultError = document.body.dataset.copyError || "Failed"
+        const announce = (msg) => {
+          if (!liveRegion) return
+          liveRegion.textContent = ""
+          window.requestAnimationFrame(() => { liveRegion.textContent = msg })
+        }
+
+        document.querySelectorAll("[data-copy-text]").forEach((btn) => {
+          if (!(btn instanceof HTMLElement)) return
+          btn.addEventListener("click", async () => {
+            const text = btn.getAttribute("data-copy-text")
+            if (!text) return
+            if (btn.dataset.originalLabel === undefined) {
+              btn.dataset.originalLabel = btn.textContent || ""
+            }
+            const original = btn.dataset.originalLabel
+            const prevTimer = copyTimers.get(btn)
+            if (prevTimer !== undefined) {
+              window.clearTimeout(prevTimer)
+            }
+
+            const scheduleReset = () => {
+              const timer = window.setTimeout(() => {
+                btn.textContent = original
+                btn.classList.remove("is-copied", "is-error")
+                copyTimers.delete(btn)
+              }, COPY_RESET_MS)
+              copyTimers.set(btn, timer)
+            }
+
+            try {
+              await navigator.clipboard.writeText(text)
+              const copiedMsg = btn.getAttribute("data-copied-label") || defaultCopied
+              btn.textContent = copiedMsg
+              btn.classList.remove("is-error")
+              btn.classList.add("is-copied")
+              announce(copiedMsg)
+              scheduleReset()
+            } catch (err) {
+              console.warn("Clipboard write failed:", err)
+              const errMsg = btn.getAttribute("data-error-label") || defaultError
+              btn.textContent = errMsg
+              btn.classList.remove("is-copied")
+              btn.classList.add("is-error")
+              announce(errMsg)
+              scheduleReset()
+            }
+          })
+        })
+      })()
+    </script>
+  </body>
+</html>

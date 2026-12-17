@@ -1,0 +1,401 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro"
+import { TABLE_TOOL_SAMPLE } from "../data/samples"
+import { localePath, SITE_URL, type Locale } from "../lib/site"
+
+interface Props {
+  locale: Locale
+}
+
+const { locale } = Astro.props
+const isZh = locale === "zh"
+const lp = (p: string) => localePath(locale, p)
+const sample = TABLE_TOOL_SAMPLE[locale]
+
+const title = isZh
+  ? "免费在线 Markdown 表格编辑器 — 所见即所得 | oh-my-md"
+  : "Free Online Markdown Table Editor — Visual & Source | oh-my-md"
+
+const description = isZh
+  ? "在线直观编辑 Markdown 表格，实时输出干净的 GFM 表格源码。由 oh-my-md 的 @omd/engine 驱动，纯本地运行、无需登录。"
+  : "Edit Markdown tables visually inside rendered cells and copy clean, byte-minimal GFM Markdown instantly. Powered by oh-my-md's @omd/engine—100% client-side and free."
+
+const jsonLd = [
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    name: isZh ? "oh-my-md 在线 Markdown 表格编辑器" : "oh-my-md Online Markdown Table Editor",
+    applicationCategory: "UtilitiesApplication",
+    operatingSystem: "Any",
+    url: `${SITE_URL}${lp("/tools/markdown-table-editor")}`,
+    isAccessibleForFree: true,
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+    description,
+  },
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: isZh ? "首页" : "Home", item: `${SITE_URL}${lp("/")}` },
+      { "@type": "ListItem", position: 2, name: isZh ? "在线表格编辑器" : "Markdown Table Editor", item: `${SITE_URL}${lp("/tools/markdown-table-editor")}` },
+    ],
+  },
+]
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  locale={locale}
+  path="/tools/markdown-table-editor"
+  ogImage="/og/tools.png"
+  ogImageAlt={title}
+  jsonLd={jsonLd}
+>
+  <section class="page-hero te-hero">
+    <div class="container">
+      <nav class="breadcrumbs" aria-label={isZh ? "面包屑导航" : "Breadcrumb"}>
+        <a href={lp("/")}>{isZh ? "首页" : "Home"}</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">{isZh ? "在线表格编辑器" : "Markdown Table Editor"}</span>
+      </nav>
+      <span class="eyebrow te-eyebrow">{isZh ? "免费本地工具" : "FREE CLIENT-SIDE TOOL"}</span>
+      <h1 class="te-h1">
+        {isZh ? "在线 Markdown 表格编辑器" : "Markdown Table Editor"}
+      </h1>
+      <p class="lead">
+        {isZh
+          ? "直接点击单元格编辑，右侧实时同步原始 GFM Markdown。所有改动仅在你的浏览器本地完成。"
+          : "Click any rendered cell to edit in place—with live GFM Markdown output on the right. Runs 100% in your browser with nothing uploaded."}
+      </p>
+    </div>
+  </section>
+
+  <section class="te-workbench">
+    <div class="te-grid" data-table-tool data-sample={sample} data-locale={locale}>
+      <div class="te-pane">
+        <div class="te-pane-head mono">
+          <span class="te-pane-label">{isZh ? "可视化表格 · 点击单元格编辑" : "Visual table · click a cell to edit"}</span>
+          <div class="te-head-controls">
+            <div class="te-seg" role="group" aria-label={isZh ? "表格编辑模式" : "Table editing mode"}>
+              <button type="button" class="te-seg-btn mono is-active" data-te-mode="live" aria-pressed="true">
+                {isZh ? "表格" : "Table"}
+              </button>
+              <button type="button" class="te-seg-btn mono" data-te-mode="source" aria-pressed="false">
+                {isZh ? "源码" : "Source"}
+              </button>
+            </div>
+            <kbd class="te-kbd mono" data-te-kbd>⌘E</kbd>
+          </div>
+        </div>
+        <div class="te-mount" data-te-mount>
+          <div class="te-loading mono">{isZh ? "正在加载引擎…" : "Loading @omd/engine…"}</div>
+        </div>
+      </div>
+
+      <div class="te-pane te-pane-output">
+        <div class="te-pane-head mono">
+          <span class="te-pane-label">{isZh ? "GFM Markdown 源码输出" : "GFM Markdown output"}</span>
+          <button type="button" class="te-btn mono" data-te-copy>
+            {isZh ? "复制 Markdown" : "Copy Markdown"}
+          </button>
+        </div>
+        <pre class="te-output mono"><code data-te-output>{sample}</code></pre>
+      </div>
+      <span class="sr-only" role="status" aria-live="polite" data-te-live></span>
+    </div>
+
+    <div class="te-banner">
+      <div class="container te-banner-inner">
+        <span>
+          {isZh
+            ? "想要从 Notion / 飞书 / Word 直接智能粘贴复杂合并单元格，并导出为分页原生 PDF？"
+            : "Need Smart Paste for complex rowspan/colspan tables from Notion/Word and native PDF export?"}
+        </span>
+        <a href={lp("/download")} class="te-banner-link">
+          {isZh ? "下载 oh-my-md 桌面版 →" : "Download desktop app →"}
+        </a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .te-hero {
+    padding-bottom: clamp(28px, 3.5vw, 40px);
+  }
+
+  .te-h1 {
+    position: relative;
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+  }
+
+  .te-workbench {
+    border-top: 1px solid var(--site-border);
+  }
+
+  .te-grid {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    gap: 0;
+    border-radius: var(--radius-none);
+    border-bottom: 1px solid var(--site-border);
+  }
+
+  .te-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-radius: var(--radius-none);
+    background: var(--omd-bg);
+    min-height: 440px;
+  }
+
+  .te-pane-output {
+    border-left: 1px solid var(--site-border);
+  }
+
+  .te-pane-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    height: 38px;
+    padding: 0 14px;
+    background: var(--omd-chrome);
+    border-bottom: 1px solid var(--omd-border);
+    font-size: 0.72rem;
+    color: var(--omd-muted);
+  }
+
+  .te-pane-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .te-btn {
+    flex-shrink: 0;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--omd-border);
+    background: var(--omd-bg);
+    color: var(--omd-fg);
+    font-size: 0.72rem;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .te-btn:hover {
+    border-color: var(--site-border-strong);
+  }
+
+  .te-btn.is-copied {
+    border-color: var(--site-accent-signal);
+    color: var(--site-accent-text);
+  }
+
+  .te-head-controls { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .te-seg { display: inline-flex; border: 1px solid var(--omd-border); border-radius: var(--radius-sm); background: var(--omd-bg); overflow: hidden; }
+  .te-seg-btn { height: 24px; padding: 0 8px; border: 0; background: transparent; color: var(--omd-muted); font-size: 0.7rem; cursor: pointer; white-space: nowrap; }
+  .te-seg-btn + .te-seg-btn { border-left: 1px solid var(--omd-border); }
+  .te-seg-btn:hover { color: var(--omd-fg); }
+  .te-seg-btn:focus-visible { outline-offset: -2px; }
+  .te-seg-btn.is-active { background: var(--site-accent-soft); color: var(--omd-fg); }
+  .te-kbd { font-size: 0.64rem; padding: 1px 4px; border-radius: var(--radius-sm); border: 1px solid var(--omd-border); background: var(--omd-bg); color: var(--omd-muted); }
+
+  .te-btn.is-error {
+    border-color: var(--site-diff-del-fg);
+    color: var(--site-diff-del-fg);
+  }
+
+  .te-btn kbd {
+    font-size: 0.64rem;
+    padding: 1px 4px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--omd-border);
+    background: var(--omd-chrome);
+    color: var(--omd-muted);
+    box-shadow: none;
+  }
+
+  .te-mount {
+    position: relative;
+    flex: 1;
+    min-height: 390px;
+  }
+
+  .te-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: var(--omd-muted);
+    font-size: 0.8rem;
+  }
+
+  .te-output {
+    margin: 0;
+    padding: 18px 20px;
+    flex: 1;
+    overflow: auto;
+    font-size: 0.82rem;
+    line-height: 1.65;
+    color: var(--omd-fg);
+    white-space: pre;
+    background: var(--site-bg-subtle);
+  }
+
+  .te-banner {
+    background: var(--site-bg-subtle);
+    padding: 12px 0;
+    font-size: 0.84rem;
+    color: var(--site-fg-secondary);
+  }
+
+  .te-banner-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+
+  .te-banner-link {
+    color: var(--site-accent-text);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .te-banner-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
+  }
+
+  :global(html[lang="zh-Hans"]) .te-eyebrow {
+    text-transform: none;
+    letter-spacing: 0.02em;
+  }
+
+  @media (max-width: 900px) {
+    .te-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .te-pane {
+      min-height: 340px;
+    }
+
+    .te-mount {
+      min-height: 300px;
+    }
+
+    .te-pane-output {
+      border-left: 0;
+      border-top: 1px solid var(--site-border);
+    }
+
+    .te-btn kbd {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .te-btn {
+      transition: none;
+    }
+  }
+</style>
+
+<script>
+  import { mountOmdEditor } from "../scripts/mountEditor"
+
+  const FEEDBACK_RESET_MS = 1600
+
+  function isAppleDesktop(): boolean {
+    const ua = navigator.userAgent.toLowerCase()
+    const isIpadOs = /macintosh/.test(ua) && navigator.maxTouchPoints > 1
+    const isIos = ua.includes("iphone") || ua.includes("ipad") || ua.includes("ipod")
+    return !isIpadOs && !isIos && (ua.includes("mac os") || ua.includes("macintosh"))
+  }
+
+  const root = document.querySelector<HTMLElement>("[data-table-tool]")
+  if (root) {
+    const isZh = root.dataset.locale === "zh"
+    const sample = root.dataset.sample ?? ""
+    const mountEl = root.querySelector<HTMLElement>("[data-te-mount]")
+    const outputEl = root.querySelector<HTMLElement>("[data-te-output]")
+    const copyBtn = root.querySelector<HTMLButtonElement>("[data-te-copy]")
+    const modeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-te-mode]"))
+    const kbdEl = root.querySelector<HTMLElement>("[data-te-kbd]")
+    const liveEl = root.querySelector<HTMLElement>("[data-te-live]")
+
+    if (kbdEl) {
+      kbdEl.textContent = isAppleDesktop() ? "⌘E" : "Ctrl+E"
+    }
+
+    if (mountEl) {
+      mountEl.innerHTML = ""
+      try {
+        const editor = mountOmdEditor({
+          container: mountEl,
+          doc: sample,
+          defaultLivePreview: true,
+          ariaLabel: isZh ? "oh-my-md 在线表格编辑器" : "oh-my-md online table editor",
+          onChange: (text) => {
+            if (outputEl) outputEl.textContent = text
+          },
+          onModeChange: (live) => {
+            modeBtns.forEach((btn) => {
+              const active = (btn.dataset.teMode === "live") === live
+              btn.classList.toggle("is-active", active)
+              btn.setAttribute("aria-pressed", String(active))
+            })
+          },
+        })
+
+        modeBtns.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            editor.setMode(btn.dataset.teMode === "live")
+            editor.focus()
+          })
+        })
+
+      const defaultCopyLabel = copyBtn?.textContent ?? ""
+      let copyTimer = 0
+      const setCopyFeedback = (label: string, stateClass: "is-copied" | "is-error") => {
+        if (!copyBtn) return
+        window.clearTimeout(copyTimer)
+        copyBtn.textContent = label
+        copyBtn.classList.remove("is-copied", "is-error")
+        copyBtn.classList.add(stateClass)
+        if (liveEl) liveEl.textContent = label
+        copyTimer = window.setTimeout(() => {
+          copyBtn.textContent = defaultCopyLabel
+          copyBtn.classList.remove("is-copied", "is-error")
+        }, FEEDBACK_RESET_MS)
+      }
+
+      copyBtn?.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(editor.getDoc())
+          setCopyFeedback(isZh ? "已复制" : "Copied", "is-copied")
+        } catch (err) {
+          console.warn("Clipboard write failed:", err)
+          setCopyFeedback(isZh ? "复制失败" : "Copy failed", "is-error")
+        }
+      })
+      } catch (err) {
+        console.error("Failed to initialize table editor:", err)
+        mountEl.innerHTML = `<div class="te-loading mono">${isZh ? "表格编辑器初始化失败，请刷新页面重试。" : "Failed to initialize the table editor. Please reload the page."}</div>`
+      }
+    }
+  }
+</script>
