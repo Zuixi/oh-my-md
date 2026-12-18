@@ -6,7 +6,7 @@ import {
   ASSETS_DIR_NAME,
   AUTHOR_NAME,
   AUTHOR_URL,
-  CONTENT_MAX_WIDTH,
+  CONTENT_MEASURE,
   COPYRIGHT_HOLDER,
   COPYRIGHT_NOTICE,
   LICENSE_NAME,
@@ -97,6 +97,13 @@ const MERMAID_CACHE_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/merm
 const ASSET_PROTOCOL_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/asset_protocol.rs"), "utf8")
 const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
   .replace(/\r\n/g, "\n")
+
+function themeBlock(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const match = new RegExp(`(?:^|\\n)${escaped}[ \\t]*\\{([\\s\\S]*?)\\n\\}`).exec(STYLES_CSS)
+  if (!match) throw new Error(`missing styles.css block for ${selector}`)
+  return match[1]
+}
 
 function rustConstNumber(source: string, name: string): number {
   // `u32` is here for LOG_FRONTEND_BUDGET_PER_SEC; the `*`-factor arithmetic
@@ -278,9 +285,12 @@ describe("cross-layer constants (TS ↔ Rust)", () => {
     expect(LOG_FRONTEND_BUDGET_PER_SEC).toBeGreaterThan(LOG_RATE_LIMIT_PER_SEC)
   })
 
-  it("uses the approved 900px readable column width", () => {
-    expect(CONTENT_MAX_WIDTH).toBe(900)
-    expect(STYLES_CSS.match(/--omd-content-width:\s*900px;/g)).toHaveLength(2)
+  it("editor column measure matches styles.css", () => {
+    expect(CONTENT_MEASURE).toBe("clamp(54em, 76%, 76em)")
+    expect(STYLES_CSS.match(/--omd-content-width\s*:/g)).toHaveLength(1)
+    expect(themeBlock(":root")).toContain(`--omd-content-width: ${CONTENT_MEASURE};`)
+    expect(themeBlock(':root,\nhtml[data-theme="light"]')).not.toMatch(/--omd-content-width\s*:/)
+    expect(themeBlock('html[data-theme="dark"]')).not.toMatch(/--omd-content-width\s*:/)
   })
 
   it("sidebar default width matches styles.css --omd-sidebar-width fallback", () => {
@@ -322,12 +332,6 @@ describe("cross-layer constants (TS ↔ Rust)", () => {
 
 describe("dark mode coverage (styles.css ↔ SettingsModal.tsx)", () => {
   const SETTINGS_MODAL_TSX = readFileSync(resolve(process.cwd(), "src/SettingsModal.tsx"), "utf8")
-
-  function themeBlock(selector: string): string {
-    const match = new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([\\s\\S]*?)\\n\\}`).exec(STYLES_CSS)
-    if (!match) throw new Error(`missing styles.css block for ${selector}`)
-    return match[1]
-  }
 
   it("light and dark theme blocks declare matching color-scheme", () => {
     // Native scrollbars and form controls follow color-scheme, not

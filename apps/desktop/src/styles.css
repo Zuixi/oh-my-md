@@ -1,3 +1,9 @@
+:root {
+  /* Standalone :root (0,1,0) so user custom CSS overriding this token on :root
+     wins cleanly in both light and dark themes. Text measure excludes the 2 × 24px
+     inline padding; must match CONTENT_MEASURE in constants.ts. */
+  --omd-content-width: clamp(54em, 76%, 76em);
+}
 :root,
 html[data-theme="light"] {
   /* Native scrollbars and form controls follow color-scheme, not the
@@ -35,7 +41,6 @@ html[data-theme="light"] {
   --omd-syn-attribute: #0550ae;
   --omd-syn-punctuation: #24292f;
   --omd-panel-bg: #ffffff;
-  --omd-content-width: 900px;
   /* Caret and selection tokens (consumed by the override rules below; CM's
      own base colors #d7d4f0/#233 are never used). Selection colors are opaque
      on purpose: translucent ones double-paint darker where bands overlap.
@@ -96,7 +101,6 @@ html[data-theme="dark"] {
   --omd-syn-attribute: #79c0ff;
   --omd-syn-punctuation: #c9d1d9;
   --omd-panel-bg: #252526;
-  --omd-content-width: 900px;
   /* Same tokens as light (see its comment). Selection values follow the
      VS Code Dark+ family (#264f78 focused / #3a3d41 inactive); CM's base
      theme dark colors (#222/#233) would only apply if a theme extension
@@ -467,12 +471,14 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 }
 /* Keep sibling columns still while the active cell's text grows. */
 .editor-host .omd-table.omd-table-editing table { table-layout: fixed; }
+/* `anywhere` lowers min-content so auto table layout splits ordinary words;
+   `break-word` keeps words intact while still breaking one that exceeds a full line. */
 .editor-host .omd-table th, .editor-host .omd-table td {
   border: 1px solid var(--omd-border);
   padding: 6px 8px;
   vertical-align: top;
   word-break: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   white-space: normal;
   min-width: 0;
 }
@@ -488,6 +494,8 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   background: var(--omd-chrome);
   font-weight: 600;
   color: var(--omd-fg);
+  /* Keep short CJK headers on a single line instead of breaking between characters. */
+  word-break: keep-all;
   /* 长表格滚动浏览时表头固定在顶端，分辨率列含义不丢。
      inset 阴影替代被 border-collapse 合并的下边框，避免粘附滚动时下边框闪烁。 */
   position: sticky;
@@ -505,6 +513,7 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-table th a, .editor-host .omd-table td a {
   color: var(--omd-link);
   text-decoration: underline;
+  overflow-wrap: anywhere;
 }
 /* Block-level markdown inside cells: lists, quotes, fenced code */
 .editor-host .omd-table ul, .editor-host .omd-table ol { margin: 0.2em 0; padding-left: 1.4em; }

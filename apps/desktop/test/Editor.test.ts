@@ -431,10 +431,15 @@ describe("desktop editor lifecycle", () => {
     view.destroy()
   })
 
-  it("keeps half a viewport of trailing scroll space without changing horizontal padding", () => {
-    const source = readFileSync(resolve(process.cwd(), "src/Editor.ts"), "utf8")
-    expect(source).toContain('padding: "16px 24px max(16px, 50vh)"')
-    expect(source).toContain('margin: "0 auto"')
+  it("sizes and pads .cm-content adaptively from content measure and inline padding", () => {
+    const view = createEditor(document.createElement("div"), editorOptions(vi.fn(), "sample"))
+    try {
+      const css = [...document.head.querySelectorAll("style")].map(el => el.textContent ?? "").join("\n")
+      const rule = css.match(/[^{}]*\.cm-scroller > \.cm-content\s*\{[^}]*\}/)?.[0] ?? ""
+      expect(rule).toContain("padding: 16px 24px max(16px, 50vh)")
+      expect(rule).toContain("margin: 0 auto")
+      expect(rule).toContain("max-width: min(100%, calc(var(--omd-content-width, clamp(54em, 76%, 76em)) + 48px))")
+    } finally { view.destroy() }
   })
 
   it("uses the selected editor font for inline and source-style code", () => {

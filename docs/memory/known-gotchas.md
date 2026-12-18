@@ -148,6 +148,7 @@
 - **Eviction above `MAX_DETACHED_STATE_CHARS` drops Undo history, not the rope or mode** — keeps `detachedDoc`, `liveMode`, caret, and `scrollTop` without retaining heavy `EditorState` history.
 - **Unloaded `lazyFile` tabs never own a mounted view, and deferred revive never re-renders `App`** — Hot Exit must never reuse `firstTabId`'s scratch view for a lazy entry (or `activateTab` clears `activeViewId` permanently), and live-view consumers (`FindBarHost` `readOnly`, `ConflictSaveRegion` diff jump) subscribe via `registry.subscribeActiveView` / `getActiveView()` instead of reading render-time `activeView` props.
 - **Lazy modals opened from `CommandPalette` must capture `openerRef`, `inert`, and `Escape` outside `<Suspense>`** — otherwise `CommandPalette` unmounts while the chunk suspends, leaving the new `Dialog` capturing `document.body` as its opener.
+- **`overflow-wrap: anywhere` in auto-layout table cells splits ordinary words** — `anywhere` lowers min-content width so `table-layout: auto` shrinks columns below word width (e.g. `PostgreSQ/L`, `Elasticsear/ch` in #121); use `break-word` on `th`/`td`, keep `anywhere` only on `th a, td a`, add `word-break: keep-all` on `th`, and let `.omd-block-body { overflow-x: auto }` scroll genuinely wide tables. See [gotchas-desktop](./gotchas-desktop.md).
 
 ## Rust & IPC wire contracts ([full file](./gotchas-rust.md))
 

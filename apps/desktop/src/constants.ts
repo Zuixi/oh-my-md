@@ -90,8 +90,12 @@ export function releaseTagUrl(version: string): string {
  *  Frontend-only: the check is scheduled by the desktop App, not by Rust. */
 export const STARTUP_UPDATE_CHECK_MS = 8000
 
-/** Editor content max width in px; must match `--omd-content-width` in styles.css. */
-export const CONTENT_MAX_WIDTH = 900
+/**
+ * Adaptive editor text measure, excluding `.cm-content` inline padding.
+ * `%` resolves against `.cm-scroller` because `.cm-content` is its flex item.
+ * Must match `--omd-content-width` in styles.css.
+ */
+export const CONTENT_MEASURE = "clamp(54em, 76%, 76em)"
 
 /** localStorage keys used by the desktop host. */
 export const STORAGE_KEY_SIDEBAR_OPEN = "omd-sidebar-open"

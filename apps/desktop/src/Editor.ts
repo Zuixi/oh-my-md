@@ -24,7 +24,7 @@ import { pastePlainText } from "./pastePlainText"
 import { typewriterExtension } from "./typewriter"
 import { tightSelection } from "./tightSelection"
 import { isMacOS } from "./platform"
-import { CONTENT_MAX_WIDTH } from "./constants"
+import { CONTENT_MEASURE } from "./constants"
 import { sameEditorStatus, type EditorStatus } from "./editorStatus"
 import { comparablePath, formatOmdAssetQuery, isPassthroughAssetUrl } from "./workspace"
 import { t } from "./i18n"
@@ -300,6 +300,8 @@ export function applyEditorSettings(
   if (effects.length > 0) view.dispatch({ effects })
 }
 
+const CONTENT_INLINE_PAD_PX = 24
+
 function createEditorState(
   options: CreateEditorOptions,
   reportStatus: (view: EditorView) => void,
@@ -406,8 +408,10 @@ function createEditorState(
         "&": { height: "100%", fontSize: "15px" },
         "& > .cm-scroller": { overflow: "auto", lineHeight: "1.7" },
         "& > .cm-scroller > .cm-content": {
-          padding: "16px 24px max(16px, 50vh)",
-          maxWidth: `var(--omd-content-width, ${CONTENT_MAX_WIDTH}px)`,
+          padding: `16px ${CONTENT_INLINE_PAD_PX}px max(16px, 50vh)`,
+          // CodeMirror's base theme sets `box-sizing: border-box` on `.cm-content`,
+          // so add both inline paddings to keep the text box at `--omd-content-width`.
+          maxWidth: `min(100%, calc(var(--omd-content-width, ${CONTENT_MEASURE}) + ${CONTENT_INLINE_PAD_PX * 2}px))`,
           margin: "0 auto",
         },
       }),

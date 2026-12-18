@@ -17,6 +17,7 @@ import { DEFAULT_SETTINGS, type UserSettings } from "../src/settings"
 import { setLocale } from "../src/i18n"
 import { parseMarkdownHref, pathWithinDir, plainPath } from "../src/workspace"
 import { makeFakeDisk } from "../test/fakeDisk"
+import { COLUMN_WIDTH_DOC } from "./fixtures/columnWidthDoc"
 import "../src/styles.css"
 
 const WORKSPACE = "/notes"
@@ -87,6 +88,7 @@ declare global {
 
 const params = new URLSearchParams(location.search)
 const isWindowsNestedScenario = params.get("scenario") === "windows-nested"
+const isColumnWidthScenario = params.get("scenario") === "column-width"
 setLocale("en")
 // `?theme=dark` must seed the persisted setting, not just the document attribute:
 // the shell resolves `theme: "system"` back to light, which would silently drop
@@ -182,7 +184,7 @@ if (isWindowsNestedScenario) {
   disk.seed(WIN_OUTSIDE_GUIDE_PATH, WIN_OUTSIDE_GUIDE_DOC)
   existingLocalAttachments.add("C:/project/docs/arch.pdf")
 } else {
-  disk.seed(WELCOME_PATH, WELCOME_DOC)
+  disk.seed(WELCOME_PATH, isColumnWidthScenario ? COLUMN_WIDTH_DOC : WELCOME_DOC)
   disk.seed(ROADMAP_PATH, ROADMAP_DOC)
 }
 const savedHistory: SavedEntry[] = []
