@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use regex::RegexBuilder;
 use serde::Serialize;
 
-use crate::auth_scope::{assert_dir_authorized, has_markdown_extension, reject_traversal};
+use crate::auth_scope::{
+    assert_dir_authorized, display_path_string, has_markdown_extension, reject_traversal,
+};
 
 use super::MAX_SEARCH_HITS;
 
@@ -45,17 +47,19 @@ pub struct QuickOpenResponse {
 }
 
 #[derive(Eq, PartialEq)]
-struct OrderedHit(SearchHit);
+struct OrderedHit {
+    sort_key: String,
+    hit: SearchHit,
+}
 
 impl Ord for OrderedHit {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0
-            .path
-            .cmp(&other.0.path)
-            .then_with(|| self.0.line.cmp(&other.0.line))
-            .then_with(|| self.0.start.cmp(&other.0.start))
-            .then_with(|| self.0.end.cmp(&other.0.end))
-            .then_with(|| self.0.text.cmp(&other.0.text))
+        self.sort_key
+            .cmp(&other.sort_key)
+            .then_with(|| self.hit.line.cmp(&other.hit.line))
+            .then_with(|| self.hit.start.cmp(&other.hit.start))
+            .then_with(|| self.hit.end.cmp(&other.hit.end))
+            .then_with(|| self.hit.text.cmp(&other.hit.text))
     }
 }
 
@@ -103,13 +107,16 @@ impl SearchCoordinator {
         }
     }
 
-    fn record_hits(&self, local: Vec<SearchHit>) -> bool {
+    fn record_hits(&self, sort_key: String, local: Vec<SearchHit>) -> bool {
         let Ok(mut state) = self.results.lock() else {
             self.synchronization_failed.store(true, Ordering::Release);
             return false;
         };
         for hit in local {
-            let candidate = OrderedHit(hit);
+            let candidate = OrderedHit {
+                sort_key: sort_key.clone(),
+                hit,
+            };
             if state.heap.len() < MAX_SEARCH_HITS {
                 state.heap.push(candidate);
             } else {
@@ -125,9 +132,9 @@ impl SearchCoordinator {
             }
         }
         if state.truncated {
-            if let Some(max_path) = state.heap.peek().map(|h| h.0.path.as_str()) {
+            if let Some(max_key) = state.heap.peek().map(|h| h.sort_key.as_str()) {
                 let should_tighten = match self.cutoff.read() {
-                    Ok(guard) => guard.as_deref().is_none_or(|cur| max_path < cur),
+                    Ok(guard) => guard.as_deref().is_none_or(|cur| max_key < cur),
                     Err(_) => {
                         self.synchronization_failed.store(true, Ordering::Release);
                         return false;
@@ -138,8 +145,8 @@ impl SearchCoordinator {
                         self.synchronization_failed.store(true, Ordering::Release);
                         return false;
                     };
-                    if guard.as_deref().is_none_or(|cur| max_path < cur) {
-                        *guard = Some(max_path.to_owned());
+                    if guard.as_deref().is_none_or(|cur| max_key < cur) {
+                        *guard = Some(max_key.to_owned());
                         self.cutoff_active.store(true, Ordering::Release);
                     }
                 }
@@ -312,8 +319,8 @@ pub(crate) fn search_markdown_with_hook(
                     return ignore::WalkState::Quit;
                 }
             }
-            let path_cow = path.to_string_lossy();
-            if coordinator.is_past_cutoff(path_cow.as_ref()) {
+            let sort_key = workspace_relative_sort_key(dir, path);
+            if coordinator.is_past_cutoff(&sort_key) {
                 return ignore::WalkState::Continue;
             }
             let Ok(meta) = entry.metadata() else {
@@ -336,7 +343,7 @@ pub(crate) fn search_markdown_with_hook(
             if !matcher.is_match(content) {
                 return ignore::WalkState::Continue;
             }
-            if coordinator.is_past_cutoff(path_cow.as_ref()) {
+            if coordinator.is_past_cutoff(&sort_key) {
                 return ignore::WalkState::Continue;
             }
 
@@ -346,7 +353,7 @@ pub(crate) fn search_markdown_with_hook(
             if local.is_empty() {
                 return ignore::WalkState::Continue;
             }
-            if !coordinator.record_hits(local) {
+            if !coordinator.record_hits(sort_key, local) {
                 return ignore::WalkState::Quit;
             }
             ignore::WalkState::Continue
@@ -371,7 +378,7 @@ pub(crate) fn search_markdown_with_hook(
         .heap
         .into_sorted_vec()
         .into_iter()
-        .map(|OrderedHit(hit)| hit)
+        .map(|ordered| ordered.hit)
         .collect();
     Ok(SearchResponse {
         hits,
@@ -460,9 +467,7 @@ pub(crate) fn list_markdown_files_sync(
                 truncated.store(true, Ordering::Release);
                 return ignore::WalkState::Quit;
             }
-            batch
-                .local
-                .push(entry.path().to_string_lossy().into_owned());
+            batch.local.push(display_path_string(entry.path()));
             ignore::WalkState::Continue
         })
     });
@@ -478,6 +483,16 @@ pub(crate) fn list_markdown_files_sync(
         paths: list,
         truncated: truncated.load(Ordering::Acquire),
     })
+}
+
+fn workspace_relative_sort_key(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let raw = rel.to_string_lossy();
+    if cfg!(windows) {
+        raw.replace('\\', "/")
+    } else {
+        raw.into_owned()
+    }
 }
 
 fn build_matcher(query: &str, case_sensitive: bool) -> Result<regex::Regex, String> {
@@ -531,7 +546,7 @@ fn collect_file_hits(
     max_hits: usize,
 ) -> Vec<SearchHit> {
     let mut hits = Vec::with_capacity(max_hits.min(16));
-    let display_path = path.to_string_lossy().into_owned();
+    let display_path = display_path_string(path);
     for (index, line) in content.lines().enumerate() {
         if hits.len() >= max_hits {
             break;

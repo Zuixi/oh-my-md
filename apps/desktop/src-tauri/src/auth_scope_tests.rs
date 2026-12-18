@@ -402,6 +402,207 @@ fn huge_files_on_disk_are_rejected_without_a_prior_stat_or_read() {
     std::fs::remove_dir_all(root).ok();
 }
 
+#[test]
+fn root_grants_never_authorize_lexical_symlink_escapes() {
+    let root = tmp("root-escape");
+    let outside = tmp("outside-escape");
+    let outside_doc = outside.join("secret.md");
+    std::fs::write(&outside_doc, "secret").unwrap();
+    let canonical_root = std::fs::canonicalize(&root).unwrap();
+    let canonical_outside = std::fs::canonicalize(&outside_doc).unwrap();
+    let lexical_inside = canonical_root.join("leak.md");
+
+    let mut auth = WindowAuth::default();
+    auth.roots.push(canonical_root);
+    assert!(!is_file_or_workspace_authorized(
+        &auth,
+        &canonical_outside,
+        Some(&lexical_inside)
+    ));
+
+    auth.files.push(lexical_inside.clone());
+    assert!(is_file_or_workspace_authorized(
+        &auth,
+        &canonical_outside,
+        Some(&lexical_inside)
+    ));
+
+    std::fs::remove_dir_all(root).ok();
+    std::fs::remove_dir_all(outside).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn assert_file_or_workspace_authorized_rejects_symlink_escapes() {
+    use std::os::unix::fs::symlink;
+
+    let root = tmp("unix-escape");
+    let outside = tmp("unix-outside");
+    let secret_md = outside.join("secret.md");
+    let hidden = root.join(".env");
+    let non_md = root.join("Cargo.toml");
+    let real_md = root.join("real.md");
+    for file in [&secret_md, &hidden, &non_md, &real_md] {
+        std::fs::write(file, "x").unwrap();
+    }
+    let leak_outside = root.join("leak-outside.md");
+    let leak_hidden = root.join("leak-hidden.md");
+    let leak_non_md = root.join("leak-toml.md");
+    let valid_link = root.join("alias.md");
+    symlink(&secret_md, &leak_outside).unwrap();
+    symlink(&hidden, &leak_hidden).unwrap();
+    symlink(&non_md, &leak_non_md).unwrap();
+    symlink(&real_md, &valid_link).unwrap();
+
+    authorize_workspace_root("sym-escape-w", &root).unwrap();
+    assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &leak_outside).is_err());
+    assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &leak_hidden).is_err());
+    assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &leak_non_md).is_err());
+    assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &valid_link).is_ok());
+
+    authorize_document_file("sym-explicit-w", &leak_outside).unwrap();
+    assert!(assert_file_or_workspace_authorized(Some("sym-explicit-w"), &leak_outside).is_ok());
+    assert!(assert_file_or_workspace_authorized(Some("sym-explicit-w"), &secret_md).is_ok());
+
+    std::fs::remove_dir_all(root).ok();
+    std::fs::remove_dir_all(outside).ok();
+}
+
+#[test]
+fn validate_session_value_for_save_enforces_grants_without_double_parse() {
+    let root = tmp("session-value");
+    let doc = root.join("note.md");
+    let ungranted = root.join("other.md");
+    std::fs::write(&doc, "x").unwrap();
+    std::fs::write(&ungranted, "y").unwrap();
+
+    authorize_document_file("sess-val-w", &doc).unwrap();
+    let valid = serde_json::json!({
+        "openPaths": [doc],
+        "hotExitTabs": [{ "path": doc }]
+    });
+    validate_session_value_for_save("sess-val-w", &valid).unwrap();
+
+    let invalid = serde_json::json!({
+        "openPaths": [doc, ungranted]
+    });
+    assert!(validate_session_value_for_save("sess-val-w", &invalid).is_err());
+
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn destroyed_window_tombstone_blocks_post_destroy_resurrection_until_revived() {
+    let root = tmp("tombstone");
+    let doc = root.join("note.md");
+    let css = root.join("theme.css");
+    let out = root.join("export.pdf");
+    write(&doc);
+    write(&css);
+
+    authorize_workspace_root("tomb-win", &root).unwrap();
+    revoke_window("tomb-win");
+
+    // In-flight operations finishing after `WindowEvent::Destroyed` must fail
+    // closed instead of re-inserting `SCOPES["tomb-win"]`.
+    assert!(authorize_workspace_root("tomb-win", &root).is_err());
+    assert!(authorize_document_file("tomb-win", &doc).is_err());
+    assert!(authorize_standalone_document_file("tomb-win", &doc).is_err());
+    assert!(authorize_custom_css("tomb-win", &css).is_err());
+    assert!(authorize_export_target("tomb-win", &out).is_err());
+    set_document_access_mode("tomb-win", &doc, AccessMode::ReadOnly);
+    assert!(!is_document_read_only(Some("tomb-win"), &doc));
+    assert!(assert_file_or_workspace_authorized(Some("tomb-win"), &doc).is_err());
+
+    revive_window("tomb-win");
+    assert!(authorize_document_file("tomb-win", &doc).is_ok());
+    assert!(assert_file_or_workspace_authorized(Some("tomb-win"), &doc).is_ok());
+    revoke_window("tomb-win");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn standalone_grant_skips_workspace_files_and_settings_simplifies_custom_css_path() {
+    let ws = tmp("ws-standalone-split");
+    let ws_doc = ws.join("inside.md");
+    let css = ws.join("theme.css");
+    write(&ws_doc);
+    write(&css);
+
+    authorize_workspace_root("split-win", &ws).unwrap();
+    authorize_standalone_document_file("split-win", &ws_doc).unwrap();
+    assert!(
+        scopes()
+            .get("split-win")
+            .is_some_and(|auth| auth.files.is_empty()),
+        "workspace-covered document must not be duplicated into auth.files"
+    );
+
+    let canonical_css = std::fs::canonicalize(&css).unwrap();
+    let verbatim_disk = format!(
+        r#"{{"customCssPath":{:?}}}"#,
+        canonical_css.to_string_lossy()
+    );
+    let plain_candidate = format!(
+        r#"{{"customCssPath":{:?}}}"#,
+        display_path_string(&canonical_css)
+    );
+    validate_settings_json_for_save("split-win", &plain_candidate, &verbatim_disk).unwrap();
+
+    revoke_window("split-win");
+    std::fs::remove_dir_all(ws).ok();
+}
+
+#[test]
+fn replace_workspace_root_drops_prior_roots_while_preserving_standalone_and_css_grants() {
+    let ws_old = tmp("replace-ws-old");
+    let ws_new = tmp("replace-ws-new");
+    let solo_dir = tmp("replace-ws-solo");
+    let old_doc = ws_old.join("old.md");
+    let new_doc = ws_new.join("new.md");
+    let solo_doc = solo_dir.join("solo.md");
+    let css = solo_dir.join("theme.css");
+    for file in [&old_doc, &new_doc, &solo_doc, &css] {
+        write(file);
+    }
+
+    authorize_workspace_root("switch-win", &ws_old).unwrap();
+    authorize_standalone_document_file("switch-win", &old_doc).unwrap();
+    authorize_standalone_document_file("switch-win", &solo_doc).unwrap();
+    authorize_custom_css("switch-win", &css).unwrap();
+
+    assert!(assert_dir_authorized(Some("switch-win"), &ws_old).is_ok());
+    assert!(assert_file_or_workspace_authorized(Some("switch-win"), &old_doc).is_ok());
+
+    let canonical_new = replace_workspace_root("switch-win", &ws_new).unwrap();
+    assert_eq!(canonical_new, canonical(&ws_new));
+
+    // Old workspace root and its documents are immediately de-authorized.
+    assert!(assert_dir_authorized(Some("switch-win"), &ws_old).is_err());
+    assert!(assert_file_or_workspace_authorized(Some("switch-win"), &old_doc).is_err());
+    assert!(live_asset_dir_scope("switch-win", &canonical(&ws_old)).is_none());
+
+    // New workspace root, standalone file, and custom CSS remain authorized.
+    assert!(assert_dir_authorized(Some("switch-win"), &ws_new).is_ok());
+    assert!(assert_file_or_workspace_authorized(Some("switch-win"), &new_doc).is_ok());
+    assert!(assert_file_or_workspace_authorized(Some("switch-win"), &solo_doc).is_ok());
+    assert!(assert_custom_css_authorized(Some("switch-win"), &css).is_ok());
+    assert_eq!(
+        matching_workspace_root("switch-win", &canonical(&ws_new)),
+        Some(canonical_new)
+    );
+
+    assert!(assert_window_alive("switch-win").is_ok());
+    assert!(assert_window_alive("omd-export-aux").is_err());
+    revoke_window("switch-win");
+    assert!(assert_window_alive("switch-win").is_err());
+    assert!(replace_workspace_root("switch-win", &ws_new).is_err());
+
+    std::fs::remove_dir_all(ws_old).ok();
+    std::fs::remove_dir_all(ws_new).ok();
+    std::fs::remove_dir_all(solo_dir).ok();
+}
+
 #[cfg(unix)]
 #[test]
 fn the_mutation_gate_refuses_symbolic_links() {

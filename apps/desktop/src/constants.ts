@@ -236,3 +236,11 @@ export const MERMAID_DISK_CACHE_MAX_ENTRIES = 512
 export const MERMAID_DISK_CACHE_MAX_DIMENSIONS = 1024
 export const MERMAID_DISK_CACHE_MAX_ID_BYTES = 128
 export const MERMAID_DISK_CACHE_MAX_DIMENSION_PX = 100_000
+
+/**
+ * Response header emitted by `omdasset` (`src-tauri/src/asset_protocol.rs`)
+ * when a 128-bit directory token is unknown/evicted (as opposed to a missing
+ * image file on disk); drift-guarded in `test/crossLayerConstants.test.ts`.
+ */
+export const OMDASSET_TOKEN_STATUS_HEADER = "x-omd-token-status"
+export const OMDASSET_TOKEN_EXPIRED = "expired"

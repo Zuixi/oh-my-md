@@ -351,24 +351,34 @@ describe("FileTree sidebar menu", () => {
 
   it("成功后图片授权失败单独提示，不把已完成的重命名留作重试", async () => {
     const harness = makeAppHarness()
-    let entries = [{ name: "doc.md", path: "/notes/doc.md", is_dir: false }]
-    harness.services.listDir = vi.fn(async () => entries)
+    let rootEntries = [{ name: "drafts", path: "/notes/drafts", is_dir: true }]
+    const childEntries = () => [{ name: "doc.md", path: `${rootEntries[0]!.path}/doc.md`, is_dir: false }]
+    harness.services.pickFolder = vi.fn(async () => "/notes")
+    harness.services.listDir = vi.fn(async (dir: string) =>
+      dir === "/notes" ? rootEntries : childEntries(),
+    )
     vi.mocked(harness.services.renamePath).mockImplementation(async () => {
-      entries = [{ name: "renamed.md", path: "/notes/renamed.md", is_dir: false }]
-      return "/notes/renamed.md"
+      rootEntries = [{ name: "ideas", path: "/notes/ideas", is_dir: true }]
+      return "/notes/ideas"
     })
     harness.renderApp()
-    await harness.openIntoActive("/notes/doc.md", "saved")
+    fireEvent.keyDown(window, { key: "p", metaKey: true, shiftKey: true })
+    fireEvent.change(screen.getByPlaceholderText("Run a command…"), { target: { value: "Open folder" } })
+    fireEvent.keyDown(screen.getByPlaceholderText("Run a command…"), { key: "Enter" })
+    await waitFor(() => expect(screen.getByText("drafts")).toBeTruthy())
+    await harness.openIntoActive("/notes/drafts/doc.md", "saved")
     vi.mocked(harness.services.allowDocumentAssets).mockRejectedValue(new Error("asset permission denied"))
-    await openTreeMenu("doc.md")
+    await openTreeMenu("drafts")
     fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }))
     const input = screen.getByRole("textbox", { name: "Rename" })
-    fireEvent.change(input, { target: { value: "renamed" } })
+    fireEvent.change(input, { target: { value: "ideas" } })
     fireEvent.keyDown(input, { key: "Enter" })
-    await waitFor(() => expectPathShown("/notes/renamed.md"))
+    await waitFor(() => expectPathShown("/notes/ideas/doc.md"))
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Rename" })).toBeNull())
-    expect(harness.services.reportError).toHaveBeenCalledWith(
-      "Renamed, but application synchronization failed: asset permission denied",
+    await waitFor(() =>
+      expect(harness.services.reportError).toHaveBeenCalledWith(
+        "Renamed, but application synchronization failed: asset permission denied",
+      ),
     )
     expect(harness.services.renamePath).toHaveBeenCalledTimes(1)
   })
@@ -460,10 +470,12 @@ describe("FileTree sidebar menu", () => {
 
     harness.renderApp()
     await harness.openIntoActive("/notes/doc.md", "saved")
-    let releaseAssets!: () => void
-    const assetsHeld = new Promise<void>(resolve => { releaseAssets = resolve })
-    vi.mocked(harness.services.allowDocumentAssets).mockImplementation(async () => {
-      await assetsHeld
+    let releaseRead!: () => void
+    const readHeld = new Promise<void>(resolve => { releaseRead = resolve })
+    const origReadImpl = vi.mocked(harness.services.readDocument).getMockImplementation()!
+    vi.mocked(harness.services.readDocument).mockImplementation(async path => {
+      if (path === "/notes/untitled-2.md") await readHeld
+      return origReadImpl(path)
     })
 
     await openTreeMenu("doc.md")
@@ -479,7 +491,7 @@ describe("FileTree sidebar menu", () => {
     await waitFor(() => expect(screen.queryByText("untitled-2.md")).toBeNull())
 
     await act(async () => {
-      releaseAssets()
+      releaseRead()
       await Promise.resolve()
       await Promise.resolve()
       await Promise.resolve()
@@ -503,8 +515,8 @@ describe("FileTree sidebar menu", () => {
       harness.seedFile(`${dir}/${name}`, "")
       return `${dir}/${name}`
     })
-    let releaseAssets!: () => void
-    const assetsHeld = new Promise<void>(resolve => { releaseAssets = resolve })
+    let releaseRead!: () => void
+    const readHeld = new Promise<void>(resolve => { releaseRead = resolve })
     let releaseDelete!: () => void
     const deleteHeld = new Promise<void>(resolve => { releaseDelete = resolve })
     vi.mocked(harness.services.deletePath).mockImplementation(async path => {
@@ -514,8 +526,10 @@ describe("FileTree sidebar menu", () => {
 
     harness.renderApp()
     await harness.openIntoActive("/notes/doc.md", "saved")
-    vi.mocked(harness.services.allowDocumentAssets).mockImplementation(async () => {
-      await assetsHeld
+    const origReadImpl = vi.mocked(harness.services.readDocument).getMockImplementation()!
+    vi.mocked(harness.services.readDocument).mockImplementation(async path => {
+      if (path === "/notes/untitled-2.md") await readHeld
+      return origReadImpl(path)
     })
 
     await openTreeMenu("doc.md")
@@ -525,11 +539,11 @@ describe("FileTree sidebar menu", () => {
     fireEvent.keyDown(input, { key: "Enter" })
     await waitFor(() => expect(screen.getByText("untitled-2.md", { selector: ".filetree-name" })).toBeTruthy())
 
-    // 删除先行（deletePath 停住），随后在途打开落地 —— tab 出现在竞态窗口内。
+    // Delete begins (parked on deleteHeld), then the in-flight open lands inside the window.
     await openTreeMenu("untitled-2.md")
     fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }))
     await waitFor(() => expect(harness.services.deletePath).toHaveBeenCalledWith("/notes/untitled-2.md"))
-    releaseAssets()
+    releaseRead()
     await waitFor(() => expectPathShown("/notes/untitled-2.md"))
 
     releaseDelete()

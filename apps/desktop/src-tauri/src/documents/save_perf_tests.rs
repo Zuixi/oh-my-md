@@ -20,10 +20,8 @@ fn probe_disk_version_streams_blake3_without_utf8_validation() {
     let binary = dir.join("binary.md");
     let raw_bytes = [0xff_u8, 0xfe, 0x00, b'a', b'b'];
     fs::write(&binary, raw_bytes).unwrap();
-    let expected_resolved = fs::canonicalize(&binary)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+    let expected_resolved =
+        crate::auth_scope::display_path_string(&fs::canonicalize(&binary).unwrap());
     assert_eq!(
         probe_disk_version(&binary).unwrap(),
         DiskVersionProbe::Existing {
@@ -74,10 +72,9 @@ fn streaming_double_compare_detects_conflicts_and_recompares_on_toctou_revert_or
     assert_eq!(
         reverted,
         VerifiedDiskState::MatchExisting {
-            resolved_path: fs::canonicalize(&file)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
+            resolved_path: crate::auth_scope::display_path_string(
+                &fs::canonicalize(&file).unwrap()
+            ),
         }
     );
 

@@ -11,11 +11,15 @@ import {
   focusTab,
   ensureFolder,
   openFolder,
+  formatOmdAssetQuery,
+  isPassthroughAssetUrl,
   parentDir,
   pathWithinDir,
   plainPath,
   rebaseToDir,
   relativeToDir,
+  parseMarkdownHref,
+  resolveDocRelativePath,
   resolveMarkdownHref,
   samePath,
   replaceActive,
@@ -276,5 +280,162 @@ describe("path joins and create/rename rebasing", () => {
     expect(relativeToDir("/notes/a.md", "/notes/")).toBe("a.md")
     expect(relativeToDir("C:\\notes\\sub\\a.md", "C:\\notes")).toBe("sub/a.md")
     expect(relativeToDir("/other/a.md", "/notes")).toBe("/other/a.md")
+  })
+})
+
+describe("unified relative path and markdown href resolution", () => {
+  it("strips Windows extended-length prefixes before resolving parent traversal and anchors", () => {
+    const doc = "\\\\?\\C:\\project\\docs\\chapter1.md"
+    expect(parseMarkdownHref(doc, "../README.md#intro")).toEqual({
+      path: "C:/project/README.md",
+      anchor: "#intro",
+    })
+    expect(resolveMarkdownHref(doc, "../README.md#intro")).toBe("C:/project/README.md")
+    expect(resolveDocRelativePath(doc, "./dd.png")).toBe("C:/project/docs/dd.png")
+    expect(resolveDocRelativePath("//?/C:/project/docs/chapter1.md", "../assets/cover.png")).toBe(
+      "C:/project/assets/cover.png",
+    )
+  })
+
+  it("decodes percent-encoded segments while tolerating raw percent characters", () => {
+    const doc = "\\\\?\\C:\\project\\docs\\chapter1.md"
+    expect(resolveDocRelativePath(doc, "images/OTA%E5%8D%87%E7%BA%A7.png")).toBe(
+      "C:/project/docs/images/OTA升级.png",
+    )
+    expect(resolveMarkdownHref(doc, "./my%20notes/chapter%202.md#part-1")).toBe(
+      "C:/project/docs/my notes/chapter 2.md",
+    )
+    expect(resolveDocRelativePath(doc, "100%.png")).toBe("C:/project/docs/100%.png")
+    expect(resolveDocRelativePath(doc, "my%20100%.png")).toBe("C:/project/docs/my 100%.png")
+  })
+
+  it("preserves Windows UNC share roots across parent traversal", () => {
+    expect(parseMarkdownHref("\\\\server\\share\\docs\\a.md", "../b.md#top")).toEqual({
+      path: "//server/share/b.md",
+      anchor: "#top",
+    })
+    expect(resolveMarkdownHref("\\\\?\\UNC\\server\\share\\docs\\a.md", "../b.md")).toBe(
+      "//server/share/b.md",
+    )
+    expect(resolveDocRelativePath("\\\\server\\share\\docs\\a.md", "./img.png?raw=1#pic")).toBe(
+      "//server/share/docs/img.png",
+    )
+  })
+
+  it("never pops above Windows drive or UNC share roots", () => {
+    expect(resolveMarkdownHref("C:\\docs\\a.md", "../../../../README.md")).toBe("C:/README.md")
+    expect(resolveMarkdownHref("\\\\server\\share\\docs\\a.md", "../../../../README.md")).toBe(
+      "//server/share/README.md",
+    )
+  })
+
+  it("preserves docPath percent characters on pure #anchor and relative links without double-decoding", () => {
+    expect(parseMarkdownHref("/notes/100%20done.md", "#intro")).toEqual({
+      path: "/notes/100%20done.md",
+      anchor: "#intro",
+    })
+    expect(parseMarkdownHref("\\\\?\\C:\\notes\\100%20done.md", "#")).toEqual({
+      path: "C:\\notes\\100%20done.md",
+      anchor: null,
+    })
+    expect(parseMarkdownHref("C:\\notes\\100%20dir\\note.md", "./C%23-guide.md#overview")).toEqual({
+      path: "C:/notes/100%20dir/C#-guide.md",
+      anchor: "#overview",
+    })
+  })
+
+  it("preserves Windows drive roots for root-relative /README.md links and rejects %2F / %5C segment injection", () => {
+    expect(parseMarkdownHref("D:\\ws\\sub\\note.md", "/README.md#top")).toEqual({
+      path: "D:/README.md",
+      anchor: "#top",
+    })
+    expect(parseMarkdownHref("/notes/doc.md", "..%2Fsecret.md")).toEqual({
+      path: "",
+      anchor: null,
+    })
+    expect(parseMarkdownHref("C:\\notes\\doc.md", "..%5Csecret.md")).toEqual({
+      path: "",
+      anchor: null,
+    })
+  })
+
+  it("formats raw asset src into ?src= query payload without client path math and rejects unsafe schemes/UNC", () => {
+    expect(formatOmdAssetQuery("./images/OTA升级.png")).toBe(
+      encodeURIComponent("./images/OTA升级.png"),
+    )
+    expect(formatOmdAssetQuery(".\\images\\dd.png#dark")).toBe(
+      encodeURIComponent(".\\images\\dd.png#dark"),
+    )
+    expect(formatOmdAssetQuery("images/C%23-logo.png#fig")).toBe(
+      encodeURIComponent("images/C%23-logo.png#fig"),
+    )
+    expect(formatOmdAssetQuery("foo%3Fbar.png?v=1")).toBe(
+      encodeURIComponent("foo%3Fbar.png?v=1"),
+    )
+    expect(formatOmdAssetQuery("images/foo%2520bar.png")).toBe(
+      encodeURIComponent("images/foo%2520bar.png"),
+    )
+    expect(formatOmdAssetQuery("a\\b.png")).toBe(encodeURIComponent("a\\b.png"))
+    expect(formatOmdAssetQuery("D:\\shared\\logo.png")).toBe(
+      encodeURIComponent("D:\\shared\\logo.png"),
+    )
+    expect(formatOmdAssetQuery("\\\\?\\C:\\shared\\logo.png")).toBe(
+      encodeURIComponent("\\\\?\\C:\\shared\\logo.png"),
+    )
+
+    expect(isPassthroughAssetUrl("https://example.com/a.png")).toBe(true)
+    expect(isPassthroughAssetUrl("data:image/png;base64,AAAA")).toBe(true)
+    expect(isPassthroughAssetUrl("file:///tmp/a.png")).toBe(true)
+    expect(isPassthroughAssetUrl("images/pic.png")).toBe(false)
+
+    for (const rejected of [
+      "",
+      "   ",
+      "images/bad\0.png",
+      "https://example.com/a.png",
+      "data:image/png;base64,AAAA",
+      "asset://localhost/a.png",
+      "omdasset://localhost/tok",
+      "blob:http://localhost/id",
+      "file:///tmp/a.png",
+      "//attacker/share/a.png",
+      "\\\\attacker\\share\\a.png",
+      "\\\\?\\UNC\\attacker\\share\\a.png",
+      "//?/UNC/attacker/share/a.png",
+      "javascript:alert(1)",
+      "ftp://example.com/a.png",
+      "vscode://file/a.png",
+      "C:relative.png",
+    ]) {
+      expect(formatOmdAssetQuery(rejected)).toBeNull()
+    }
+  })
+
+  it("forbids ad-hoc backslash-to-slash regex rewrites outside workspace.ts", async () => {
+    const { readdirSync, readFileSync, statSync } = await import("node:fs")
+    const { join, relative, resolve, sep } = await import("node:path")
+    const srcRoot = resolve(import.meta.dirname, "../src")
+    const walk = (dir: string): string[] => {
+      const files: string[] = []
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry)
+        if (statSync(full).isDirectory()) files.push(...walk(full))
+        else if (/\.(ts|tsx)$/.test(entry)) files.push(full)
+      }
+      return files
+    }
+    const offenders: string[] = []
+    for (const file of walk(srcRoot)) {
+      const rel = relative(srcRoot, file).split(sep).join("/")
+      if (rel === "workspace.ts") continue
+      const lines = readFileSync(file, "utf8").split("\n")
+      lines.forEach((line, idx) => {
+        if (/^\s*(\/\/|\/\*|\*)/.test(line)) return
+        if (/\.replace\(\s*\/\\\\\/g\s*,\s*["']\/["']\s*\)/.test(line)) {
+          offenders.push(`${rel}:${idx + 1}: ${line.trim()}`)
+        }
+      })
+    }
+    expect(offenders).toEqual([])
   })
 })

@@ -99,7 +99,7 @@ impl PureWatchSets {
                     })
                 })
                 .filter_map(|path| {
-                    let text = path.to_string_lossy().into_owned();
+                    let text = crate::auth_scope::display_path_string(path);
                     if seen.insert(text.clone()) {
                         Some(text)
                     } else {
@@ -712,13 +712,29 @@ mod tests {
         assert!(sets.set("main", vec![canonical_root]));
         let deliveries = sets.deliveries_for(&[
             doc_event.to_path_buf(),
+            p(r"\\?\C:\Users\Dev\.worktrees\ws\verbatim.md"),
+            p(r"\\?\UNC\filesrv\share\ws\unc.md"),
             p(r"C:\Users\Dev\.worktrees\ws-other\doc.md"),
         ]);
         assert_eq!(deliveries.len(), 1);
         assert_eq!(deliveries[0].0, "main");
         assert_eq!(
             deliveries[0].1,
-            vec![doc_event.to_string_lossy().into_owned()]
+            vec![
+                doc_event.to_string_lossy().into_owned(),
+                r"C:\Users\Dev\.worktrees\ws\verbatim.md".to_string(),
+            ]
+        );
+
+        let mut unc_sets = PureWatchSets::default();
+        assert!(unc_sets.set("unc-win", vec![p(r"\\?\UNC\filesrv\share\ws")]));
+        let unc_deliveries = unc_sets.deliveries_for(&[p(r"\\?\UNC\filesrv\share\ws\unc.md")]);
+        assert_eq!(
+            unc_deliveries,
+            vec![(
+                "unc-win".to_string(),
+                vec![r"\\filesrv\share\ws\unc.md".to_string()]
+            )]
         );
     }
 }

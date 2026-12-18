@@ -3,7 +3,7 @@ import { useT, type Translator } from "./i18n"
 import { useEditorStatus, type EditorStatusStore } from "./editorStatusStore"
 import { shortcutFor } from "./shortcuts"
 import type { UpdateState } from "./updateCoordinator"
-import { baseName, pathWithinDir, relativeToDir } from "./workspace"
+import { baseName, comparablePath, pathWithinDir, relativeToDir } from "./workspace"
 
 export type SaveStatus = "idle" | "saving" | "save failed" | "conflict"
 
@@ -139,8 +139,13 @@ export function StatusBar(props: {
   onRevealUpdateBanner?: () => void
 }) {
   const t = useT()
+  const trimmedWorkspace = props.workspace
+    ? comparablePath(props.workspace).replace(/\/+$/, "")
+    : ""
   const workspaceName = props.workspace
-    ? props.workspace.replace(/\\/g, "/").split("/").pop() || t("topbar.workspaceFallback")
+    ? (trimmedWorkspace && !/^[A-Za-z]:$/.test(trimmedWorkspace)
+        ? baseName(trimmedWorkspace)
+        : t("topbar.workspaceFallback"))
     : null
   const breadcrumb = buildBreadcrumb(props.workspace, props.filePath)
   const showBreadcrumb = breadcrumb.length > 0 && Boolean(workspaceName)

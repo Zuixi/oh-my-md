@@ -4,7 +4,6 @@ import {
   applyToggle,
 } from "@omd/engine"
 import type { Dispatch, RefObject, SetStateAction } from "react"
-import { exportDiagnostics, openLogFolder } from "./appDiagnosticsActions"
 import type { ExportRenderOptions } from "./appExportActions"
 import { documentTitle } from "./exportPolicy"
 import { pastePlainText } from "./pastePlainText"
@@ -12,7 +11,7 @@ import { pasteViewDestroyed } from "./pasteBookmark"
 import { pasteFromSystemClipboard, type ClipboardPasteOptions } from "./clipboardPaste"
 import { systemClipboardReader } from "./clipboardPayload"
 import { pickAndInsertImage, type ImagePasteOptions } from "./imagePaste"
-import { sessionPath, type EditorSession } from "./session"
+import { sessionAssetToken, sessionPath, type EditorSession } from "./session"
 import type { Workspace } from "./workspace"
 import type { DocumentOpen } from "./documentOpen"
 import type { DocumentSaveAppBridge } from "./documentSaveAppBridge"
@@ -231,7 +230,25 @@ export function buildAppCommands(ctx: AppCommandsContext): AppCommand[] {
             services,
             view,
             kind,
-            signal => ({ resolveImageSrc: makeExportImageResolver(() => docPath, signal) }),
+            signal => ({
+              resolveImageSrc: makeExportImageResolver(
+                () => docPath,
+                signal,
+                async () => {
+                  const current = tab ? tabById(tab.id) ?? tab : null
+                  const existing = current ? sessionAssetToken(current) : null
+                  if (existing) return existing
+                  if (!docPath || !services.allowDocumentAssets) return null
+                  const minted = await services.allowDocumentAssets(docPath).catch(() => null)
+                  return typeof minted === "string" && minted.length > 0 ? minted : null
+                },
+                async () => {
+                  if (!docPath || !services.allowDocumentAssets) return null
+                  const minted = await services.allowDocumentAssets(docPath).catch(() => null)
+                  return typeof minted === "string" && minted.length > 0 ? minted : null
+                },
+              ),
+            }),
             customCss,
             showTransientStatus,
             renderOptions,
@@ -241,8 +258,12 @@ export function buildAppCommands(ctx: AppCommandsContext): AppCommand[] {
     })),
     { id: "clear-recents", label: t("cmd.label.clear-recents"), run: clearRecents },
     { id: "check-updates", label: t("cmd.label.check-updates"), run: () => { void updateCoordinatorRef.current?.check("manual") } },
-    { id: "export-diagnostics", label: t("cmd.label.export-diagnostics"), run: () => void exportDiagnostics(services) },
-    { id: "open-log-folder", label: t("cmd.label.open-log-folder"), run: () => void openLogFolder(services) },
+    { id: "export-diagnostics", label: t("cmd.label.export-diagnostics"), run: () => {
+      void import("./appDiagnosticsActions").then(m => m.exportDiagnostics(services))
+    } },
+    { id: "open-log-folder", label: t("cmd.label.open-log-folder"), run: () => {
+      void import("./appDiagnosticsActions").then(m => m.openLogFolder(services))
+    } },
     { id: "history", label: t("cmd.label.history"), run: () => void openVersionHistory() },
     { id: "quit", label: t("cmd.label.quit"), run: () => void services.quitApp?.() },
     { id: "about", label: t("cmd.label.about"), run: () => setAboutOpen(true) },

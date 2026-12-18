@@ -7,7 +7,6 @@ import "react-toastify/dist/ReactToastify.css";
 import App from "./App";
 import { defaultServices } from "./desktopServices";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { exportDiagnostics } from "./appDiagnosticsActions";
 import { installGlobalErrorHandlers } from "./globalErrorHandlers";
 import { createLogger, setGlobalLogger } from "./logger";
 import { installDesktopMermaidCache } from "./mermaidCacheAdapter";
@@ -41,7 +40,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         // Same path as the palette command: flush, export, and report a failure
         // through the toast layer (a sibling of this boundary, so it still
         // renders when the shell is gone).
-        void exportDiagnostics(defaultServices)
+        void import("./appDiagnosticsActions").then(m => m.exportDiagnostics(defaultServices))
       }}
     >
       <App />

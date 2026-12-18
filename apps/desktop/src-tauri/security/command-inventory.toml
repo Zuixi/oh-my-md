@@ -31,6 +31,7 @@
 "app_lifecycle::quit_app" = "system"
 "app_lifecycle::restart_app" = "system"
 "app_version" = "pure"
+"asset_protocol::revoke_document_assets" = "scoped_io"
 "build_info::app_build_date" = "pure"
 "clear_recovery" = "internal"
 "clear_snapshots" = "scoped_io"

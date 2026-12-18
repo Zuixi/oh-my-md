@@ -1,5 +1,12 @@
 import { convertFileSrc } from "@tauri-apps/api/core"
-import { isWindowsPath } from "./workspace"
+import { OMDASSET_TOKEN_EXPIRED, OMDASSET_TOKEN_STATUS_HEADER } from "./constants"
+import {
+  formatOmdAssetQuery,
+  isPassthroughAssetUrl,
+  resolveDocRelativePath,
+} from "./workspace"
+
+export { resolveDocRelativePath }
 
 /** Per-image cap for inlining; the native HTML cap is 32 MiB. */
 export const EXPORT_MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -58,19 +65,6 @@ function imageErrorDetail(code: ExportImageErrorCode, src: string): string {
   }
 }
 
-export function resolveDocRelativePath(docPath: string, src: string): string {
-  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src) || src.startsWith("\\\\")) return src
-  const normalized = isWindowsPath(docPath) ? docPath.replace(/\\/g, "/") : docPath
-  if (/^[A-Za-z]:\//.test(src) || src.startsWith("/")) return src
-  const dir = normalized.slice(0, normalized.lastIndexOf("/") + 1)
-  return dir + src
-}
-
-/** Absolute local sources resolve without a document to be relative to. */
-function isAbsoluteLocalPath(src: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(src) || src.startsWith("/") || src.startsWith("\\\\")
-}
-
 function blobToDataUrl(blob: Blob, src: string): Promise<string> {
   // ES2020 lib: Promise.withResolvers is not available in this compile target.
   return new Promise((resolve, reject) => {
@@ -82,32 +76,71 @@ function blobToDataUrl(blob: Blob, src: string): Promise<string> {
 }
 
 /**
- * Export-only image resolver: local relative images become data URLs so the
- * exported HTML/PDF/PNG is self-contained and identical on every platform.
- * Remote URLs stay remote (the UI already warns about them).
- *
- * The resolver is intentionally export-scoped: the editor preview keeps using
- * the Tauri asset protocol, which is faster and does not inflate the DOM.
- *
- * Every failure is an `ExportImageError`: an unsaved draft with relative
- * images fails loudly instead of exporting broken relative paths.
+ * Export-only image resolver: local images become data URLs via the per-window
+ * tokenized `omdasset` protocol so exported HTML/PDF/PNG artifacts are
+ * self-contained without ever falling back to raw-path `asset:` URLs.
  */
 export function makeExportImageResolver(
   getDocPath: () => string | null,
   signal?: AbortSignal,
+  getAssetToken?: () => string | null | Promise<string | null>,
+  refreshAssetToken?: () => Promise<string | null>,
 ) {
   const cache = new Map<string, Promise<string>>()
   let totalBytes = 0
+  let tokenPromise: Promise<string | null> | null = null
+  let refreshInFlight: Promise<string | null> | null = null
+
+  const resolveToken = (): Promise<string | null> => {
+    if (!getAssetToken) return Promise.resolve(null)
+    tokenPromise ??= Promise.resolve()
+      .then(() => getAssetToken())
+      .then(
+        value => (typeof value === "string" && value.length > 0 ? value : null),
+        () => null,
+      )
+    return tokenPromise
+  }
+
+  const refreshEvictedToken = (failedToken: string): Promise<string | null> => {
+    if (!refreshAssetToken) return Promise.resolve(null)
+    refreshInFlight ??= Promise.resolve()
+      .then(() => refreshAssetToken())
+      .then(
+        next => {
+          const valid = typeof next === "string" && next.length > 0 ? next : null
+          if (valid && valid !== failedToken) {
+            tokenPromise = Promise.resolve(valid)
+            return valid
+          }
+          return null
+        },
+        () => null,
+      )
+      .finally(() => {
+        refreshInFlight = null
+      })
+    return refreshInFlight
+  }
 
   return async (src: string): Promise<string> => {
-    if (/^(?:data:|https?:|asset:|file:)/i.test(src)) return src
+    if (isPassthroughAssetUrl(src)) return src
+    if (signal?.aborted) throw new ExportImageError("cancelled", src)
     const docPath = getDocPath()
-    if (!docPath && !isAbsoluteLocalPath(src)) {
+    if (!docPath) {
       throw new ExportImageError("no-document-path", src)
     }
-    const absolute = docPath ? resolveDocRelativePath(docPath, src) : src
-
-    const cached = cache.get(absolute)
+    const encodedSrc = formatOmdAssetQuery(src)
+    if (!encodedSrc) {
+      throw new ExportImageError("read-failed", src)
+    }
+    const token = await resolveToken()
+    if (signal?.aborted) throw new ExportImageError("cancelled", src)
+    if (!token) {
+      throw new ExportImageError("read-failed", src)
+    }
+    const cacheKey = `${docPath}\0${encodedSrc}`
+    const cached = cache.get(cacheKey)
     if (cached) return cached
 
     const pending = (async () => {
@@ -121,9 +154,21 @@ export function makeExportImageResolver(
       )
       let blob: Blob
       try {
-        const response = await fetch(convertFileSrc(absolute), {
+        let response = await fetch(`${convertFileSrc(token, "omdasset")}?src=${encodedSrc}`, {
           signal: controller.signal,
         })
+        if (
+          response.status === 404
+          && response.headers.get(OMDASSET_TOKEN_STATUS_HEADER) === OMDASSET_TOKEN_EXPIRED
+          && refreshAssetToken
+        ) {
+          const refreshed = await refreshEvictedToken(token)
+          if (refreshed) {
+            response = await fetch(`${convertFileSrc(refreshed, "omdasset")}?src=${encodedSrc}`, {
+              signal: controller.signal,
+            })
+          }
+        }
         if (!response.ok) throw new ExportImageError("read-failed", src)
         blob = await response.blob()
       } catch (error) {
@@ -153,7 +198,7 @@ export function makeExportImageResolver(
       }
       return await blobToDataUrl(blob, src)
     })()
-    cache.set(absolute, pending)
+    cache.set(cacheKey, pending)
     return pending
   }
 }

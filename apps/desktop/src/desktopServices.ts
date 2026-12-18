@@ -40,6 +40,7 @@ export async function discardPasteAssets(batchId: string): Promise<void> {
   await invoke("discard_paste_assets", { batchId })
 }
 
+
 export interface SearchResponse {
   readonly hits: SearchHit[]
   readonly truncated: boolean
@@ -70,15 +71,15 @@ export interface ExistingDiskSnapshot {
   readonly requestedPath: string
   readonly contents: string
   /**
-   * LARGE 档流式打开时由前端在 chunk 到达途中组装的 Text（Task 10）：
-   * EditorState.create 收到 Text 即跳过对整串的 regex 切行。仅存在于
-   * readSnapshotForOpen 的流式拼装产物，IPC wire（read_document 等）不带
-   * 该字段 —— 脏检查/保存/会话等下游一律继续用 contents 字符串。
+   * Pre-assembled CodeMirror `Text` built while streaming LARGE-tier chunks (Task 10)
+   * so `EditorState.create` skips whole-string line splitting. Present only on
+   * client-assembled streaming results; dirty checks and persistence still read `contents`.
    */
   readonly docText?: Text
   readonly version: DocumentVersion
   /** Optional for older fixtures; production snapshots always carry it. */
   readonly stats?: DocumentFileStats
+  readonly assetToken?: string | null
 }
 
 export type DiskSnapshot =
@@ -101,7 +102,12 @@ export type DocumentOpenStream =
       readonly requestedPath: string
       readonly version: DocumentVersion
       readonly stats: DocumentFileStats
+      readonly assetToken?: string | null
     }
+
+export interface SaveDocumentOptions {
+  readonly retainGrant?: boolean
+}
 
 export type ExpectedDocumentVersion =
   | { readonly kind: "missing" }
@@ -112,6 +118,7 @@ export type SaveDocumentResult =
       readonly status: "saved"
       readonly version: DocumentVersion
       readonly durability: "durable" | "directorySyncFailed"
+      readonly assetToken?: string | null
     }
   | {
       readonly status: "contentConflict" | "createdConflict"
@@ -216,6 +223,7 @@ export interface DesktopServices {
     path: string,
     contents: string,
     expected: ExpectedDocumentVersion,
+    options?: SaveDocumentOptions,
   ) => Promise<SaveDocumentResult>
   /** Reads a user-picked custom CSS file (Rust `read_custom_css`). */
   readCustomCss?: (path: string) => Promise<string>
@@ -256,7 +264,8 @@ export interface DesktopServices {
   appBuildDate?: () => Promise<string>
   /** Opens a fresh editor window (label assigned by Rust); optional paths open on mount. */
   createNewWindow?: (initialPaths?: string[]) => Promise<void>
-  allowDocumentAssets: (path: string) => Promise<void>
+  allowDocumentAssets: (path: string) => Promise<string | void>
+  revokeDocumentAssets?: (documentPath: string, activePaths: readonly string[]) => Promise<void>
   allowWorkspaceDir?: (path: string) => Promise<void>
   listDir?: (path: string) => Promise<TreeEntry[]>
   searchMarkdown?: (root: string, query: string, caseSensitive?: boolean) => Promise<SearchResponse>
@@ -386,8 +395,13 @@ export const defaultServices: DesktopServices = {
       onChunk: channel,
     })
   },
-  saveDocument: (path, contents, expected) =>
-    invokeDocument<SaveDocumentResult>("save_document", { path, contents, expected }),
+  saveDocument: (path, contents, expected, options) =>
+    invokeDocument<SaveDocumentResult>(
+      "save_document",
+      options?.retainGrant === false
+        ? { path, contents, expected, retainGrant: false }
+        : { path, contents, expected },
+    ),
   readCustomCss: (path) => invoke<string>("read_custom_css", { path }),
   writeExportedHtml: async (path, contents) => {
     await invoke("write_exported_html", { path, contents })
@@ -517,8 +531,10 @@ export const defaultServices: DesktopServices = {
   createNewWindow: async initialPaths => {
     await invoke("create_editor_window", { initialPaths })
   },
-  allowDocumentAssets: async (path) => {
-    await invoke("allow_document_assets", { documentPath: path })
+  allowDocumentAssets: (path) =>
+    invoke<string>("allow_document_assets", { documentPath: path }),
+  revokeDocumentAssets: async (documentPath, activePaths) => {
+    await invoke("revoke_document_assets", { documentPath, activePaths })
   },
   allowWorkspaceDir: async (path) => {
     await invoke("allow_workspace_dir", { path })

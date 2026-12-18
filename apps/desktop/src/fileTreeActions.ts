@@ -21,10 +21,18 @@ import {
   findTabByPath,
   parentDir,
   pathWithinDir,
+  replaceTabSession,
+  revokeDocumentAssetsIfClosed,
   samePath,
   type Workspace,
 } from "./workspace"
-import { recoveryKey, retargetSessionPath, sessionDirty, sessionPath } from "./session"
+import {
+  recoveryKey,
+  retargetSessionPath,
+  sessionDirty,
+  sessionPath,
+  withSessionAssetToken,
+} from "./session"
 
 export interface FileTreeHost {
   readonly services: DesktopServices
@@ -48,6 +56,7 @@ export interface FileTreeHost {
   isMounted(): boolean
   setPendingFocus(): void
   openPath(path: string, inNewTab?: boolean): Promise<void>
+  readonly refreshTabImages?: (tabId: number) => void
   /** 跨渲染可变协调状态（App refs）：错误签名去重、轮询 in-flight、
    * 在途列举目录。工厂每渲染重建，这些状态必须住在宿主 refs 里，
    * 否则重渲染即重置，去重与并发防护全部失效。 */
@@ -309,6 +318,12 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
     await clearRecoveryRecord(services, oldKey)
   }
 
+  function sameParentDir(a: string, b: string): boolean {
+    const dirA = parentDir(a)
+    const dirB = parentDir(b)
+    return dirA !== null && dirB !== null && samePath(dirA, dirB)
+  }
+
   function retargetOpenTabs(from: string, to: string, isDir: boolean): void {
     const previousTabs = host.getWorkspace().tabs
     const nextTabs = previousTabs.map(tab => {
@@ -321,25 +336,62 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
       return tab
     })
     if (nextTabs.every((tab, index) => tab === previousTabs[index])) return
-    host.commitWorkspace({ ...host.getWorkspace(), tabs: nextTabs })
+    const nextWorkspace = { ...host.getWorkspace(), tabs: nextTabs }
+    host.commitWorkspace(nextWorkspace)
+
+    const oldPathsToRevoke: string[] = []
+    const tabsNeedingFreshToken = new Map<string, number[]>()
+
     previousTabs.forEach((tab, index) => {
-      const next = nextTabs[index]
+      const next = nextTabs[index]!
       if (tab === next) return
+      const oldPath = sessionPath(tab)
+      const nextPath = sessionPath(next)
+      if (oldPath !== null) oldPathsToRevoke.push(oldPath)
       const oldKey = recoveryKey(tab)
       if (oldKey !== recoveryKey(next)) {
         void migrateRecovery(next.id, oldKey).catch(error => {
           host.reportError(errorMessage(host.t("error.renameSyncFailed"), error))
         })
       }
+      host.refreshTabImages?.(next.id)
+      if (
+        next.persistence.kind === "file"
+        && oldPath !== null
+        && nextPath !== null
+        && !sameParentDir(oldPath, nextPath)
+      ) {
+        const list = tabsNeedingFreshToken.get(nextPath) ?? []
+        list.push(next.id)
+        tabsNeedingFreshToken.set(nextPath, list)
+      }
     })
-    const affectedPaths = nextTabs
-      .map(tab => sessionPath(tab))
-      .filter((path): path is string => path !== null)
-      .filter(path => samePath(path, to) || (isDir && pathWithinDir(path, to)))
-    for (const path of new Set(affectedPaths)) {
-      void services.allowDocumentAssets(path).catch(error => {
-        host.reportError(errorMessage(host.t("error.renameSyncFailed"), error))
-      })
+
+    for (const oldPath of oldPathsToRevoke) {
+      revokeDocumentAssetsIfClosed(services.revokeDocumentAssets, oldPath, host.getWorkspace())
+    }
+
+    for (const [path, tabIds] of tabsNeedingFreshToken) {
+      void services.allowDocumentAssets(path).then(
+        token => {
+          const normalized = typeof token === "string" && token.length > 0 ? token : null
+          for (const tabId of tabIds) {
+            const liveTab = host.getWorkspace().tabs.find(item => item.id === tabId)
+            const livePath = liveTab ? sessionPath(liveTab) : null
+            if (!liveTab || !livePath || !samePath(livePath, path)) continue
+            if (normalized !== null) {
+              const updated = withSessionAssetToken(liveTab, normalized)
+              if (updated !== liveTab) {
+                host.commitWorkspace(replaceTabSession(host.getWorkspace(), updated))
+              }
+            }
+            host.refreshTabImages?.(tabId)
+          }
+        },
+        error => {
+          host.reportError(errorMessage(host.t("error.renameSyncFailed"), error))
+        },
+      )
     }
   }
 

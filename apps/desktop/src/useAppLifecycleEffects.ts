@@ -134,6 +134,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
           ensureDraftTarget: host.tabs.loadDraftTarget,
           adoptRecovery: host.adoptRecovery,
           syncDoc: views.syncDoc,
+          ensureTabAssetToken: (tabId, path) => views.ensureTabAssetToken(tabId, path),
           onSettingsLoadFailed: () => { settingsLoadedOk = false },
         }
         const loadSettings = async (): Promise<UserSettings> => {

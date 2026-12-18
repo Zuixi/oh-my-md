@@ -583,3 +583,19 @@ fn search_and_quick_open_skip_extensionless_files_named_like_markdown_extensions
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn workspace_relative_sort_key_orders_nested_paths_monotonically_across_verbatim_roots() {
+    let win_verbatim_root = Path::new(r"\\?\C:\Users\Dev\workspace");
+    let short_late = win_verbatim_root.join("z_last").join("short.md");
+    let long_early = win_verbatim_root
+        .join("00_first")
+        .join("a".repeat(220))
+        .join("deep.md");
+    let key_early = workspace_relative_sort_key(win_verbatim_root, &long_early);
+    let key_late = workspace_relative_sort_key(win_verbatim_root, &short_late);
+    assert!(
+        key_early < key_late,
+        "workspace-relative sort key must order 00_first/... before z_last/... even past 260 chars: {key_early} vs {key_late}"
+    );
+}

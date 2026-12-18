@@ -4,7 +4,9 @@ import {
   createSession, openSession, recoveryKey, sessionDirty, sessionPath,
   type EditorSession,
 } from "./session"
-import { addTab, baseName, findTabByPath, type Workspace } from "./workspace"
+import {
+  addTab, baseName, findTabByPath, revokeDocumentAssetsIfClosed, type Workspace,
+} from "./workspace"
 import {
   errorMessage, toDocumentCommandError,
   type DesktopServices, type DiskSnapshot,
@@ -176,6 +178,7 @@ export function createDocumentOpen(host: DocumentOpenHost): DocumentOpen {
         docText: assembler.finish(),
         version: stream.version,
         stats: stream.stats,
+        assetToken: stream.assetToken ?? null,
       }
     } catch {
       host.setOpeningProgress(null)
@@ -229,9 +232,6 @@ export function createDocumentOpen(host: DocumentOpenHost): DocumentOpen {
       const { contents, docText } = snapshot
       const byteLength = snapshot.stats?.byteLength
       const lineCount = docText?.lines ?? snapshot.stats?.lineCount
-      await services.allowDocumentAssets(nextPath)
-      // allowDocumentAssets 是提交前最后一个真实 await：删除可能恰在其间完成并
-      // 登记，此处自检覆盖两条提交路径（新 tab 与替换当前 tab）。
       if (invalidatedOpenPaths.delete(nextPath)) return
       host.revealFolder(nextPath)
       void host.expandToPath(nextPath)
@@ -249,12 +249,17 @@ export function createDocumentOpen(host: DocumentOpenHost): DocumentOpen {
         void services.clearRecovery?.(recoveryKey(tab))
         return
       }
-      // 替换当前 tab：档位与字节数随新文档重置，避免沿用旧档残留。
-      const activeId = host.getActiveSession().id
+      // Replacing the active tab resets its scale tier and byte counts for the new document.
+      const activeBefore = host.getActiveSession()
+      const previousPath = sessionPath(activeBefore)
+      const activeId = activeBefore.id
       documentScaleRegistry.setBytes(activeId, byteLength)
       documentScaleRegistry.setLines(activeId, lineCount)
       documentScaleRegistry.setReadOnly(activeId, tier === "readonly")
-      if (!host.resetTabDocument(openSession(host.getActiveSession(), snapshot), contents, docText)) return
+      if (!host.resetTabDocument(openSession(activeBefore, snapshot), contents, docText)) return
+      if (previousPath !== null) {
+        revokeDocumentAssetsIfClosed(services.revokeDocumentAssets, previousPath, host.getWorkspace())
+      }
       void services.clearRecovery?.(recoveryKey(host.getActiveSession()))
     } finally {
       openInFlight.delete(nextPath)

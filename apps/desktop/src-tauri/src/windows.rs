@@ -51,6 +51,7 @@ pub struct WindowRegistry {
 
 impl WindowRegistry {
     pub fn register(&mut self, label: &str) {
+        crate::auth_scope::revive_window(label);
         if self.labels.iter().any(|l| l == label) {
             return;
         }
@@ -220,10 +221,11 @@ static PENDING_OPEN_FILES: LazyLock<Mutex<HashMap<String, Vec<String>>>> =
 /// here until drained. Bounded per window and de-duplicated per window, so
 /// a burst of repeats cannot evict distinct files.
 pub(crate) fn queue_open_file(label: &str, path: &str) {
+    let clean = crate::auth_scope::simplify_path_str(path);
     let mut pending = PENDING_OPEN_FILES.lock().unwrap_or_else(|e| e.into_inner());
     let queue = pending.entry(label.to_string()).or_default();
-    if !queue.iter().any(|p| p == path) && queue.len() < MAX_PENDING_OPEN_FILES {
-        queue.push(path.to_string());
+    if !queue.iter().any(|p| p == &clean) && queue.len() < MAX_PENDING_OPEN_FILES {
+        queue.push(clean);
     }
 }
 
@@ -273,14 +275,14 @@ fn meta_from_payload(payload_json: &str) -> WindowMeta {
             .map(|paths| {
                 paths
                     .iter()
-                    .filter_map(|path| path.as_str().map(str::to_string))
+                    .filter_map(|path| path.as_str().map(crate::auth_scope::simplify_path_str))
                     .collect()
             })
             .unwrap_or_default(),
         folder: value
             .get("folder")
             .and_then(|folder| folder.as_str())
-            .map(str::to_string),
+            .map(crate::auth_scope::simplify_path_str),
     }
 }
 
@@ -353,6 +355,8 @@ fn build_editor_window<R: tauri::Runtime>(
     label: &str,
     opts: &CreateWindowOptions,
 ) -> tauri::Result<()> {
+    app.state::<crate::asset_protocol::AssetTokenRegistry>()
+        .revive_window(label);
     let theme = resolve_window_theme(opts.theme, || {
         crate::startup_window_theme(&crate::workspace::get_settings().unwrap_or_default())
     });
@@ -559,6 +563,8 @@ fn decide_ensure_window(
 /// joins that window's queue instead of spawning a second window; with no live
 /// or pending window at all, a new window is spawned carrying the file.
 pub fn route_open_file(app: &tauri::AppHandle, path: &str) {
+    let clean = crate::auth_scope::simplify_path_str(path);
+    let path = clean.as_str();
     let decision = {
         let registry = app.state::<Mutex<WindowRegistry>>();
         let guard = registry.lock().unwrap_or_else(|e| e.into_inner());
@@ -654,12 +660,8 @@ pub(crate) fn resolve_open_arg(raw_arg: &str, cwd: Option<&str>) -> Option<Strin
     if !crate::documents::is_markdown_path(&resolved) {
         return None;
     }
-    Some(
-        std::fs::canonicalize(&resolved)
-            .unwrap_or(resolved)
-            .to_string_lossy()
-            .into_owned(),
-    )
+    let canonical = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+    Some(crate::auth_scope::display_path_string(&canonical))
 }
 
 #[cfg(test)]

@@ -1,10 +1,11 @@
 use crate::auth_scope::AccessMode;
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 mod coordinator;
 mod save;
+mod stream;
 mod version_cache;
 
 pub(crate) use coordinator::resolve_path_key;
@@ -16,12 +17,15 @@ pub(crate) use save::{
     maybe_sweep_parent_with, probe_disk_version, sync_parent, DiskVersionProbe, VerifiedDiskState,
     VersionCheck,
 };
+#[cfg(test)]
+pub(crate) use stream::read_document_streaming_blocking;
+pub(crate) use stream::{count_lines, read_document_streaming_with_cache};
 pub use version_cache::DocumentVersionCache;
 pub(crate) use version_cache::{read_document_version_cached, stat_cache_key};
 // `documents/tests.rs` exercises the keying rule directly, so the pure pieces
 // stay reachable through this module exactly as they were before the split.
 #[cfg(test)]
-pub(crate) use version_cache::{version_stat_matches, CachedVersionStat};
+pub(crate) use version_cache::CachedVersionStat;
 
 const FINGERPRINT_PREFIX: &str = "v1:";
 
@@ -50,6 +54,8 @@ pub enum DiskSnapshot {
         contents: String,
         version: DocumentVersion,
         stats: DocumentFileStats,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asset_token: Option<String>,
     },
 }
 
@@ -60,6 +66,8 @@ pub struct ExistingDiskSnapshot {
     pub contents: String,
     pub version: DocumentVersion,
     pub stats: DocumentFileStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_token: Option<String>,
 }
 
 /// Metadata-only probe (Spec 05b): lets the frontend tier its open policy
@@ -76,8 +84,8 @@ pub enum DocumentStat {
     },
 }
 
-/// Spec 05b LARGE 档流式打开：内容按块经 Channel 推送，invoke 只回元数据。
-/// 单块大小是 Rust→前端负载整形参数，不与 TS 侧共享契约。
+/// Streaming open chunk size for the LARGE tier: content is pushed over a
+/// Tauri Channel in chunks while the invoke response carries metadata only.
 pub const OPEN_CHUNK_BYTES: usize = 512 * 1024;
 
 /// Files at or above this UTF-8 byte size open read-only; must match
@@ -103,6 +111,8 @@ pub enum DocumentOpenStream {
         requested_path: String,
         version: DocumentVersion,
         stats: DocumentFileStats,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asset_token: Option<String>,
     },
 }
 
@@ -123,9 +133,12 @@ pub enum SaveDurability {
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum SaveDocumentResult {
+    #[serde(rename_all = "camelCase")]
     Saved {
         version: DocumentVersion,
         durability: SaveDurability,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asset_token: Option<String>,
     },
     ContentConflict {
         disk: ExistingDiskSnapshot,
@@ -223,32 +236,6 @@ pub(crate) fn fingerprint(bytes: &[u8]) -> String {
     format!("{FINGERPRINT_PREFIX}{}", blake3::hash(bytes).to_hex())
 }
 
-/// Line separator count matching CM's `DefaultSplit` (`/\r\n?|\n/`): every `\n`
-/// is a separator and so is a lone `\r` (not followed by `\n`). `pending_cr`
-/// carries a chunk-trailing `\r` across streaming chunk boundaries.
-fn count_line_separators(bytes: &[u8], pending_cr: bool) -> (u64, bool) {
-    let mut separators = 0u64;
-    let mut pending_cr = pending_cr;
-    for &byte in bytes {
-        match byte {
-            b'\r' => {
-                separators += 1;
-                pending_cr = true;
-            }
-            b'\n' if pending_cr => pending_cr = false,
-            b'\n' => separators += 1,
-            _ => pending_cr = false,
-        }
-    }
-    (separators, pending_cr)
-}
-
-/// Line count with the same convention as CM's `doc.lines` (empty text = 1).
-/// Same pass as the fingerprint read, so stats add no IO.
-pub(crate) fn count_lines(bytes: &[u8]) -> u64 {
-    count_line_separators(bytes, false).0 + 1
-}
-
 pub(crate) fn validate_requested(path: &str) -> Result<PathBuf, DocumentError> {
     let path_buf = PathBuf::from(path);
     if !path_buf.is_absolute() {
@@ -320,6 +307,7 @@ fn probe_disk_with_cache(
                     contents,
                     version,
                     stats,
+                    asset_token: None,
                 },
                 node_is_symlink,
             })
@@ -336,8 +324,8 @@ pub(crate) fn read_document_with_cache(
     path: &str,
     version_cache: Option<&DocumentVersionCache>,
 ) -> Result<DiskSnapshot, DocumentError> {
-    let requested_path = path.to_owned();
     let path_buf = validate_requested(path)?;
+    let requested_path = crate::auth_scope::display_path_string(&path_buf);
     match probe_disk_with_cache(&path_buf, version_cache)? {
         DiskProbe::Missing => Ok(DiskSnapshot::Missing { requested_path }),
         DiskProbe::DanglingSymlink => Err(read_failed("symbolic link target is missing")),
@@ -346,13 +334,14 @@ pub(crate) fn read_document_with_cache(
             contents: snapshot.contents,
             version: snapshot.version,
             stats: snapshot.stats,
+            asset_token: None,
         }),
     }
 }
 
 fn stat_document_blocking(path: &str) -> Result<DocumentStat, DocumentError> {
-    let requested_path = path.to_owned();
     let path_buf = validate_requested(path)?;
+    let requested_path = crate::auth_scope::display_path_string(&path_buf);
     // Parity with probe_disk_raw: missing nodes and dangling symlinks report Missing.
     let target = match resolve_document_target(&path_buf)? {
         ResolvedTarget::Missing | ResolvedTarget::DanglingSymlink => {
@@ -384,14 +373,15 @@ where
     }
 }
 
-/// A successful read/save extends the calling window's version-history scope to
-/// that exact document file. Standalone files (opened outside any workspace
-/// folder) then get snapshots too, while arbitrary paths stay unauthorized.
-fn authorize_opened_document(window_label: &str, requested: &str, resolved: &str) {
+/// A successful read/save extends the calling window's standalone file scope
+/// when the document lies outside authorized workspace roots, so standalone
+/// files get snapshots and live asset scope without leaving leftover entries in
+/// `auth.files` for workspace-covered documents.
+pub(crate) fn authorize_opened_document(window_label: &str, requested: &str, resolved: &str) {
     let paths = [Some(requested), (resolved != requested).then_some(resolved)];
     for path in paths.into_iter().flatten() {
         if let Err(error) =
-            crate::auth_scope::authorize_document_file(window_label, Path::new(path))
+            crate::auth_scope::authorize_standalone_document_file(window_label, Path::new(path))
         {
             log::warn!("document authorization failed: {error}");
         }
@@ -464,16 +454,29 @@ fn finish_opened_document(
 #[tauri::command]
 pub async fn read_document(
     version_cache: tauri::State<'_, DocumentVersionCache>,
+    asset_tokens: tauri::State<'_, crate::asset_protocol::AssetTokenRegistry>,
     window: tauri::WebviewWindow,
     path: String,
 ) -> Result<DiskSnapshot, DocumentError> {
     let label = window.label().to_owned();
     let version_cache = version_cache.inner().clone();
+    let asset_tokens = asset_tokens.inner().clone();
     spawn_blocking_document(move || {
         authorize_document_ipc(&label, &path)?;
-        let snapshot = read_document_with_cache(&path, Some(&version_cache))?;
-        if let DiskSnapshot::Existing { version, stats, .. } = &snapshot {
+        let mut snapshot = read_document_with_cache(&path, Some(&version_cache))?;
+        if let DiskSnapshot::Existing {
+            version,
+            stats,
+            asset_token,
+            ..
+        } = &mut snapshot
+        {
             finish_opened_document(&label, &path, version, stats);
+            *asset_token = crate::asset_protocol::grant_for_resolved_document(
+                &asset_tokens,
+                &label,
+                Path::new(&version.resolved_path),
+            );
         }
         Ok(snapshot)
     })
@@ -507,15 +510,17 @@ pub async fn stat_document(
 #[tauri::command]
 pub async fn read_document_streaming(
     version_cache: tauri::State<'_, DocumentVersionCache>,
+    asset_tokens: tauri::State<'_, crate::asset_protocol::AssetTokenRegistry>,
     window: tauri::WebviewWindow,
     path: String,
     on_chunk: tauri::ipc::Channel<OpenStreamEvent>,
 ) -> Result<DocumentOpenStream, DocumentError> {
     let label = window.label().to_owned();
     let version_cache = version_cache.inner().clone();
+    let asset_tokens = asset_tokens.inner().clone();
     spawn_blocking_document(move || {
         authorize_document_ipc(&label, &path)?;
-        let opened = read_document_streaming_with_cache(
+        let mut opened = read_document_streaming_with_cache(
             &path,
             OPEN_CHUNK_BYTES,
             &|event| {
@@ -523,119 +528,23 @@ pub async fn read_document_streaming(
             },
             Some(&version_cache),
         )?;
-        if let DocumentOpenStream::Existing { version, stats, .. } = &opened {
+        if let DocumentOpenStream::Existing {
+            version,
+            stats,
+            asset_token,
+            ..
+        } = &mut opened
+        {
             finish_opened_document(&label, &path, version, stats);
+            *asset_token = crate::asset_protocol::grant_for_resolved_document(
+                &asset_tokens,
+                &label,
+                Path::new(&version.resolved_path),
+            );
         }
         Ok(opened)
     })
     .await
-}
-
-#[cfg(test)]
-pub(crate) fn read_document_streaming_blocking(
-    path: &str,
-    chunk_size: usize,
-    on_event: &dyn Fn(OpenStreamEvent),
-) -> Result<DocumentOpenStream, DocumentError> {
-    read_document_streaming_with_cache(path, chunk_size, on_event, None)
-}
-
-pub(crate) fn read_document_streaming_with_cache(
-    path: &str,
-    chunk_size: usize,
-    on_event: &dyn Fn(OpenStreamEvent),
-    version_cache: Option<&DocumentVersionCache>,
-) -> Result<DocumentOpenStream, DocumentError> {
-    let requested_path = path.to_owned();
-    let path_buf = validate_requested(path)?;
-    let resolved = match resolve_document_target(&path_buf)? {
-        ResolvedTarget::Missing => {
-            if let Some(cache) = version_cache {
-                cache.evict(&path_buf);
-            }
-            return Ok(DocumentOpenStream::Missing { requested_path });
-        }
-        ResolvedTarget::DanglingSymlink => {
-            return Err(read_failed("symbolic link target is missing"))
-        }
-        ResolvedTarget::Existing { resolved, .. } => resolved,
-    };
-    let resolved_path = path_to_string(&resolved)?;
-    let (mut file, file_metadata) = open_regular_document(&resolved, &path_buf)?;
-    let pre_stat = stat_cache_key(&file_metadata);
-    let byte_length = file_metadata.len();
-
-    let mut hasher = blake3::Hasher::new();
-    let mut newline_count: u64 = 0;
-    // Chunk-trailing `\r` whose separator decision (lone vs `\r\n`) belongs to
-    // the next chunk's first byte.
-    let mut cr_pending = false;
-    let mut bytes_read: u64 = 0;
-    let mut carry: Vec<u8> = Vec::new();
-    let mut index: u64 = 0;
-    let mut buf = vec![0u8; chunk_size.max(1)];
-    loop {
-        let read = file
-            .read(&mut buf)
-            .map_err(|error| map_read_io_error(&path_buf, error))?;
-        if read == 0 {
-            break;
-        }
-        let bytes = &buf[..read];
-        hasher.update(bytes);
-        let (separators, pending) = count_line_separators(bytes, cr_pending);
-        newline_count += separators;
-        cr_pending = pending;
-        bytes_read += read as u64;
-        carry.extend_from_slice(bytes);
-        // 回退到 UTF-8 字符边界：块尾落在多字节序列中间时把残缺序列留给
-        // 下一块。先跳过尾部 continuation 字节；若随后停在前导字节上，它的
-        // continuation 已被排除，前导也必须一并扣留（宁可多留一字节到下块）。
-        let mut send_len = carry.len();
-        while send_len > 0 && carry[send_len - 1] & 0b1100_0000 == 0b1000_0000 {
-            send_len -= 1;
-        }
-        if send_len > 0 && carry[send_len - 1] & 0b1100_0000 == 0b1100_0000 {
-            send_len -= 1;
-        }
-        if send_len == 0 {
-            continue;
-        }
-        let text = match std::str::from_utf8(&carry[..send_len]) {
-            Ok(text) => text.to_owned(),
-            Err(_) => return Err(not_utf8("document bytes are not valid UTF-8")),
-        };
-        carry.drain(..send_len);
-        on_event(OpenStreamEvent::Chunk { index, text });
-        index += 1;
-        on_event(OpenStreamEvent::Progress {
-            bytes_read,
-            byte_length,
-        });
-    }
-    if !carry.is_empty() {
-        let text = match std::str::from_utf8(&carry) {
-            Ok(text) => text.to_owned(),
-            Err(_) => return Err(not_utf8("document bytes are not valid UTF-8")),
-        };
-        on_event(OpenStreamEvent::Chunk { index, text });
-    }
-    let version = DocumentVersion {
-        resolved_path,
-        fingerprint: format!("{FINGERPRINT_PREFIX}{}", hasher.finalize().to_hex()),
-    };
-    if let Some(cache) = version_cache {
-        cache.prime_if_consistent(&path_buf, &resolved, pre_stat, bytes_read, &version);
-    }
-    let stats = DocumentFileStats {
-        byte_length: bytes_read,
-        line_count: newline_count + 1,
-    };
-    Ok(DocumentOpenStream::Existing {
-        requested_path,
-        version,
-        stats,
-    })
 }
 
 #[tauri::command]
@@ -653,29 +562,46 @@ pub async fn read_document_version(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn save_document(
     coordinator: tauri::State<'_, DocumentCoordinator>,
     version_cache: tauri::State<'_, DocumentVersionCache>,
+    asset_tokens: tauri::State<'_, crate::asset_protocol::AssetTokenRegistry>,
     window: tauri::WebviewWindow,
     path: String,
     contents: String,
     expected: ExpectedDocumentVersion,
+    retain_grant: Option<bool>,
 ) -> Result<SaveDocumentResult, DocumentError> {
     let label = window.label().to_owned();
     let coordinator = coordinator.inner().clone();
     let version_cache = version_cache.inner().clone();
+    let asset_tokens = asset_tokens.inner().clone();
+    let keep_grant = retain_grant.unwrap_or(true);
     spawn_blocking_document(move || {
         authorize_document_write_ipc(&label, &path)?;
-        let saved = guarded_save_with_cache(
+        let mut saved = guarded_save_with_cache(
             &coordinator,
             Some(&version_cache),
             &path,
             &contents,
             &expected,
         )?;
-        if let SaveDocumentResult::Saved { version, .. } = &saved {
-            authorize_opened_document(&label, &path, &version.resolved_path);
+        if keep_grant {
+            if let SaveDocumentResult::Saved {
+                version,
+                asset_token,
+                ..
+            } = &mut saved
+            {
+                authorize_opened_document(&label, &path, &version.resolved_path);
+                *asset_token = crate::asset_protocol::grant_for_resolved_document(
+                    &asset_tokens,
+                    &label,
+                    Path::new(&version.resolved_path),
+                );
+            }
         }
         Ok(saved)
     })
@@ -683,7 +609,7 @@ pub async fn save_document(
 }
 
 fn probe_disk_raw(path: &Path) -> Result<RawDiskProbe, DocumentError> {
-    let requested_path = path_to_string(path)?;
+    let requested_path = normalized_path_string(path)?;
     let (resolved, node_is_symlink) = match resolve_document_target(path)? {
         ResolvedTarget::Missing => return Ok(RawDiskProbe::Missing),
         ResolvedTarget::DanglingSymlink => return Ok(RawDiskProbe::DanglingSymlink),
@@ -692,7 +618,7 @@ fn probe_disk_raw(path: &Path) -> Result<RawDiskProbe, DocumentError> {
             node_is_symlink,
         } => (resolved, node_is_symlink),
     };
-    let resolved_path = path_to_string(&resolved)?;
+    let resolved_path = normalized_path_string(&resolved)?;
     let (mut file, pre_metadata) = open_regular_document(&resolved, path)?;
     let pre_stat = stat_cache_key(&pre_metadata);
     let bytes = crate::scoped_io::read_all_fallible(&mut file, pre_metadata.len())
@@ -732,10 +658,11 @@ fn open_regular_document(
     })
 }
 
-fn path_to_string(path: &Path) -> Result<String, DocumentError> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| invalid_path("document path is not valid UTF-8"))
+pub(super) fn normalized_path_string(path: &Path) -> Result<String, DocumentError> {
+    if path.to_str().is_none() {
+        return Err(invalid_path("document path is not valid UTF-8"));
+    }
+    Ok(crate::auth_scope::display_path_string(path))
 }
 
 fn invalid_path(message: &str) -> DocumentError {

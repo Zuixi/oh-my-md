@@ -346,17 +346,14 @@ describe("desktop editor lifecycle", () => {
     expect(editorStatus(null)).toEqual({ cursor: "1:1", head: 0, mode: "live" })
   })
 
-  it("resolves a relative image from the first state of an opened document", () => {
-    const convert = vi.fn((path: string) => `asset://${path}`)
-    const resolve = makeImageResolver(
-      () => "/notes/opened/document.md",
-      convert,
-    )
-
-    expect(resolve("assets/photo.png")).toBe(
-      "asset:///notes/opened/assets/photo.png",
-    )
-    expect(convert).toHaveBeenCalledWith("/notes/opened/assets/photo.png")
+  it("resolves a relative image via omdasset token and leaves untokenized paths unresolved", () => {
+    const convert = vi.fn((path: string, protocol = "asset") => `${protocol}://${path}`)
+    const resolveWithToken = makeImageResolver(() => "/notes/opened/document.md", convert, () => "0123456789abcdef0123456789abcdef")
+    expect(resolveWithToken("assets/photo.png")).toBe("omdasset://0123456789abcdef0123456789abcdef?src=assets%2Fphoto.png")
+    convert.mockClear()
+    const resolveWithoutToken = makeImageResolver(() => "/notes/opened/document.md", convert, () => null)
+    expect(resolveWithoutToken("assets/photo.png")).toBe("assets/photo.png")
+    expect(convert).not.toHaveBeenCalled()
   })
 
   it("sets spellcheck on the content element", () => {

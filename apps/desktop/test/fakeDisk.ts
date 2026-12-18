@@ -28,6 +28,22 @@ export function versionFor(path: string, contents: string): DocumentVersion {
   return { resolvedPath: path, fingerprint: fakeFingerprint(contents) }
 }
 
+export function assetTokenFor(path: string): string {
+  const normalized = path.replace(/\\/g, "/")
+  const slash = normalized.lastIndexOf("/")
+  const dir = slash > 0 ? normalized.slice(0, slash) : "/"
+  let h1 = 0x811c9dc5
+  let h2 = 5381
+  for (let i = 0; i < dir.length; i++) {
+    const code = dir.charCodeAt(i)
+    h1 = Math.imul(h1 ^ code, 0x01000193)
+    h2 = (Math.imul(h2, 33) ^ code) >>> 0
+  }
+  const lane1 = (h1 >>> 0).toString(16).padStart(8, "0")
+  const lane2 = (h2 >>> 0).toString(16).padStart(8, "0")
+  return `${lane1}${lane2}${lane1}${lane2}`
+}
+
 export interface FakeDisk {
   readonly readDocument: (path: string) => DiskSnapshot
   readonly readDocumentVersion: (path: string) => ExpectedDocumentVersion
@@ -58,6 +74,7 @@ export function makeFakeDisk(): FakeDisk {
             byteLength: contents.length,
             lineCount: contents ? contents.split("\n").length : 1,
           },
+          assetToken: assetTokenFor(path),
         }
   }
 
@@ -78,7 +95,12 @@ export function makeFakeDisk(): FakeDisk {
     if (expected.kind === "missing") {
       if (current === undefined) {
         files.set(path, contents)
-        return { status: "saved", version: versionFor(path, contents), durability: "durable" }
+        return {
+          status: "saved",
+          version: versionFor(path, contents),
+          durability: "durable",
+          assetToken: assetTokenFor(path),
+        }
       }
       return {
         status: "createdConflict",
@@ -98,7 +120,12 @@ export function makeFakeDisk(): FakeDisk {
       }
     }
     files.set(path, contents)
-    return { status: "saved", version: versionFor(path, contents), durability: "durable" }
+    return {
+      status: "saved",
+      version: versionFor(path, contents),
+      durability: "durable",
+      assetToken: assetTokenFor(path),
+    }
   }
 
   function disk(path: string): DiskFixture {

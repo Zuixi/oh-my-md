@@ -412,6 +412,7 @@ function harnessServices(context: HarnessContext): HarnessServices {
       fakeDisk.seed(path, contents)
     }),
     allowDocumentAssets: vi.fn(async () => undefined),
+    revokeDocumentAssets: vi.fn(async () => undefined),
     allowWorkspaceDir: vi.fn(async () => undefined),
     createMarkdown: vi.fn(async (dir: string, name: string) => `${dir.replace(/\/$/, "")}/${name}`),
     createDir: vi.fn(async (dir: string, name: string) => `${dir.replace(/\/$/, "")}/${name}`),
@@ -519,7 +520,10 @@ async function requestOpen(
   vi.mocked(context.services.pickOpenPath).mockResolvedValueOnce(path)
   fireEvent.keyDown(window, { key: "o", metaKey: true })
   await waitFor(() => {
-    expect(context.services.allowDocumentAssets).toHaveBeenCalledWith(path)
+    const readCalled = vi.mocked(context.services.readDocument).mock.calls.some(([p]) => p === path)
+    const streamMock = context.services.readDocumentStreaming
+    const streamCalled = streamMock ? vi.mocked(streamMock).mock.calls.some(([p]) => p === path) : false
+    expect(readCalled || streamCalled).toBe(true)
   })
   await settle()
 }

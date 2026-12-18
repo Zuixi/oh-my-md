@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::auth_scope::{
     assert_dir_authorized, assert_workspace_entry_mutable, canonical_parent_and_name,
-    has_markdown_extension, reject_traversal,
+    display_path_string, has_markdown_extension, reject_traversal,
 };
 
 mod recovery;
@@ -178,7 +178,7 @@ pub fn create_markdown(
         .create_new(true)
         .open(&target)
         .map_err(|e| e.to_string())?;
-    Ok(target.to_string_lossy().into_owned())
+    Ok(display_path_string(&target))
 }
 
 pub fn create_dir(
@@ -193,7 +193,7 @@ pub fn create_dir(
         return Err("path already exists".into());
     }
     fs::create_dir(&target).map_err(|e| e.to_string())?;
-    Ok(target.to_string_lossy().into_owned())
+    Ok(display_path_string(&target))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -314,7 +314,7 @@ pub fn rename_path(
     let source = entry.target;
     let target = parent.join(to_name);
     if source == target {
-        return Ok(source.to_string_lossy().into_owned());
+        return Ok(display_path_string(&source));
     }
     if let Err(error) = rename_no_replace(&source, &target) {
         if !same_entry_case_change(&source, &target)? {
@@ -322,7 +322,7 @@ pub fn rename_path(
         }
         rename_case_only(&source, &target)?;
     }
-    Ok(target.to_string_lossy().into_owned())
+    Ok(display_path_string(&target))
 }
 
 pub fn delete_path(path: String, window_label: Option<String>) -> Result<(), String> {
@@ -361,7 +361,7 @@ pub(crate) fn list_dir_sync(
         }
         entries.push(DirEntry {
             name,
-            path: entry.path().to_string_lossy().into_owned(),
+            path: display_path_string(&entry.path()),
             is_dir,
         });
     }
@@ -392,10 +392,7 @@ mod tests {
     }
 
     fn canonical_string(path: &Path) -> String {
-        fs::canonicalize(path)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()
+        display_path_string(&fs::canonicalize(path).unwrap())
     }
 
     #[test]
@@ -511,7 +508,7 @@ mod tests {
             rename_path(path_string(&file), "DRAFT.md".into(), Some("test".into())).unwrap();
         assert_eq!(
             renamed,
-            path_string(&root.canonicalize().unwrap().join("DRAFT.md"))
+            display_path_string(&root.canonicalize().unwrap().join("DRAFT.md"))
         );
         assert_eq!(fs::read_to_string(&renamed).unwrap(), "hello");
         assert!(fs::read_dir(&root)

@@ -11,7 +11,7 @@ import {
 } from "./session"
 import {
   activeSession, addTab, baseName, closeTab, focusTab,
-  replaceTabSession, type Workspace,
+  replaceTabSession, revokeDocumentAssetsIfClosed, samePath, type Workspace,
 } from "./workspace"
 import { clearTabNormalization, type NormalizationByTab } from "./normalizationState"
 import { flattenDoc } from "./normalizationCoordinator"
@@ -178,7 +178,7 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       },
       // Settings may have changed while the tab held a detachedState: only
       // reused states need catching up, since fresh createEditor reads them.
-      reused => { views.syncEditorSettings?.(reused) },
+      reused => { views.syncEditorSettings?.(reused, tab.id) },
     )
     if (view) deps.applyScalePolicy(view, tabId)
     return view
@@ -201,11 +201,11 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
         deps.reportError(t("error.openFailed"))
         return
       }
-      await deps.services.allowDocumentAssets(path)
-      if (token !== open.currentRequest) return
       // The tab may have been closed while reading: do not stage a full Text
       // (or scale metadata) for a dead id — that would leak until exit.
-      if (!store.getWorkspace().tabs.some(item => item.id === lazy.id)) return
+      const currentTab = store.getWorkspace().tabs.find(item => item.id === lazy.id)
+      const currentPath = currentTab ? sessionPath(currentTab) : null
+      if (!currentTab || currentPath === null || !samePath(currentPath, path)) return
       deps.revealFolder(path)
       deps.rememberRecent(path)
       const updated = openSession(lazy, snapshot)
@@ -280,8 +280,10 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       deps.commitSaveState({ ...store.getSaveStateByTab(), [replacement.id]: initialSaveState() })
       currentWorkspace = addTab(currentWorkspace, replacement)
     }
+    const previousPath = sessionPath(tab)
     const closed = closeTab(currentWorkspace, id)
-    if (!closed.tabs.some(item => item.id === id)) {
+    const removed = !closed.tabs.some(item => item.id === id)
+    if (removed) {
       deps.commitNormalization(clearTabNormalization(store.getNormalizationByTab(), id))
       deps.commitSaveState(removeTabSaveState(store.getSaveStateByTab(), id))
       // A draft write that lands after the delete would recreate the record.
@@ -298,6 +300,9 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
       registry.destroy(id)
     }
     deps.commitWorkspace(closed)
+    if (removed) {
+      revokeDocumentAssetsIfClosed(deps.services.revokeDocumentAssets, previousPath, closed)
+    }
     const active = activeSession(closed)
     // The neighbor that slides into the closed slot may be an LRU-evicted tab or
     // a still-unloaded lazy tab; activating it blindly would leave a blank

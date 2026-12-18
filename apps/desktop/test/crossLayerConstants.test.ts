@@ -45,6 +45,8 @@ import {
   MERMAID_DISK_CACHE_MAX_ID_BYTES,
   MERMAID_DISK_CACHE_MAX_SVG_BYTES,
   MERMAID_DISK_CACHE_MAX_TOTAL_BYTES,
+  OMDASSET_TOKEN_EXPIRED,
+  OMDASSET_TOKEN_STATUS_HEADER,
   OPEN_READONLY_THRESHOLD_BYTES,
   SAFE_MODE_LINES,
   SESSION_FLUSH_EVENT,
@@ -92,6 +94,7 @@ const LOG_FIELDS_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/logging
 const EXPORT_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/export.rs"), "utf8")
 const EXPORT_HOST_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/export_host.rs"), "utf8")
 const MERMAID_CACHE_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/mermaid_cache.rs"), "utf8")
+const ASSET_PROTOCOL_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/asset_protocol.rs"), "utf8")
 const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
   .replace(/\r\n/g, "\n")
 
@@ -463,5 +466,14 @@ describe("print contract (engine ↔ export_page.rs)", () => {
       "@media print{body>h1:not(:first-child){break-before:page;page-break-before:always}}",
     )
     expect(PRINT_SETUP_TS).toContain('PAGE_BREAK_HTML = \'<div class="page-break"></div>\'')
+  })
+
+  it("matches omdasset expired-token header constants between TS and Rust", () => {
+    expect(OMDASSET_TOKEN_STATUS_HEADER).toBe(
+      rustConstString(ASSET_PROTOCOL_RS, "OMDASSET_TOKEN_STATUS_HEADER"),
+    )
+    expect(OMDASSET_TOKEN_EXPIRED).toBe(
+      rustConstString(ASSET_PROTOCOL_RS, "OMDASSET_TOKEN_EXPIRED"),
+    )
   })
 })

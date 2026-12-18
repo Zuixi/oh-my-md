@@ -49,6 +49,10 @@ pub(crate) struct CachedVersionStat {
     pub(crate) version: DocumentVersion,
 }
 
+fn cache_path_key(path: &Path) -> PathBuf {
+    PathBuf::from(crate::auth_scope::display_path_string(path))
+}
+
 impl DocumentVersionCache {
     /// Records a verified `(mtime_ns, size) -> DocumentVersion` entry,
     /// evicting the least-recently-used entry when at capacity.
@@ -59,17 +63,18 @@ impl DocumentVersionCache {
         size: u64,
         version: DocumentVersion,
     ) {
+        let key = cache_path_key(path);
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.clock = inner.clock.wrapping_add(1);
         let stamp = inner.clock;
-        if !inner.entries.contains_key(path) && inner.entries.len() >= MAX_VERSION_CACHE_ENTRIES {
+        if !inner.entries.contains_key(&key) && inner.entries.len() >= MAX_VERSION_CACHE_ENTRIES {
             if let Some(evict_key) = inner
                 .entries
                 .keys()
-                .min_by_key(|key| inner.stamps.get(*key).copied().unwrap_or(0))
+                .min_by_key(|k| inner.stamps.get(*k).copied().unwrap_or(0))
                 .cloned()
             {
                 inner.entries.remove(&evict_key);
@@ -77,14 +82,14 @@ impl DocumentVersionCache {
             }
         }
         inner.entries.insert(
-            path.to_path_buf(),
+            key.clone(),
             CachedVersionStat {
                 mtime_ns,
                 size,
                 version,
             },
         );
-        inner.stamps.insert(path.to_path_buf(), stamp);
+        inner.stamps.insert(key, stamp);
     }
 
     pub(crate) fn get_if_fresh(
@@ -93,12 +98,13 @@ impl DocumentVersionCache {
         mtime_ns: i128,
         size: u64,
     ) -> Option<DocumentVersion> {
+        let key = cache_path_key(path);
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let version = {
-            let entry = inner.entries.get(path)?;
+            let entry = inner.entries.get(&key)?;
             if !version_stat_matches(entry, mtime_ns, size) {
                 return None;
             }
@@ -106,17 +112,25 @@ impl DocumentVersionCache {
         };
         inner.clock = inner.clock.wrapping_add(1);
         let stamp = inner.clock;
-        inner.stamps.insert(path.to_path_buf(), stamp);
+        inner.stamps.insert(key, stamp);
         Some(version)
     }
 
     pub(crate) fn evict(&self, path: &Path) {
+        let key = cache_path_key(path);
+        let canonical_key = std::fs::canonicalize(path)
+            .ok()
+            .map(|canon| cache_path_key(&canon));
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.entries.remove(path);
-        inner.stamps.remove(path);
+        inner.entries.remove(&key);
+        inner.stamps.remove(&key);
+        if let Some(canon_key) = canonical_key.filter(|k| k != &key) {
+            inner.entries.remove(&canon_key);
+            inner.stamps.remove(&canon_key);
+        }
     }
 
     /// Primes the cache after a full read only when pre-read and post-read
@@ -195,7 +209,7 @@ pub(crate) fn read_document_version_cached(
         }
         Err(error) => return Err(map_read_io_error(&path_buf, error)),
     };
-    let resolved_path = path_to_string(&resolved)?;
+    let resolved_path = normalized_path_string(&resolved)?;
     let metadata =
         std::fs::metadata(&resolved).map_err(|error| map_read_io_error(&path_buf, error))?;
     require_regular_file(&metadata, &path_buf)?;
@@ -247,7 +261,7 @@ pub(crate) fn probe_version_uncached(
         hasher.update(&buf[..read]);
     }
     Ok(DocumentVersion {
-        resolved_path: resolved_path.to_owned(),
+        resolved_path: crate::auth_scope::simplify_path_str(resolved_path),
         fingerprint: format!("{FINGERPRINT_PREFIX}{}", hasher.finalize().to_hex()),
     })
 }

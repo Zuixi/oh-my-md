@@ -1,6 +1,7 @@
 import type { DocumentVersion, ExistingDiskSnapshot } from "./desktopServices"
 import { t } from "./i18n"
 import { currentWindowLabel } from "./windowScope"
+import { baseName, parentDir, samePath } from "./workspace"
 
 export type SessionPersistence =
   | { readonly kind: "untitled"; readonly savedContents: string }
@@ -9,9 +10,10 @@ export type SessionPersistence =
       readonly requestedPath: string
       readonly savedContents: string
       readonly version: DocumentVersion
+      readonly assetToken?: string | null
     }
   | {
-      /** Spec 05b 会话恢复的惰性 tab：只有路径，内容在首次激活时读取。 */
+      /** Spec 05b lazy restored tab: holds only the path until first activation reads disk. */
       readonly kind: "lazyFile"
       readonly requestedPath: string
     }
@@ -41,11 +43,18 @@ export function createFileSession(
   requestedPath: string,
   savedContents: string,
   version: DocumentVersion,
+  assetToken: string | null = null,
 ): EditorSession {
   return {
     id,
     documentId: id,
-    persistence: { kind: "file", requestedPath, savedContents, version },
+    persistence: {
+      kind: "file",
+      requestedPath,
+      savedContents,
+      version,
+      assetToken: assetToken || null,
+    },
   }
 }
 
@@ -53,6 +62,12 @@ export function sessionPath(session: EditorSession): string | null {
   return session.persistence.kind === "untitled"
     ? null
     : session.persistence.requestedPath
+}
+
+export function sessionAssetToken(session: EditorSession): string | null {
+  return session.persistence.kind === "file"
+    ? (session.persistence.assetToken || null)
+    : null
 }
 
 export function sessionSavedContents(session: EditorSession): string {
@@ -71,9 +86,7 @@ export function sessionDirty(session: EditorSession, doc: string): boolean {
 export function sessionLabel(session: EditorSession): string {
   const path = sessionPath(session)
   if (!path) return t("session.unnamed")
-  const normalized = path.replace(/\\/g, "/")
-  const name = normalized.slice(normalized.lastIndexOf("/") + 1)
-  return name || path
+  return baseName(path)
 }
 
 export function openSession(
@@ -88,6 +101,7 @@ export function openSession(
       requestedPath: snapshot.requestedPath,
       savedContents: snapshot.contents,
       version: snapshot.version,
+      assetToken: snapshot.assetToken || null,
     },
   }
 }
@@ -97,12 +111,24 @@ export function advanceDocumentIdentity(session: EditorSession): EditorSession {
   return { ...session, documentId: session.documentId + 1 }
 }
 
+function sameParentDirectory(a: string, b: string): boolean {
+  const dirA = parentDir(a)
+  const dirB = parentDir(b)
+  return dirA !== null && dirB !== null && samePath(dirA, dirB)
+}
+
 export function markSaved(
   session: EditorSession,
   requestedPath: string,
   snapshot: string,
   version: DocumentVersion,
+  assetToken?: string | null,
 ): EditorSession {
+  const inheritedToken =
+    session.persistence.kind === "file" && sameParentDirectory(session.persistence.requestedPath, requestedPath)
+      ? (session.persistence.assetToken || null)
+      : null
+  const nextAssetToken = assetToken !== undefined ? (assetToken || null) : inheritedToken
   return {
     ...session,
     persistence: {
@@ -110,6 +136,7 @@ export function markSaved(
       requestedPath,
       savedContents: snapshot,
       version,
+      assetToken: nextAssetToken,
     },
   }
 }
@@ -117,8 +144,13 @@ export function markSaved(
 export function retargetSessionPath(
   session: EditorSession,
   requestedPath: string,
+  assetToken?: string | null,
 ): EditorSession {
   if (session.persistence.kind !== "file") return session
+  const inheritedToken = sameParentDirectory(session.persistence.requestedPath, requestedPath)
+    ? (session.persistence.assetToken || null)
+    : null
+  const nextAssetToken = assetToken !== undefined ? (assetToken || null) : inheritedToken
   return {
     ...session,
     persistence: {
@@ -128,6 +160,23 @@ export function retargetSessionPath(
         ...session.persistence.version,
         resolvedPath: requestedPath,
       },
+      assetToken: nextAssetToken,
+    },
+  }
+}
+
+export function withSessionAssetToken(
+  session: EditorSession,
+  assetToken: string | null,
+): EditorSession {
+  if (session.persistence.kind !== "file") return session
+  const normalized = assetToken || null
+  if ((session.persistence.assetToken || null) === normalized) return session
+  return {
+    ...session,
+    persistence: {
+      ...session.persistence,
+      assetToken: normalized,
     },
   }
 }

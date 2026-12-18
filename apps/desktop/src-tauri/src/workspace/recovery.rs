@@ -14,6 +14,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
+use crate::auth_scope::simplify_path_str;
+
 use super::config_dir;
 
 /// Versioned marker; bump it if the header shape ever changes incompatibly.
@@ -53,6 +55,7 @@ pub fn recovery_dir() -> PathBuf {
 pub fn write_recovery(key: String, path: Option<String>, contents: String) -> Result<(), String> {
     let dir = recovery_dir();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = path.map(|p| simplify_path_str(&p));
     let header = serde_json::to_string(&RecoveryHeader { path }).map_err(|e| e.to_string())?;
     crate::scoped_io::atomic_write_slices(
         &dir.join(valid_key(&key)?),
@@ -134,6 +137,7 @@ fn envelope_path(file: &Path) -> Option<String> {
     serde_json::from_str::<RecoveryHeader>(header.trim_end())
         .ok()
         .and_then(|header| header.path)
+        .map(|path| simplify_path_str(&path))
 }
 
 /// Returns the stored path and the byte offset of the body within `raw`. A
@@ -147,7 +151,10 @@ fn split_envelope(raw: &str) -> (Option<String>, usize) {
         return (None, 0);
     };
     match serde_json::from_str::<RecoveryHeader>(header) {
-        Ok(parsed) => (parsed.path, HEADER_MAGIC.len() + header.len() + 1),
+        Ok(parsed) => (
+            parsed.path.map(|path| simplify_path_str(&path)),
+            HEADER_MAGIC.len() + header.len() + 1,
+        ),
         Err(_) => (None, 0),
     }
 }

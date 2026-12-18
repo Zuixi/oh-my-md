@@ -70,11 +70,15 @@ export function createDocumentSaveAppBridge(deps: {
     getSaveStates: deps.getSaveStates,
     setSaveStates: deps.setSaveStates,
     pickSavePath: () => deps.services.pickSavePath(),
-    saveDocument: (path, contents, expected) =>
-      deps.services.saveDocument(path, contents, expected),
+    saveDocument: (path, contents, expected, options) =>
+      options !== undefined
+        ? deps.services.saveDocument(path, contents, expected, options)
+        : deps.services.saveDocument(path, contents, expected),
     readDocument: path => deps.services.readDocument(path),
     readDocumentVersion: path => deps.services.readDocumentVersion(path),
-    allowDocumentAssets: path => deps.services.allowDocumentAssets(path),
+    revokeDocumentAssets: deps.services.revokeDocumentAssets
+      ? (documentPath, activePaths) => deps.services.revokeDocumentAssets!(documentPath, activePaths)
+      : undefined,
     revealFolder: deps.revealFolder,
     rememberRecent: deps.rememberRecent,
     onSaved: deps.onSaved,

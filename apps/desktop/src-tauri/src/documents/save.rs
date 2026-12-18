@@ -11,9 +11,9 @@ pub(crate) use save_meta::maybe_sweep_parent_with;
 pub(crate) use save_meta::{copy_metadata, sync_parent};
 
 use super::{
-    fingerprint, probe_disk, resolve_document_target, resolve_path_key, stat_cache_key,
-    validate_requested, version_cache, DiskProbe, DocumentCoordinator, DocumentError,
-    DocumentVersion, DocumentVersionCache, ExpectedDocumentVersion, ResolvedTarget,
+    fingerprint, normalized_path_string, probe_disk, resolve_document_target, resolve_path_key,
+    stat_cache_key, validate_requested, version_cache, DiskProbe, DocumentCoordinator,
+    DocumentError, DocumentVersion, DocumentVersionCache, ExpectedDocumentVersion, ResolvedTarget,
     SaveDocumentResult, SaveDurability,
 };
 use crate::logging::path_field;
@@ -39,7 +39,7 @@ pub(crate) fn probe_disk_version(path: &Path) -> Result<DiskVersionProbe, Docume
             node_is_symlink,
         } => (resolved, node_is_symlink),
     };
-    let resolved_path = path_to_string(&resolved)?;
+    let resolved_path = normalized_path_string(&resolved)?;
     let version = version_cache::probe_version_uncached(&resolved, &resolved_path, path)?;
     Ok(DiskVersionProbe::Existing {
         version,
@@ -95,17 +95,17 @@ fn compare_version_parts(
         (ExpectedDocumentVersion::Missing, DiskVersionRef::Existing { .. })
         | (ExpectedDocumentVersion::Missing, DiskVersionRef::DanglingSymlink) => {
             FastVersionCheck::Conflict(SaveDocumentResult::UnexpectedSymlinkConflict {
-                requested_path: requested_path.to_owned(),
+                requested_path: crate::auth_scope::simplify_path_str(requested_path),
             })
         }
         (ExpectedDocumentVersion::Existing { .. }, DiskVersionRef::Missing) => {
             FastVersionCheck::Conflict(SaveDocumentResult::DeletedConflict {
-                requested_path: requested_path.to_owned(),
+                requested_path: crate::auth_scope::simplify_path_str(requested_path),
             })
         }
         (ExpectedDocumentVersion::Existing { .. }, DiskVersionRef::DanglingSymlink) => {
             FastVersionCheck::Conflict(SaveDocumentResult::PathChangedConflict {
-                requested_path: requested_path.to_owned(),
+                requested_path: crate::auth_scope::simplify_path_str(requested_path),
             })
         }
         (
@@ -114,9 +114,11 @@ fn compare_version_parts(
                 version: disk_ver, ..
             },
         ) => {
-            if version.resolved_path != disk_ver.resolved_path {
+            if crate::auth_scope::simplify_path_str(&version.resolved_path)
+                != crate::auth_scope::simplify_path_str(&disk_ver.resolved_path)
+            {
                 FastVersionCheck::Conflict(SaveDocumentResult::PathChangedConflict {
-                    requested_path: requested_path.to_owned(),
+                    requested_path: crate::auth_scope::simplify_path_str(requested_path),
                 })
             } else if version.fingerprint != disk_ver.fingerprint {
                 FastVersionCheck::NeedsSnapshotForConflict
@@ -486,7 +488,7 @@ fn replace_existing(
     let used_backup_fallback = publish_existing(temp, &resolved_target)
         .map_err(|error| map_write_io_error(requested_path, error))?;
 
-    let resolved_path = path_to_string(&resolved_target)?;
+    let resolved_path = normalized_path_string(&resolved_target)?;
     let version = saved_version(&resolved_path, contents);
     update_version_cache_after_publish(
         version_cache,
@@ -505,6 +507,7 @@ fn replace_existing(
     Ok(SaveDocumentResult::Saved {
         version,
         durability,
+        asset_token: None,
     })
 }
 
@@ -563,7 +566,7 @@ fn create_missing(
 
     let resolved = fs::canonicalize(requested_path)
         .map_err(|error| map_write_io_error(requested_path, error))?;
-    let resolved_path = path_to_string(&resolved)?;
+    let resolved_path = normalized_path_string(&resolved)?;
     let version = saved_version(&resolved_path, contents);
     update_version_cache_after_publish(
         version_cache,
@@ -576,6 +579,7 @@ fn create_missing(
     Ok(SaveDocumentResult::Saved {
         version,
         durability,
+        asset_token: None,
     })
 }
 
@@ -622,12 +626,6 @@ impl Drop for TempPath {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
-}
-
-fn path_to_string(path: &Path) -> Result<String, DocumentError> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| invalid_path("document path is not valid UTF-8"))
 }
 
 fn invalid_path(message: &str) -> DocumentError {

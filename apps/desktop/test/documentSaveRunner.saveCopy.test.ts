@@ -22,7 +22,6 @@ describe("save copy path identity", () => {
         throw new Error("the same-path check must run before probing")
       },
       saveDocument,
-      allowDocumentAssets: async () => undefined,
       enqueue: async (_tabId, work) => work(),
       reportStatus,
     })
@@ -31,5 +30,51 @@ describe("save copy path identity", () => {
 
     expect(reportStatus).toHaveBeenCalledWith(SAVE_COPY_SAME_PATH_MESSAGE)
     expect(saveDocument).not.toHaveBeenCalled()
+  })
+
+  it("revokes picker pre-authorization even when probe or save fails or conflicts", async () => {
+    const reportStatus = vi.fn()
+    const revokeDocumentAssets = vi.fn(async () => undefined)
+    const tab = createFileSession(1, "C:\\notes\\a.md", "mine", {
+      resolvedPath: "C:\\notes\\a.md",
+      fingerprint: "v1:aa",
+    })
+    const workspace = { tabs: [tab], activeId: 1, nextId: 2, folder: "C:\\notes" }
+
+    // Case 1: readDocumentVersion throws
+    const saveCopyProbeFail = createSaveCopy({
+      getTab: () => tab,
+      getContents: () => "mine",
+      pickSavePath: async () => "C:\\outside\\copy1.md",
+      readDocumentVersion: async () => {
+        throw { code: "permissionDenied", message: "denied" }
+      },
+      saveDocument: vi.fn(),
+      enqueue: async (_tabId, work) => work(),
+      reportStatus,
+      getWorkspace: () => workspace,
+      revokeDocumentAssets,
+    })
+    await saveCopyProbeFail(1)
+    expect(revokeDocumentAssets).toHaveBeenCalledWith("C:\\outside\\copy1.md", ["C:\\notes\\a.md"])
+
+    // Case 2: saveDocument returns conflict
+    revokeDocumentAssets.mockClear()
+    const saveCopyConflict = createSaveCopy({
+      getTab: () => tab,
+      getContents: () => "mine",
+      pickSavePath: async () => "C:\\outside\\copy2.md",
+      readDocumentVersion: async () => ({ kind: "missing" as const }),
+      saveDocument: async () => ({
+        status: "deletedConflict" as const,
+        requestedPath: "C:\\outside\\copy2.md",
+      }),
+      enqueue: async (_tabId, work) => work(),
+      reportStatus,
+      getWorkspace: () => workspace,
+      revokeDocumentAssets,
+    })
+    await saveCopyConflict(1)
+    expect(revokeDocumentAssets).toHaveBeenCalledWith("C:\\outside\\copy2.md", ["C:\\notes\\a.md"])
   })
 })
