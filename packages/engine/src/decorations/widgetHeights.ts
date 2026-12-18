@@ -35,12 +35,19 @@ export const TABLE_ROW_BASE_PX = 18
 export const TABLE_TEXT_LINE_PX = 24
 // .omd-table wrap 上下 padding 0.8em×2（盖过 .omd-block 的 0.5em）。
 export const TABLE_BLOCK_CHROME_PX = 26
-// 换行感知标定（2026-09-10 实测偏差驱动）：真实「大量表格」文档的单元格文本
-// 20–40 字，5 列下普遍 2–3 行换行，固定 42px/行低估全文总高 8.4%（thumb 对齐
-// 失真的直接来源）。列宽按标称内容宽（CONTENT_MAX_WIDTH 900 − padding/边框）
-// 均摊，每格按 CJK≈15px / ASCII≈8px 字宽估换行数，行高取该行各格最大值。
-// 更窄的编辑器窗口会放大换行（残余低估方向），由首绘实测校正。
-const TABLE_CONTENT_WIDTH_PX = 850
+// Wrap-aware calibration (2026-09-10 measured-drift driven): in table-heavy
+// documents, cells of 20–40 chars across 5 columns typically wrap to 2–3 lines;
+// a flat 42px/row underestimated total document height by 8.4% (causing scroll
+// thumb drift). Column width is split evenly across the nominal table width at
+// the 1200px calibration viewport: `CONTENT_MEASURE` in
+// `apps/desktop/src/constants.ts` (`clamp(54em, 76%, 76em)`) yields
+// 0.76 × 1200 = 912px content width (`.cm-content` 960px minus 2 × 24px inline
+// padding), minus 2px `.omd-block-body` horizontal borders = 910px (verified in
+// Chromium via `apps/desktop/e2e/calibrate-heights.mjs`). Each cell estimates
+// wrapped lines at CJK≈15px / ASCII≈8px, and row height takes the row maximum.
+// Narrower viewports increase wrapping (residual underestimate), which first
+// paint corrects from the measured height.
+const TABLE_CONTENT_WIDTH_PX = 910
 const TABLE_CJK_CHAR_PX = 15
 const TABLE_ASCII_CHAR_PX = 8
 // td min-width（styles.css）；窄表列均摊后不足此值按此兜底。
