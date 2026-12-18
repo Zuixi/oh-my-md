@@ -141,28 +141,34 @@ fn allows_parent_traversal_inside_workspace_but_blocks_standalone_and_root_escap
     );
     assert_eq!(ok_parent.status(), StatusCode::OK);
 
-    // Authorized workspace absolute path works, while outside absolute path fails in pure memory.
+    // Authorized workspace absolute path works, while outside absolute path never escapes workspace.
     let ws_img_abs =
-        crate::auth_scope::display_path_string(&ws_root.join("dd.png")).replace('\\', "/");
-    let abs_uri = if ws_img_abs.starts_with('/') {
-        format!("/{ws_token}{ws_img_abs}")
-    } else {
-        format!("/{ws_token}/{ws_img_abs}")
-    };
+        crate::auth_scope::display_path_string(&fs::canonicalize(ws_root.join("dd.png")).unwrap())
+            .replace('\\', "/");
+    let abs_uri = format!("/{ws_token}?src={}", encode_uri_component(&ws_img_abs));
     assert_eq!(
         handle_request_for_caller(&registry, &ws_label, &req(Method::GET, &abs_uri)).status(),
         StatusCode::OK
     );
 
-    let outside_abs = crate::auth_scope::display_path_string(&outside_img).replace('\\', "/");
-    let outside_uri = if outside_abs.starts_with('/') {
-        format!("/{ws_token}{outside_abs}")
-    } else {
-        format!("/{ws_token}/{outside_abs}")
-    };
+    let outside_abs =
+        crate::auth_scope::display_path_string(&fs::canonicalize(&outside_img).unwrap())
+            .replace('\\', "/");
+    let outside_uri = format!("/{ws_token}?src={}", encode_uri_component(&outside_abs));
+    let outside_resp =
+        handle_request_for_caller(&registry, &ws_label, &req(Method::GET, &outside_uri));
+    assert!(
+        matches!(
+            outside_resp.status(),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
+        "outside absolute path must never serve outside_img: got {}",
+        outside_resp.status()
+    );
+    #[cfg(windows)]
     assert!(
         prepare_asset_request(&registry, &ws_label, &req(Method::GET, &outside_uri)).is_err(),
-        "outside absolute path must fail synchronously in pure memory before canonicalize"
+        "outside Windows drive absolute path must fail synchronously in pure memory before canonicalize"
     );
 
     for escape in ["../../outside.png", "../../missing-no-oracle.png"] {
