@@ -9,8 +9,8 @@ const ACTIVE_SCROLLER = `${ACTIVE_HOST} .cm-editor > .cm-scroller`
 const ACTIVE_CONTENT = `${ACTIVE_SCROLLER} > .cm-content`
 const STORAGE_KEY_SIDEBAR_OPEN = "omd-sidebar-open"
 const STORAGE_KEY_OUTLINE_OPEN = "omd-outline-open"
-// 2 × 24px inline padding on `.cm-content` (`padding: 16px 24px max(16px, 50vh)`).
-const INLINE_PADDING_PX = 48
+const INLINE_SIDE_PADDING_PX = 24
+const CUSTOM_COLUMN_WIDTH_PX = 800
 const MEASURE_TOLERANCE_PX = 2
 const EDGE_TOLERANCE_PX = 1
 const MIN_MEASURE_EM = 54
@@ -26,12 +26,15 @@ interface ScenarioOptions {
   readonly height: number
   readonly sidebar: boolean
   readonly outline: boolean
+  readonly theme?: "light" | "dark"
 }
 
 interface ColumnMetrics {
   readonly canvas: number
   readonly text: number
   readonly fontPx: number
+  readonly paddingLeft: number
+  readonly paddingRight: number
   readonly contentLeft: number
   readonly contentRight: number
   readonly scrollWidth: number
@@ -59,8 +62,12 @@ async function openScenario(page: Page, options: ScenarioOptions): Promise<void>
       outline: options.outline,
     },
   )
-  await page.goto(HARNESS)
+  const url = options.theme ? `${HARNESS}&theme=${options.theme}` : HARNESS
+  await page.goto(url)
   await expect(page.locator(`${ACTIVE_HOST} .omd-table table`).first()).toBeVisible()
+  if (options.theme) {
+    await expect(page.locator("html")).toHaveAttribute("data-theme", options.theme)
+  }
   // Blur the editor so no block enters source mode; initial caret sits on the H1.
   await page.evaluate(() => {
     const active = document.activeElement
@@ -101,6 +108,8 @@ async function columnMetrics(page: Page): Promise<ColumnMetrics> {
         canvas: scroller.clientWidth,
         text: rect.width - paddingLeft - paddingRight,
         fontPx: parseFloat(style.fontSize),
+        paddingLeft,
+        paddingRight,
         contentLeft: rect.left + paddingLeft,
         contentRight: rect.right - paddingRight,
         scrollWidth: scroller.scrollWidth,
@@ -111,14 +120,31 @@ async function columnMetrics(page: Page): Promise<ColumnMetrics> {
   )
 }
 
-function expectedText(canvas: number, fontPx: number): number {
+function expectedText(canvas: number, fontPx: number, inlinePadding: number): number {
   return Math.min(
-    canvas - INLINE_PADDING_PX,
+    canvas - inlinePadding,
     Math.max(
       MIN_MEASURE_EM * fontPx,
       Math.min(FLUID_CANVAS_RATIO * canvas, MAX_MEASURE_EM * fontPx),
     ),
   )
+}
+
+function inlinePadding(metrics: ColumnMetrics): number {
+  return metrics.paddingLeft + metrics.paddingRight
+}
+
+async function applyUserColumnOverride(page: Page, widthPx: number): Promise<void> {
+  await page.evaluate(width => {
+    let style = document.getElementById("omd-user-theme")
+    if (!style) {
+      style = document.createElement("style")
+      style.id = "omd-user-theme"
+      document.head.appendChild(style)
+    }
+    style.textContent = `:root { --omd-content-width: ${width}px; }`
+  }, widthPx)
+  await waitAnimationFrames(page, 2)
 }
 
 function expectWithin(actual: number, expected: number, tolerance: number, label: string): void {
@@ -191,7 +217,9 @@ test.describe("Adaptive editor column and table wrapping (#121)", () => {
   test("1. fluid middle: 1536x1000 with file tree open tracks clamp formula above 900px", async ({ page }) => {
     await openScenario(page, { width: 1536, height: 1000, sidebar: true, outline: false })
     const metrics = await columnMetrics(page)
-    const expected = expectedText(metrics.canvas, metrics.fontPx)
+    expect(metrics.paddingLeft).toBe(INLINE_SIDE_PADDING_PX)
+    expect(metrics.paddingRight).toBe(INLINE_SIDE_PADDING_PX)
+    const expected = expectedText(metrics.canvas, metrics.fontPx, inlinePadding(metrics))
 
     expectWithin(metrics.text, expected, MEASURE_TOLERANCE_PX, "fluid middle text width")
     expect(metrics.text).toBeGreaterThan(900)
@@ -209,13 +237,13 @@ test.describe("Adaptive editor column and table wrapping (#121)", () => {
     await waitAnimationFrames(page, 2)
 
     const after = await columnMetrics(page)
-    expect(after.text - before.text).toBeGreaterThan(SIDEBAR_GROWTH_MIN_PX)
     expectWithin(
       after.text,
-      expectedText(after.canvas, after.fontPx),
+      expectedText(after.canvas, after.fontPx, inlinePadding(after)),
       MEASURE_TOLERANCE_PX,
       "post-sidebar-hide text width",
     )
+    expect(after.text - before.text).toBeGreaterThan(SIDEBAR_GROWTH_MIN_PX)
   })
 
   test("3. cap: 2560x1200 with both sidebars hidden caps text width at 76em", async ({ page }) => {
@@ -228,8 +256,10 @@ test.describe("Adaptive editor column and table wrapping (#121)", () => {
   test("4. narrow window: 900x800 fills canvas minus inline padding with no horizontal overflow", async ({ page }) => {
     await openScenario(page, { width: 900, height: 800, sidebar: false, outline: false })
     const metrics = await columnMetrics(page)
+    expect(metrics.paddingLeft).toBe(INLINE_SIDE_PADDING_PX)
+    expect(metrics.paddingRight).toBe(INLINE_SIDE_PADDING_PX)
 
-    expectWithin(metrics.text, metrics.canvas - INLINE_PADDING_PX, MEASURE_TOLERANCE_PX, "narrow fill")
+    expectWithin(metrics.text, metrics.canvas - inlinePadding(metrics), MEASURE_TOLERANCE_PX, "narrow fill")
     expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth)
   })
 
@@ -242,7 +272,7 @@ test.describe("Adaptive editor column and table wrapping (#121)", () => {
     await waitAnimationFrames(page, 2)
 
     const metrics = await columnMetrics(page)
-    expectWithin(metrics.text, expectedText(metrics.canvas, 20), MEASURE_TOLERANCE_PX, "20px font width")
+    expectWithin(metrics.text, expectedText(metrics.canvas, 20, inlinePadding(metrics)), MEASURE_TOLERANCE_PX, "20px font width")
     expect(metrics.text / 20).toBeGreaterThanOrEqual(MIN_MEASURE_EM)
   })
 
@@ -294,37 +324,48 @@ test.describe("Adaptive editor column and table wrapping (#121)", () => {
     }
   })
 
-  test("9. long tokens: URL wraps inside cell while unbroken inline code scrolls inside its table", async ({ page }) => {
+  test("9. long tokens: URL wraps with no table scroll while inline code scrolls inside its own table", async ({ page }) => {
     await openScenario(page, { width: 1280, height: 1000, sidebar: true, outline: false })
-    const tokenTableWrap = page.locator(`${ACTIVE_HOST} .omd-table`).nth(1)
-    await expect(tokenTableWrap).toHaveCount(1)
-    await tokenTableWrap.scrollIntoViewIfNeeded()
-    await expect(tokenTableWrap.locator("table")).toBeVisible()
+    await page.locator(ACTIVE_SCROLLER).evaluate(el => {
+      el.scrollTop = el.scrollHeight
+    })
+    const urlTableWrap = page.locator(`${ACTIVE_HOST} .omd-table`).filter({ hasText: "长链接示例" })
+    const codeTableWrap = page.locator(`${ACTIVE_HOST} .omd-table`).filter({ hasText: "长代码示例" })
+    await expect(urlTableWrap.locator("table")).toBeVisible()
+    await expect(codeTableWrap.locator("table")).toBeVisible()
     await waitAnimationFrames(page, 2)
 
-    const tokenMetrics = await tokenTableWrap.evaluate(wrap => {
+    const urlMetrics = await urlTableWrap.evaluate(wrap => {
       const body = wrap.querySelector(".omd-block-body")
       const link = wrap.querySelector('td a[href^="https://example.com/"]')
-      const urlCell = link?.closest("td")
-      if (!(body instanceof HTMLElement) || !(urlCell instanceof HTMLElement)) {
-        throw new Error("Long-token table body or URL cell missing")
+      if (!(body instanceof HTMLElement) || !(link instanceof HTMLElement)) {
+        throw new Error("URL-only table body or link missing")
       }
+      const lineRects = [...link.getClientRects()].filter(r => r.width > 0 && r.height > 0)
       return {
-        urlScrollWidth: urlCell.scrollWidth,
-        urlClientWidth: urlCell.clientWidth,
         bodyScrollWidth: body.scrollWidth,
         bodyClientWidth: body.clientWidth,
+        linkRectCount: lineRects.length,
       }
     })
+    expect(
+      urlMetrics.bodyScrollWidth,
+      `URL table overflowed horizontally (${urlMetrics.bodyScrollWidth} > ${urlMetrics.bodyClientWidth})`,
+    ).toBeLessThanOrEqual(urlMetrics.bodyClientWidth)
+    expect(
+      urlMetrics.linkRectCount,
+      `URL link did not wrap across multiple lines (${urlMetrics.linkRectCount} rect(s))`,
+    ).toBeGreaterThan(1)
 
+    const codeMetrics = await codeTableWrap.evaluate(wrap => {
+      const body = wrap.querySelector(".omd-block-body")
+      if (!(body instanceof HTMLElement)) throw new Error("Code-token table body missing")
+      return { bodyScrollWidth: body.scrollWidth, bodyClientWidth: body.clientWidth }
+    })
     expect(
-      tokenMetrics.urlScrollWidth,
-      `URL cell overflowed (${tokenMetrics.urlScrollWidth} > ${tokenMetrics.urlClientWidth})`,
-    ).toBeLessThanOrEqual(tokenMetrics.urlClientWidth)
-    expect(
-      tokenMetrics.bodyScrollWidth,
-      `Code-token table did not scroll internally (${tokenMetrics.bodyScrollWidth} <= ${tokenMetrics.bodyClientWidth})`,
-    ).toBeGreaterThan(tokenMetrics.bodyClientWidth)
+      codeMetrics.bodyScrollWidth,
+      `Code-token table did not scroll internally (${codeMetrics.bodyScrollWidth} <= ${codeMetrics.bodyClientWidth})`,
+    ).toBeGreaterThan(codeMetrics.bodyClientWidth)
 
     const scroller = await columnMetrics(page)
     expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth)
@@ -349,6 +390,79 @@ test.describe("Adaptive editor column and table wrapping (#121)", () => {
     expect(after.length).toBe(before.length)
     for (let i = 0; i < before.length; i += 1) {
       expectWithin(after[i]!, before[i]!, EDGE_TOLERANCE_PX, `thead th[${i}] width`)
+    }
+  })
+
+  test("11. floor: 1280x1000 with sidebar open clamps to 54em when 76% of canvas is narrower", async ({ page }) => {
+    await openScenario(page, { width: 1280, height: 1000, sidebar: true, outline: false })
+    const metrics = await columnMetrics(page)
+    const floorPx = MIN_MEASURE_EM * metrics.fontPx
+
+    expect(FLUID_CANVAS_RATIO * metrics.canvas).toBeLessThan(floorPx)
+    expectWithin(metrics.text, floorPx, MEASURE_TOLERANCE_PX, "54em floor")
+  })
+
+  test("12. theme parity: dark inherits column measure and :root override applies in light and dark", async ({ page }) => {
+    await openScenario(page, { width: 1536, height: 1000, sidebar: true, outline: false, theme: "dark" })
+    const darkBefore = await columnMetrics(page)
+    expectWithin(
+      darkBefore.text,
+      expectedText(darkBefore.canvas, darkBefore.fontPx, inlinePadding(darkBefore)),
+      MEASURE_TOLERANCE_PX,
+      "dark inherited text width",
+    )
+
+    await applyUserColumnOverride(page, CUSTOM_COLUMN_WIDTH_PX)
+    const darkAfter = await columnMetrics(page)
+    expectWithin(darkAfter.text, CUSTOM_COLUMN_WIDTH_PX, MEASURE_TOLERANCE_PX, "dark :root override")
+
+    await openScenario(page, { width: 1536, height: 1000, sidebar: true, outline: false, theme: "light" })
+    const lightBefore = await columnMetrics(page)
+    expectWithin(
+      lightBefore.text,
+      expectedText(lightBefore.canvas, lightBefore.fontPx, inlinePadding(lightBefore)),
+      MEASURE_TOLERANCE_PX,
+      "light inherited text width",
+    )
+    await applyUserColumnOverride(page, CUSTOM_COLUMN_WIDTH_PX)
+    const lightAfter = await columnMetrics(page)
+    expectWithin(lightAfter.text, CUSTOM_COLUMN_WIDTH_PX, MEASURE_TOLERANCE_PX, "light :root override")
+  })
+
+  test("13. scrolled table click: rightmost cell edits cleanly without shifting thead th widths", async ({ page }) => {
+    await openScenario(page, { width: 1280, height: 1000, sidebar: true, outline: false })
+    // Scroll to the bottom first so CodeMirror mounts the lower table widgets,
+    // and match by header text instead of `.nth(2)` in case virtualization unmounts Table 1.
+    await page.locator(ACTIVE_SCROLLER).evaluate(el => {
+      el.scrollTop = el.scrollHeight
+    })
+    const codeTableWrap = page.locator(`${ACTIVE_HOST} .omd-table`).filter({ hasText: "长代码示例" })
+    await expect(codeTableWrap.locator("table")).toBeVisible()
+    await codeTableWrap.scrollIntoViewIfNeeded()
+
+    const scrollLeft = await codeTableWrap.evaluate(wrap => {
+      const body = wrap.querySelector(".omd-block-body")
+      if (!(body instanceof HTMLElement)) throw new Error("Code-token table body missing")
+      body.scrollLeft = body.scrollWidth - body.clientWidth
+      return body.scrollLeft
+    })
+    expect(scrollLeft).toBeGreaterThan(0)
+    await waitAnimationFrames(page, 2)
+
+    const headerWidths = () =>
+      codeTableWrap.locator("thead th").evaluateAll(cells =>
+        cells.map(cell => cell.getBoundingClientRect().width),
+      )
+    const before = await headerWidths()
+    await codeTableWrap.locator("tbody tr").first().locator("td").last().click()
+    await expect(codeTableWrap).toHaveClass(/\bomd-table-editing\b/)
+    await expect(codeTableWrap.locator(".omd-table-cell-input")).toBeVisible()
+    await waitAnimationFrames(page, 2)
+
+    const after = await headerWidths()
+    expect(after.length).toBe(before.length)
+    for (let i = 0; i < before.length; i += 1) {
+      expectWithin(after[i]!, before[i]!, EDGE_TOLERANCE_PX, `scrolled thead th[${i}] width`)
     }
   })
 })

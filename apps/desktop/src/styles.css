@@ -1,3 +1,9 @@
+:root {
+  /* Standalone :root (0,1,0) so user custom CSS overriding this token on :root
+     wins cleanly in both light and dark themes. Text measure excludes the 2 × 24px
+     inline padding; must match CONTENT_MEASURE in constants.ts. */
+  --omd-content-width: clamp(54em, 76%, 76em);
+}
 :root,
 html[data-theme="light"] {
   /* Native scrollbars and form controls follow color-scheme, not the
@@ -35,8 +41,6 @@ html[data-theme="light"] {
   --omd-syn-attribute: #0550ae;
   --omd-syn-punctuation: #24292f;
   --omd-panel-bg: #ffffff;
-  /* Text measure excluding inline padding; must match CONTENT_MEASURE in constants.ts. */
-  --omd-content-width: clamp(54em, 76%, 76em);
   /* Caret and selection tokens (consumed by the override rules below; CM's
      own base colors #d7d4f0/#233 are never used). Selection colors are opaque
      on purpose: translucent ones double-paint darker where bands overlap.

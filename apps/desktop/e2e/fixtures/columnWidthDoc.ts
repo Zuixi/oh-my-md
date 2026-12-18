@@ -1,8 +1,7 @@
 // Comparison document for the adaptive editor column and table wrapping E2E suite (#121).
-// Covers mixed CJK/English prose, a 9-column service table, a long-token table
-// (bare URL link and unbroken inline-code identifier), a short TypeScript fence,
-// and a closing paragraph. Text matches the prototype document used to select the
-// column formula.
+// Covers mixed CJK/English prose, a 9-column service table, a URL-only wrapping table,
+// an unbroken inline-code scrolling table, a short TypeScript fence, and a closing paragraph.
+// Text matches the prototype document used to select the column formula.
 
 // 120 unbroken alphanumeric characters after the origin so the link can only wrap
 // via `overflow-wrap: anywhere` rather than at slash or hyphen boundaries.
@@ -45,9 +44,12 @@ export const COLUMN_WIDTH_DOC: string = [
   "",
   "## 三、长字段示例",
   "",
-  "| 类型 | 示例内容 | 适用场景说明 |",
+  "| 类型 | 长链接示例 | 适用场景说明 |",
   "| --- | --- | --- |",
   `| 长链接 | [${LONG_URL}](${LONG_URL}) | 链接应在单元格内换行 |`,
+  "",
+  "| 类型 | 长代码示例 | 适用场景说明 |",
+  "| --- | --- | --- |",
   `| 长代码 | \`${LONG_CODE_TOKEN}\` | 超长代码在表格内横向滚动 |`,
   "",
   "迁移完成后，所有服务的鉴权都统一由网关处理，业务服务只需要读取请求头中的用户身份即可。",

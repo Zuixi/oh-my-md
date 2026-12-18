@@ -99,7 +99,8 @@ const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8"
   .replace(/\r\n/g, "\n")
 
 function themeBlock(selector: string): string {
-  const match = new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([\\s\\S]*?)\\n\\}`).exec(STYLES_CSS)
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const match = new RegExp(`(?:^|\\n)${escaped}[ \\t]*\\{([\\s\\S]*?)\\n\\}`).exec(STYLES_CSS)
   if (!match) throw new Error(`missing styles.css block for ${selector}`)
   return match[1]
 }
@@ -286,10 +287,9 @@ describe("cross-layer constants (TS ↔ Rust)", () => {
 
   it("editor column measure matches styles.css", () => {
     expect(CONTENT_MEASURE).toBe("clamp(54em, 76%, 76em)")
-    const declaration = `--omd-content-width: ${CONTENT_MEASURE};`
-    expect(STYLES_CSS.match(/--omd-content-width:\s*clamp\(54em,\s*76%,\s*76em\);/g)).toHaveLength(1)
     expect(STYLES_CSS.match(/--omd-content-width\s*:/g)).toHaveLength(1)
-    expect(themeBlock(':root,\nhtml[data-theme="light"]')).toContain(declaration)
+    expect(themeBlock(":root")).toContain(`--omd-content-width: ${CONTENT_MEASURE};`)
+    expect(themeBlock(':root,\nhtml[data-theme="light"]')).not.toMatch(/--omd-content-width\s*:/)
     expect(themeBlock('html[data-theme="dark"]')).not.toMatch(/--omd-content-width\s*:/)
   })
 
