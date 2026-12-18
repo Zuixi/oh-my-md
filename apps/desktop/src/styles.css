@@ -467,12 +467,14 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 }
 /* Keep sibling columns still while the active cell's text grows. */
 .editor-host .omd-table.omd-table-editing table { table-layout: fixed; }
+/* `anywhere` lowers min-content so auto table layout splits ordinary words;
+   `break-word` keeps words intact while still breaking one that exceeds a full line. */
 .editor-host .omd-table th, .editor-host .omd-table td {
   border: 1px solid var(--omd-border);
   padding: 6px 8px;
   vertical-align: top;
   word-break: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   white-space: normal;
   min-width: 0;
 }
@@ -488,6 +490,8 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   background: var(--omd-chrome);
   font-weight: 600;
   color: var(--omd-fg);
+  /* Keep short CJK headers on a single line instead of breaking between characters. */
+  word-break: keep-all;
   /* 长表格滚动浏览时表头固定在顶端，分辨率列含义不丢。
      inset 阴影替代被 border-collapse 合并的下边框，避免粘附滚动时下边框闪烁。 */
   position: sticky;
@@ -505,6 +509,7 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-table th a, .editor-host .omd-table td a {
   color: var(--omd-link);
   text-decoration: underline;
+  overflow-wrap: anywhere;
 }
 /* Block-level markdown inside cells: lists, quotes, fenced code */
 .editor-host .omd-table ul, .editor-host .omd-table ol { margin: 0.2em 0; padding-left: 1.4em; }

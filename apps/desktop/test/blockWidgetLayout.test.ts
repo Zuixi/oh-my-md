@@ -198,6 +198,18 @@ describe("block widget layout", () => {
     expect(keyframes).not.toMatch(/\bleft\s*:/)
   })
 
+  it("wraps table cells at word boundaries while keeping headers intact and letting links break", () => {
+    const cells = declarationBlocks(".editor-host .omd-table th, .editor-host .omd-table td").join("\n")
+    expect(cells).toMatch(/\boverflow-wrap\s*:\s*break-word\s*;/)
+    expect(cells).not.toMatch(/\boverflow-wrap\s*:\s*anywhere\b/)
+    expect(declarationBlocks(".editor-host .omd-table th").join("\n")).toMatch(
+      /\bword-break\s*:\s*keep-all\s*;/,
+    )
+    expect(
+      declarationBlocks(".editor-host .omd-table th a, .editor-host .omd-table td a").join("\n"),
+    ).toMatch(/\boverflow-wrap\s*:\s*anywhere\s*;/)
+  })
+
   it("toggles explicit omd-table-editing and omd-mermaid-has-state-action classes instead of :has()", () => {
     const parent = document.createElement("div")
     document.body.appendChild(parent)
