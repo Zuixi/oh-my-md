@@ -113,9 +113,9 @@ M1 交付物：一个能 Cmd+O 打开 .md → Live Preview 编辑 → Cmd+S 保�
 - [ ] 加粗 / 斜体 / 删除线 样式正确，语法标记被折叠；CJK 紧邻的 `__粗体__` / `_斜体_` 与 `**` / `*` 等效
 - [ ] 行内代码 背景等宽字体
 - [ ] `==高亮==` 与 `<mark>高亮</mark>` 黄底，`<u>下划线</u>` 下划线，标记始终折叠
-- [ ] 链接 蓝色，URL 折叠，光标进入展开
-- [ ] 单击 `[^id]` 跳到对应定义并滚入视口；再单击该定义的 `[^id]:` 标记回到刚才的引用；缺失定义时不跳转、不报错
-- [ ] 单击相对路径 `.md` / `.markdown` 链接（可带 `#anchor`）打开该文件标签；文件不存在时报错且不新建；`https://` / `mailto:` 交给系统默认应用打开（Windows 重点验证 Ctrl+Click 能启动默认浏览器）；图片等其它相对路径单击无动作
+- [ ] Links render in accent blue with folded destination URLs (including URL-labeled links such as `[https://roadmap.sh/full-stack](https://roadmap.sh/full-stack)` inside nested task lists and GFM tables) and reveal raw syntax only when the caret enters the link span; hovering shows `cursor: text` and an open-link shortcut tooltip, switching to `cursor: pointer` + underline while holding `Ctrl` (Windows/Linux) or `⌘` (macOS).
+- [ ] Plain click on `[^id]` jumps to its footnote definition and scrolls into view; clicking the definition's `[^id]:` returns to the reference; missing definitions neither jump nor error.
+- [ ] `Ctrl+Click` (Windows/Linux) or `⌘+Click` (macOS) on relative `.md` / `.markdown` / `.mdx` links (including `../README.md#anchor`, table links, and raw links in Source Mode) opens/focuses the target tab, scrolls to `#anchor`, and never unfolds raw `[text](url)` in the source tab (prompting native OS confirmation when `../README.md` lies outside the current folder or when opening safe non-`.md` local attachments like `./arch.pdf`, while blocking dangerous executable targets); missing files report an error without creating a file; `https://` / `mailto:` opens in the OS default app; local relative images (`./dd.png`, `images/OTA升级.png`, pure whitelist `<img src="./images/OTA升级.png" width="400">`, workspace `../dd.png`, and newly saved drafts) render via `omdasset?src=` without broken-image fallbacks (`e2e/links-and-assets.spec.ts`).
 - [ ] 任务复选框可点切换，状态写回源码（`[ ]`⇄`[x]`）
 - [ ] 无序列表 marker 折叠为 `•`，有序列表按项序显示 1,2,3，并把源码改成连续编号（光标进入该行与预览一致）；任务项不叠 bullet
 - [ ] 嵌套列表逐级缩进，换行的续行对齐到正文（悬挂缩进）；光标进入该行时源码缩进显露

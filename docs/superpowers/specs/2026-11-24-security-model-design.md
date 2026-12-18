@@ -208,7 +208,7 @@ PR/security review.
 | Native pickers | Rust `dialogs.rs` mints per-window grants before returning paths | Renderer receives `DocumentId`/`WorkspaceId`/export handle | 1 |
 | Document IO | `read/save/stat/version(path)` after `auth_scope` check | `DocumentId` + `AuthorizedFile`; save has no path | 1 |
 | Workspace IO | Path + `authorize_requested_workspace_dir` + `allow_workspace_dir` | `WorkspaceId` + relative path resolver; no `allow_*` | 2 |
-| Asset serving | Narrowed global Tauri `asset_protocol_scope` | Document-bound token protocol with revoke | 3 |
+| Asset serving | Document-bound `omdasset?src=` query token protocol with WebView binding, app-origin CORS, 16-permit Semaphore cap, per-tab `revoke_document_assets` + folder-switch root pruning + tombstoned window revoke, magic-byte/`validate_image_svg` gate & `assetProtocol.enable = false` (minted atomically in `read_document`/`read_document_streaming`/`save_document`), paired with `resolve_document_link` native consent for out-of-scope `.md` and safe attachment links | Document-ID-minted token + opt-in remote `https:` CSP | 3 (protocol landed) |
 | Session/recents/settings | Rust validators plus renderer JSON payloads | Rust authority manifest; renderer checkpoints contain no resource paths | 2 |
 | Command safety | Manual `auth_scope` calls + negative tests | Manifest/registry drift test + typed handles | 0/1 |
 | Authorization errors | Typed in parts of the host; P2 cache fixed | One typed error channel with Retry/Re-pick | 0 |
@@ -449,7 +449,7 @@ release gate, not a prerequisite for calling the baseline complete.
 | Native consent | `dialogs.rs`, `recents.rs`, OS-open paths in `lib.rs` | Return handles; remove renderer-visible `allow_*` |
 | Document IO | `documents.rs`, `documents/save.rs` | `DocumentId` save/read; retain version/atomic-write logic |
 | Workspace IO | `workspace.rs`, `watcher.rs`, `lib.rs` | `WorkspaceId` + relative resolver |
-| Assets/paste | `paste_assets.rs`, asset scope in `lib.rs` | Token protocol; document-id paste; revoke |
+| Assets/paste | `asset_protocol.rs`, `paste_assets.rs` | `omdasset` tokenized image protocol landed (global `assetProtocol` disabled); remaining: `DocumentId`-keyed paste & per-tab revoke |
 | Export/CSS/diagnostics | `export.rs`, `scoped_io.rs`, `diagnostics.rs` | Export/CSS target handles |
 | Session/settings | `lib.rs`, `workspace.rs` | Rust authority manifest; path-free renderer checkpoint |
 | Renderer callers | `desktopServices.ts`, `useWorkspaceWatcher.ts`, `appSessionInit.ts`, `pasteAssets.ts` | Handle-based calls; typed auth errors |
