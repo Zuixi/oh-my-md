@@ -437,6 +437,13 @@ describe("desktop editor lifecycle", () => {
     expect(source).toContain('margin: "0 auto"')
   })
 
+  it("sizes the editor column adaptively from the content measure plus inline padding", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/Editor.ts"), "utf8")
+    expect(source).toContain(
+      "maxWidth: `min(100%, calc(var(--omd-content-width, ${CONTENT_MEASURE}) + 48px))`",
+    )
+  })
+
   it("uses the selected editor font for inline and source-style code", () => {
     const styles = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
     for (const selector of [".omd-inline-code", ".omd-codeblock"]) {

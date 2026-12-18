@@ -24,7 +24,7 @@ import { pastePlainText } from "./pastePlainText"
 import { typewriterExtension } from "./typewriter"
 import { tightSelection } from "./tightSelection"
 import { isMacOS } from "./platform"
-import { CONTENT_MAX_WIDTH } from "./constants"
+import { CONTENT_MEASURE } from "./constants"
 import { sameEditorStatus, type EditorStatus } from "./editorStatus"
 import { comparablePath, formatOmdAssetQuery, isPassthroughAssetUrl } from "./workspace"
 import { t } from "./i18n"
@@ -407,7 +407,8 @@ function createEditorState(
         "& > .cm-scroller": { overflow: "auto", lineHeight: "1.7" },
         "& > .cm-scroller > .cm-content": {
           padding: "16px 24px max(16px, 50vh)",
-          maxWidth: `var(--omd-content-width, ${CONTENT_MAX_WIDTH}px)`,
+          // 48px is the 2 × 24px inline padding from `padding` above under `box-sizing: border-box`.
+          maxWidth: `min(100%, calc(var(--omd-content-width, ${CONTENT_MEASURE}) + 48px))`,
           margin: "0 auto",
         },
       }),
