@@ -62,6 +62,7 @@ src-tauri/gen/
 *.sln
 *.swp
 .cursor/
+.openidea/
 
 # Tools / Local state
 .agents/
