@@ -1,5 +1,5 @@
-import { EditorView, keymap, dropCursor, highlightActiveLine, type ViewUpdate } from "@codemirror/view"
-import { Compartment, EditorState, Facet, Prec, type ChangeDesc, type ChangeSet, type StateEffect, type Text } from "@codemirror/state"
+import { EditorView, ViewPlugin, keymap, dropCursor, highlightActiveLine, type ViewUpdate } from "@codemirror/view"
+import { Compartment, EditorState, Facet, Prec, StateEffect, StateField, type ChangeDesc, type ChangeSet, type Text } from "@codemirror/state"
 import { history, defaultKeymap, historyKeymap } from "@codemirror/commands"
 import {
   classifyLink,
@@ -14,6 +14,7 @@ import {
   isLivePreview,
   linkAt,
   setAutoPair,
+  setImageResolver,
   type AutoPairOptions,
   type DocumentIndexSnapshot,
   type EditorPerformancePolicy,
@@ -31,7 +32,7 @@ import { tightSelection } from "./tightSelection"
 import { isMacOS } from "./platform"
 import { CONTENT_MAX_WIDTH } from "./constants"
 import { sameEditorStatus, type EditorStatus } from "./editorStatus"
-import { isWindowsPath } from "./workspace"
+import { comparablePath, formatOmdAssetQuery, isPassthroughAssetUrl } from "./workspace"
 import { t } from "./i18n"
 import { convertFileSrc } from "@tauri-apps/api/core"
 
@@ -62,6 +63,8 @@ export interface CreateEditorOptions {
   tabId: number
   documentId: number
   getDocPath: () => string | null
+  getAssetToken?: () => string | null
+  onAssetImageError?: (failedSrc?: string | null) => void
   getDocumentId: () => number
   getTabId?: () => number
   onDocumentUpdate: (update: EditorDocumentUpdate) => void
@@ -91,20 +94,127 @@ export interface CreateEditorOptions {
   mapDocumentIndexPosition?: (pos: number) => number | null
 }
 
+interface DocumentImageContext {
+  readonly comparablePath: string | null
+  readonly assetToken: string | null
+}
+
+function toDocumentImageContext(
+  documentPath: string | null,
+  assetToken?: string | null,
+): DocumentImageContext {
+  return {
+    comparablePath: documentPath ? comparablePath(documentPath) : null,
+    assetToken: typeof assetToken === "string" && assetToken.length > 0 ? assetToken : null,
+  }
+}
+
+const setDocumentImageContextEffect = StateEffect.define<DocumentImageContext>()
+const documentImageContextField = StateField.define<DocumentImageContext>({
+  create: () => ({ comparablePath: null, assetToken: null }),
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setDocumentImageContextEffect)) return effect.value
+    }
+    return value
+  },
+})
+
 export function makeImageResolver(
   getDocPath: () => string | null,
-  convert: (path: string) => string = convertFileSrc,
+  convert: (path: string, protocol?: string) => string = convertFileSrc,
+  getAssetToken?: () => string | null,
+  onMissingToken?: () => void,
 ) {
   return (src: string) => {
-    if (/^(https?:|data:|asset:)/i.test(src)) return src
+    if (isPassthroughAssetUrl(src)) return src
+    const encodedSrc = formatOmdAssetQuery(src)
+    if (!encodedSrc) return ""
     const docPath = getDocPath()
     if (!docPath) return src
-    // Backslash is a separator only in Windows document paths; on POSIX it is
-    // a literal file-name character and rewriting it would pick the wrong dir.
-    const normalizedPath = isWindowsPath(docPath) ? docPath.replace(/\\/g, "/") : docPath
-    const dir = normalizedPath.slice(0, normalizedPath.lastIndexOf("/") + 1)
-    return convert(dir + src)
+    const token = getAssetToken?.()
+    if (typeof token !== "string" || token.length === 0) {
+      onMissingToken?.()
+      return src
+    }
+    return `${convert(token, "omdasset")}?src=${encodedSrc}`
   }
+}
+
+function isOmdAssetUrl(src: string | null): boolean {
+  if (!src) return false
+  return (
+    src.startsWith("omdasset:")
+    || src.startsWith("http://omdasset.localhost/")
+    || src.startsWith("https://omdasset.localhost/")
+    || src.includes("/__omd_e2e_protocol__/omdasset/")
+  )
+}
+
+function assetImageErrorExtension(
+  getDocPath: () => string | null,
+  onAssetImageError?: (failedSrc?: string | null) => void,
+) {
+  if (!onAssetImageError) return []
+  const notifyError = onAssetImageError
+  return ViewPlugin.fromClass(class {
+    private readonly onErrorCapture: (event: Event) => void
+    constructor(private readonly view: EditorView) {
+      this.onErrorCapture = event => {
+        const target = event.target
+        if (
+          target instanceof Element
+          && target.tagName === "IMG"
+          && target.classList.contains("omd-image")
+          && getDocPath() !== null
+        ) {
+          const failedSrc = target.getAttribute("src")
+          if (isOmdAssetUrl(failedSrc)) {
+            notifyError(failedSrc)
+          }
+        }
+      }
+      view.dom.addEventListener("error", this.onErrorCapture, true)
+    }
+    destroy(): void {
+      this.view.dom.removeEventListener("error", this.onErrorCapture, true)
+    }
+  })
+}
+
+export function setEditorDocumentContext(
+  view: EditorView,
+  documentPath: string | null,
+  assetToken?: string | null,
+  convert: (path: string, protocol?: string) => string = convertFileSrc,
+): boolean {
+  if (!(view.state instanceof EditorState)) return false
+  const next = toDocumentImageContext(documentPath, assetToken)
+  const current = view.state.field(documentImageContextField, false)
+  if (
+    current !== undefined
+    && current.comparablePath === next.comparablePath
+    && current.assetToken === next.assetToken
+  ) {
+    return false
+  }
+  setImageResolver(
+    view,
+    makeImageResolver(() => documentPath, convert, () => next.assetToken),
+  )
+  if (current !== undefined) {
+    view.dispatch({ effects: setDocumentImageContextEffect.of(next) })
+  }
+  return true
+}
+
+export function refreshEditorImageResolver(
+  view: EditorView,
+  getDocPath: () => string | null,
+  getAssetToken?: () => string | null,
+  convert: (path: string, protocol?: string) => string = convertFileSrc,
+): void {
+  setEditorDocumentContext(view, getDocPath(), getAssetToken?.() ?? null, convert)
 }
 
 const markdownHrefHandler = Facet.define<(href: string) => void>()
@@ -295,6 +405,9 @@ function createEditorState(
   return EditorState.create({
     doc: options.doc,
     extensions: [
+      documentImageContextField.init(() =>
+        toDocumentImageContext(options.getDocPath(), options.getAssetToken?.()),
+      ),
       EditorView.lineWrapping,
       spellcheckCompartment.of(spellcheckAttr(options.spellcheck === true)),
       tabSizeCompartment.of(options.tabSize ? EditorState.tabSize.of(options.tabSize) : []),
@@ -340,7 +453,12 @@ function createEditorState(
         onError: options.onError,
       }),
       editorExtensions({
-        resolveImageSrc: makeImageResolver(options.getDocPath),
+        resolveImageSrc: makeImageResolver(
+          options.getDocPath,
+          convertFileSrc,
+          options.getAssetToken,
+          options.onAssetImageError ? () => options.onAssetImageError?.(null) : undefined,
+        ),
         imageBrokenLabel: (src: string) => t("image.broken", { src }),
         mermaidLabels: () => ({
           empty: t("mermaid.empty"),
@@ -372,6 +490,7 @@ function createEditorState(
       options.mapDocumentIndexPosition
         ? documentIndexPositionMapper.of(options.mapDocumentIndexPosition)
         : [],
+      assetImageErrorExtension(options.getDocPath, options.onAssetImageError),
       typewriterExtension(),
       EditorView.domEventHandlers({
         click: (event, view) => activateLink(view, event),

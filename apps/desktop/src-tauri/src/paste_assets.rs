@@ -4,7 +4,6 @@ use std::sync::Mutex;
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
 
 const ASSETS_DIR_NAME: &str = "assets";
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -64,7 +63,6 @@ pub(crate) struct PasteAssetState(Mutex<PasteAssetStateInner>);
 
 #[tauri::command]
 pub(crate) async fn write_paste_assets(
-    app: tauri::AppHandle,
     state: tauri::State<'_, PasteAssetState>,
     window: tauri::WebviewWindow,
     document_path: String,
@@ -73,7 +71,7 @@ pub(crate) async fn write_paste_assets(
     let label = window.label().to_string();
     let auth_label = label.clone();
     let registered_document_path = PathBuf::from(&document_path);
-    let (batch, written_paths, canonical_assets_dir) =
+    let (batch, written_paths, _canonical_assets_dir) =
         tauri::async_runtime::spawn_blocking(move || {
             // Pasted bytes land in `assets/` next to the document, so the document must
             // be a file this window already opened or saved — a pasted image must never
@@ -85,17 +83,6 @@ pub(crate) async fn write_paste_assets(
         })
         .await
         .map_err(|error| format!("paste asset task failed: {error}"))??;
-    // A standalone document reaches this command before `assets/` exists, so the
-    // validated canonical directory is registered before serving it back.
-    if let Some(assets_dir) = canonical_assets_dir {
-        let scope = app.asset_protocol_scope();
-        if let Err(error) = scope.allow_directory(&assets_dir, true) {
-            for path in &written_paths {
-                let _ = std::fs::remove_file(path);
-            }
-            return Err(format!("failed to allow image assets directory: {error}"));
-        }
-    }
     if let Some(batch_id) = &batch.batch_id {
         state
             .0

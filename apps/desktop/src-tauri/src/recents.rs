@@ -76,11 +76,20 @@ fn read_persisted() -> Vec<String> {
         // ordering, not documents, and the next save rewrites it.
         return Vec::new();
     };
-    paths
-        .into_iter()
-        .filter(|path| valid_recent_path(path))
-        .take(crate::MAX_RECENT_FILES)
-        .collect()
+    let mut out = Vec::with_capacity(paths.len().min(crate::MAX_RECENT_FILES));
+    for raw_path in paths {
+        if !valid_recent_path(&raw_path) {
+            continue;
+        }
+        let simplified = crate::auth_scope::simplify_path_str(&raw_path);
+        if !out.contains(&simplified) {
+            out.push(simplified);
+            if out.len() >= crate::MAX_RECENT_FILES {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn cached_persisted(cache: &mut HashMap<PathBuf, Vec<String>>) -> Vec<String> {
@@ -112,47 +121,54 @@ fn write_persisted(paths: &[String]) -> Result<(), String> {
     write_persisted_locked(&mut cache, paths)
 }
 
-fn validate_recent_paths_with_persisted(
+fn normalize_and_validate_recent_paths(
     window_label: &str,
     paths: &[String],
     persisted: &[String],
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     if paths.len() > crate::MAX_RECENT_FILES {
         return Err("too many recent files".into());
     }
+    let mut normalized = Vec::with_capacity(paths.len());
     for path in paths {
         if !valid_recent_path(path) {
             return Err("recent path is invalid".into());
         }
-        if persisted.iter().any(|entry| entry == path) {
-            continue;
-        }
-        let authorized = crate::auth_scope::assert_file_or_workspace_authorized(
-            Some(window_label),
-            Path::new(path),
-        );
-        if authorized.is_err() {
+        let simplified = crate::auth_scope::simplify_path_str(path);
+        if !persisted.iter().any(|entry| entry == &simplified)
+            && crate::auth_scope::assert_file_or_workspace_authorized(
+                Some(window_label),
+                Path::new(&simplified),
+            )
+            .is_err()
+        {
             return Err("recent path was not authorized".into());
         }
+        if !normalized.contains(&simplified) {
+            normalized.push(simplified);
+        }
     }
-    Ok(())
+    Ok(normalized)
 }
 
 /// Validates a list the native menu is about to show. Every path must either be
 /// authorized for the calling window or already be in the persisted file —
 /// otherwise a compromised renderer could seed the menu with arbitrary paths and
 /// rely on the menu item to open them.
-fn validate_recent_paths_on_blocking(window_label: &str, paths: &[String]) -> Result<(), String> {
+fn validate_recent_paths_on_blocking(
+    window_label: &str,
+    paths: &[String],
+) -> Result<Vec<String>, String> {
     let persisted = {
         let mut cache = lock();
         cached_persisted(&mut cache)
     };
-    validate_recent_paths_with_persisted(window_label, paths, &persisted)
+    normalize_and_validate_recent_paths(window_label, paths, &persisted)
 }
 
 #[cfg(test)]
 pub fn validate_recent_paths_for_menu(window_label: &str, paths: &[String]) -> Result<(), String> {
-    validate_recent_paths_on_blocking(window_label, paths)
+    validate_recent_paths_on_blocking(window_label, paths).map(|_| ())
 }
 
 /// Reads the persisted list and grants every entry to the asking window, so a
@@ -176,8 +192,7 @@ pub async fn set_recent_files(
     let label = window.label().to_string();
     let ticket = MENU_GENERATION.next_ticket();
     let validated = crate::blocked("recent files", move || {
-        validate_recent_paths_on_blocking(&label, &paths)?;
-        Ok(paths)
+        validate_recent_paths_on_blocking(&label, &paths)
     })
     .await?;
 
@@ -220,9 +235,9 @@ pub async fn save_recent_files(
             let mut cache = lock();
             cached_persisted(&mut cache)
         };
-        validate_recent_paths_with_persisted(&label, &paths, &persisted)?;
+        let normalized = normalize_and_validate_recent_paths(&label, &paths, &persisted)?;
         let mut cache = lock();
-        write_persisted_locked(&mut cache, &paths)
+        write_persisted_locked(&mut cache, &normalized)
     })
     .await
 }
@@ -420,5 +435,37 @@ mod tests {
         assert!(!gate.claim_if_latest(t1));
         assert!(!gate.is_current(t1));
         assert!(gate.is_current(t2));
+    }
+
+    #[test]
+    fn self_heals_verbatim_paths_in_recents_and_still_authorizes() {
+        let _guard = config_env_guard();
+        let (notes, config) = isolated("self-heal");
+        let doc = notes.join("verbatim.md");
+        std::fs::write(&doc, "# v").unwrap();
+        let canonical = std::fs::canonicalize(&doc).unwrap();
+        let expected = crate::auth_scope::display_path_string(&canonical);
+
+        std::fs::write(
+            recents_path(),
+            serde_json::to_string(&vec![canonical.to_string_lossy().into_owned()]).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_for_window("heal-w");
+        assert_eq!(loaded, vec![expected.clone()]);
+        assert!(!loaded[0].starts_with(r"\\?\"));
+        assert!(
+            crate::auth_scope::assert_file_or_workspace_authorized(Some("heal-w"), &doc).is_ok()
+        );
+        assert_eq!(
+            validate_recent_paths_on_blocking(
+                "heal-w",
+                &[canonical.to_string_lossy().into_owned()]
+            )
+            .unwrap(),
+            vec![expected]
+        );
+        cleanup(&notes, &config);
     }
 }

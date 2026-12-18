@@ -200,20 +200,63 @@ export function relativeToDir(path: string, dir: string): string {
   return suffix || path
 }
 
-/**
- * Join href to the document directory and collapse `.` / `..`. Strips `#anchor`.
- * Backslashes are separators only for Windows documents; elsewhere they are
- * literal file-name characters and must not be rewritten.
- */
-export function resolveMarkdownHref(docPath: string, href: string): string {
-  const windows = isWindowsPath(docPath)
-  const normalize = (value: string) => windows ? value.replace(/\\/g, "/") : value
-  const file = normalize(href.split("#")[0] ?? href)
-  const current = normalize(docPath)
-  const joined = file.startsWith("/") ? file : current.slice(0, current.lastIndexOf("/") + 1) + file
-  const rooted = joined.startsWith("/")
-  const parts: string[] = []
-  for (const part of joined.split("/")) {
+export interface ParsedMarkdownHref {
+  readonly path: string
+  readonly anchor: string | null
+}
+
+const URI_SCHEME_OR_PROTOCOL_REL = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i
+
+function decodePathSegment(segment: string): string {
+  if (!segment.includes("%")) return segment
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment.replace(/%(?:[0-9A-Fa-f]{2})+/g, match => {
+      try {
+        return decodeURIComponent(match)
+      } catch {
+        return match
+      }
+    })
+  }
+}
+
+function splitNormalizedRoot(normalizedPath: string, windows: boolean): { root: string; rest: string } {
+  if (windows) {
+    const unc = /^\/\/([^/]+)\/([^/]+)(?:\/(.*))?$/.exec(normalizedPath)
+    if (unc) {
+      return { root: `//${unc[1]}/${unc[2]}/`, rest: unc[3] ?? "" }
+    }
+    if (DRIVE_PREFIX.test(normalizedPath)) {
+      return {
+        root: `${normalizedPath.slice(0, 2)}/`,
+        rest: normalizedPath.slice(2).replace(/^\/+/, ""),
+      }
+    }
+  }
+  if (normalizedPath.startsWith("/")) {
+    return { root: "/", rest: normalizedPath.replace(/^\/+/, "") }
+  }
+  return { root: "", rest: normalizedPath }
+}
+
+function collapseRelativeSegments(
+  baseParts: readonly string[],
+  targetSegments: readonly string[],
+  windows: boolean,
+): string[] | null {
+  const parts = [...baseParts]
+  for (const rawPart of targetSegments) {
+    if (rawPart === "") continue
+    const part = decodePathSegment(rawPart)
+    if (
+      part.includes("/")
+      || part.includes("\0")
+      || (windows && (part.includes("\\") || part.includes(":")))
+    ) {
+      return null
+    }
     if (part === "" || part === ".") continue
     if (part === "..") {
       parts.pop()
@@ -221,7 +264,113 @@ export function resolveMarkdownHref(docPath: string, href: string): string {
     }
     parts.push(part)
   }
-  return (rooted ? "/" : "") + parts.join("/")
+  return parts
+}
+
+const PASSTHROUGH_ASSET_SCHEME = /^(?:data:|https?:|asset:|omdasset:|blob:|file:)/i
+const WINDOWS_DRIVE_ASSET_PATH = /^[A-Za-z]:[\\/]/
+const NON_DRIVE_URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/
+
+export function isPassthroughAssetUrl(rawSrc: string): boolean {
+  return PASSTHROUGH_ASSET_SCHEME.test(rawSrc.trim())
+}
+
+/**
+ * Format a raw Markdown image `src` as the `encodeURIComponent` query payload
+ * for `${convertFileSrc(token, "omdasset")}?src=<encoded>`.
+ *
+ * Performs zero path splitting or percent-decoding on the client so Rust owns
+ * path parsing, `#fragment` / `?query` stripping, separator handling, and
+ * single-pass percent-decoding. Rejects empty/NUL inputs, pass-through URI
+ * schemes, protocol-relative `//...`, Windows UNC shares, and non-drive schemes.
+ */
+export function formatOmdAssetQuery(rawSrc: string): string | null {
+  const trimmed = rawSrc.trim()
+  if (!trimmed || trimmed.includes("\0")) return null
+  if (PASSTHROUGH_ASSET_SCHEME.test(trimmed)) return null
+  if (trimmed.startsWith("//") && !EXTENDED_DRIVE_PREFIX.test(trimmed)) return null
+  const plain = plainPath(trimmed)
+  if (plain.startsWith("\\\\") || plain.startsWith("//")) return null
+  if (!WINDOWS_DRIVE_ASSET_PATH.test(plain) && NON_DRIVE_URI_SCHEME.test(plain)) return null
+  return encodeURIComponent(trimmed)
+}
+
+/**
+ * Resolve a Markdown link or image target against `docPath`, preserving any
+ * `#anchor` fragment separately from the resolved target path.
+ *
+ * Strips Windows extended-length prefixes (`\\?\C:\…`, `\\?\UNC\…`) first,
+ * preserves Windows drive (`C:/…`) and UNC share (`//server/share/…`) roots,
+ * decodes `href` segments once without decoding `docPath` itself, rejects
+ * encoded separator traversal (`%2F` / `%5C`), and keeps POSIX backslashes
+ * literal (`isWindowsPath(docPath)` gates separator normalization).
+ */
+export function parseMarkdownHref(docPath: string, href: string): ParsedMarkdownHref {
+  if (URI_SCHEME_OR_PROTOCOL_REL.test(href)) return { path: href, anchor: null }
+  if (href.startsWith("#")) {
+    return { path: plainPath(docPath), anchor: href.length > 1 ? href : null }
+  }
+  const hashIndex = href.indexOf("#")
+  const beforeHash = hashIndex >= 0 ? href.slice(0, hashIndex) : href
+  const rawAnchor = hashIndex >= 0 ? href.slice(hashIndex) : ""
+  const anchor = rawAnchor.length > 1 ? rawAnchor : null
+  const queryIndex = beforeHash.indexOf("?")
+  const rawTarget = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash
+
+  if (rawTarget.startsWith("\\\\") && !EXTENDED_DRIVE_PREFIX.test(rawTarget) && !EXTENDED_UNC_PREFIX.test(rawTarget)) {
+    const uncSegments = rawTarget.slice(2).split("\\")
+    const decodedUnc: string[] = []
+    for (const seg of uncSegments) {
+      const dec = decodePathSegment(seg)
+      if (dec.includes("/") || dec.includes("\\") || dec.includes("\0") || dec.includes(":")) {
+        return { path: "", anchor: null }
+      }
+      decodedUnc.push(dec)
+    }
+    return { path: `\\\\${decodedUnc.join("\\")}`, anchor }
+  }
+  if (/^[A-Za-z]:[\\/]/.test(rawTarget) || EXTENDED_DRIVE_PREFIX.test(rawTarget) || EXTENDED_UNC_PREFIX.test(rawTarget)) {
+    const normTarget = plainPath(rawTarget).replace(/\\/g, "/")
+    const { root, rest } = splitNormalizedRoot(normTarget, true)
+    const parts = collapseRelativeSegments([], rest.split("/"), true)
+    if (parts === null) return { path: "", anchor: null }
+    return { path: root + parts.join("/"), anchor }
+  }
+
+  const plainDoc = plainPath(docPath)
+  const windows = windowsForm(plainDoc)
+  const normalize = (value: string) => (windows ? value.replace(/\\/g, "/") : value)
+  const normalizedDoc = normalize(plainDoc)
+  const { root, rest } = splitNormalizedRoot(normalizedDoc, windows)
+  const normalizedTarget = normalize(rawTarget)
+  if (normalizedTarget === "") {
+    return { path: plainDoc, anchor }
+  }
+  if (normalizedTarget.startsWith("/")) {
+    const parts = collapseRelativeSegments([], normalizedTarget.slice(1).split("/"), windows)
+    if (parts === null) return { path: "", anchor: null }
+    return { path: `${root || "/"}${parts.join("/")}`, anchor }
+  }
+
+  const lastSlash = rest.lastIndexOf("/")
+  const baseDir = lastSlash >= 0 ? rest.slice(0, lastSlash) : ""
+  const baseParts = baseDir ? baseDir.split("/").filter(Boolean) : []
+  const parts = collapseRelativeSegments(baseParts, normalizedTarget.split("/"), windows)
+  if (parts === null) return { path: "", anchor: null }
+  return { path: root + parts.join("/"), anchor }
+}
+
+/**
+ * Join `href` to the document directory, collapse `.` / `..`, decode percent
+ * segments safely, and strip `#anchor` / `?query`.
+ */
+export function resolveMarkdownHref(docPath: string, href: string): string {
+  return parseMarkdownHref(docPath, href).path
+}
+
+/** Alias of `resolveMarkdownHref` for local image and export asset callers. */
+export function resolveDocRelativePath(docPath: string, src: string): string {
+  return parseMarkdownHref(docPath, src).path
 }
 
 export function openFolder(workspace: Workspace, folder: string): Workspace {
@@ -238,5 +387,26 @@ export function findTabByPath(workspace: Workspace, path: string): EditorSession
   return workspace.tabs.find(tab => {
     const openPath = sessionPath(tab)
     return openPath !== null && samePath(openPath, path)
+  })
+}
+
+export function openWorkspacePaths(workspace: Workspace): string[] {
+  const paths: string[] = []
+  for (const tab of workspace.tabs) {
+    const path = sessionPath(tab)
+    if (path !== null) paths.push(path)
+  }
+  return paths
+}
+
+export function revokeDocumentAssetsIfClosed(
+  revoke: ((documentPath: string, activePaths: readonly string[]) => Promise<void>) | undefined,
+  documentPath: string | null,
+  workspace: Workspace,
+): void {
+  if (!revoke || !documentPath) return
+  if (findTabByPath(workspace, documentPath)) return
+  void revoke(documentPath, openWorkspacePaths(workspace)).catch(() => {
+    // Best-effort revocation; window teardown drops all grants unconditionally.
   })
 }

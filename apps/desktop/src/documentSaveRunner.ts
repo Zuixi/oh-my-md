@@ -4,6 +4,7 @@ import type {
   DocumentErrorCode,
   DocumentCommandError,
   ExpectedDocumentVersion,
+  SaveDocumentOptions,
   SaveDocumentResult,
 } from "./desktopServices"
 import { toDocumentCommandError } from "./desktopServices"
@@ -35,8 +36,9 @@ import {
 } from "./normalizationCoordinator"
 import type { NormalizationByTab } from "./normalizationState"
 import { SAVE_COPY_SAME_PATH_MESSAGE } from "./conflictActions"
-import { markSaved, recoveryKey, sessionContentLoaded, sessionDirty, sessionPath, sessionVersion, type EditorSession } from "./session"
-import { replaceTabSession, samePath, type Workspace } from "./workspace"
+import { markSaved, recoveryKey, sessionAssetToken, sessionContentLoaded, sessionDirty, sessionPath, sessionVersion, type EditorSession } from "./session"
+import { replaceTabSession, revokeDocumentAssetsIfClosed, samePath, type Workspace } from "./workspace"
+import { setEditorDocumentContext } from "./Editor"
 import { t } from "./i18n"
 
 export type SaveMode =
@@ -79,10 +81,11 @@ export interface DocumentSaveHost {
     path: string,
     contents: string,
     expected: ExpectedDocumentVersion,
+    options?: SaveDocumentOptions,
   ) => Promise<SaveDocumentResult>
   readonly readDocument: (path: string) => Promise<DiskSnapshot>
   readonly readDocumentVersion: (path: string) => Promise<ExpectedDocumentVersion>
-  readonly allowDocumentAssets: (path: string) => Promise<void>
+  readonly revokeDocumentAssets?: (documentPath: string, activePaths: readonly string[]) => Promise<void>
   readonly revealFolder: (path: string) => void
   readonly rememberRecent: (path: string) => void
   readonly syncDoc: (doc: string, tabId: number) => void
@@ -256,17 +259,25 @@ export function createGuardedDocumentSaver(host: DocumentSaveHost) {
           return
         }
         if (result.status === "saved") {
-          await host.allowDocumentAssets(targetPath)
-          if (!stillTarget()) return
           const currentTab = host.getTab(tabId)
           if (!currentTab) return
+          const previousPath = sessionPath(currentTab)
           // Save-as changes the tab's recovery identity; the old record must go
           // once the new one is clear, or the next launch offers the already
           // saved file as a draft.
           const previousRecoveryKey = recoveryKey(currentTab)
-          const saved = markSaved(currentTab, targetPath, snapshot, result.version)
+          const saved = markSaved(currentTab, targetPath, snapshot, result.version, result.assetToken)
           const savedRecoveryKey = recoveryKey(saved)
-          host.setWorkspace(replaceTabSession(host.getWorkspace(), saved))
+          const updatedWorkspace = replaceTabSession(host.getWorkspace(), saved)
+          host.setWorkspace(updatedWorkspace)
+          try {
+            setEditorDocumentContext(view, targetPath, sessionAssetToken(saved))
+          } catch {
+            /* fake views without EditorState */
+          }
+          if (previousPath !== null && !samePath(previousPath, targetPath)) {
+            revokeDocumentAssetsIfClosed(host.revokeDocumentAssets, previousPath, updatedWorkspace)
+          }
           host.revealFolder(targetPath)
           host.rememberRecent(targetPath)
           host.onSaved?.(targetPath)
@@ -356,10 +367,12 @@ export function createSaveCopy(host: Pick<
   | "pickSavePath"
   | "readDocumentVersion"
   | "saveDocument"
-  | "allowDocumentAssets"
   | "enqueue"
   | "reportStatus"
->) {
+> & {
+  readonly getWorkspace?: () => Workspace
+  readonly revokeDocumentAssets?: DocumentSaveHost["revokeDocumentAssets"]
+}) {
   return async function saveCopy(tabId: number): Promise<void> {
     const tab = host.getTab(tabId)
     if (!tab) return
@@ -377,28 +390,33 @@ export function createSaveCopy(host: Pick<
 
     const contents = host.getContents(tabId)
     await host.enqueue(tabId, async () => {
-      let expected: ExpectedDocumentVersion
       try {
-        const probe = await host.readDocumentVersion(pickedPath)
-        expected = probe.kind === "existing"
-          ? { kind: "existing", version: probe.version }
-          : { kind: "missing" }
-      } catch (error) {
-        const cmd = toDocumentCommandError(error)
-        host.reportStatus(userFacingSaveError(cmd))
-        return
-      }
-      try {
-        const result = await host.saveDocument(pickedPath, contents, expected)
-        if (result.status === "saved") {
-          await host.allowDocumentAssets(pickedPath)
-          host.reportStatus(`Saved copy to ${pickedPath}`)
+        let expected: ExpectedDocumentVersion
+        try {
+          const probe = await host.readDocumentVersion(pickedPath)
+          expected = probe.kind === "existing"
+            ? { kind: "existing", version: probe.version }
+            : { kind: "missing" }
+        } catch (error) {
+          const cmd = toDocumentCommandError(error)
+          host.reportStatus(userFacingSaveError(cmd))
           return
         }
-        host.reportStatus("Save copy failed")
-      } catch (error) {
-        const cmd = toDocumentCommandError(error)
-        host.reportStatus(userFacingSaveError(cmd))
+        try {
+          const result = await host.saveDocument(pickedPath, contents, expected, { retainGrant: false })
+          if (result.status === "saved") {
+            host.reportStatus(`Saved copy to ${pickedPath}`)
+            return
+          }
+          host.reportStatus("Save copy failed")
+        } catch (error) {
+          const cmd = toDocumentCommandError(error)
+          host.reportStatus(userFacingSaveError(cmd))
+        }
+      } finally {
+        if (host.getWorkspace) {
+          revokeDocumentAssetsIfClosed(host.revokeDocumentAssets, pickedPath, host.getWorkspace())
+        }
       }
     })
   }

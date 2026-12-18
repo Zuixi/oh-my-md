@@ -552,7 +552,7 @@ describe("App document session", () => {
     const harness = makeAppHarness()
     harness.renderApp()
     await harness.openIntoActive("/notes/doc.md", "saved")
-    expect(harness.services.allowDocumentAssets).toHaveBeenCalledWith("/notes/doc.md")
+    expect(harness.services.allowDocumentAssets).not.toHaveBeenCalled()
 
     edit(harness, 1, "edited")
     expectPathShown("/notes/doc.md", { dirty: true })
@@ -688,9 +688,7 @@ describe("App document session", () => {
     await waitFor(() => {
       expectPathShown("/notes/first-choice.md")
     })
-    expect(harness.services.allowDocumentAssets).toHaveBeenCalledWith(
-      "/notes/first-choice.md",
-    )
+    expect(harness.services.allowDocumentAssets).not.toHaveBeenCalled()
     expect(harness.services.pickSavePath).toHaveBeenCalledOnce()
     await waitFor(() => expect(harness.services.saveDocument).toHaveBeenCalledTimes(2))
     expect(harness.services.saveDocument).toHaveBeenNthCalledWith(

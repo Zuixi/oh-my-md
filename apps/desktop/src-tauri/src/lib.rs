@@ -1,4 +1,5 @@
 mod app_lifecycle;
+mod asset_protocol;
 mod auth_scope;
 mod build_info;
 mod diagnostics;
@@ -11,6 +12,7 @@ mod log_capture;
 mod logging;
 mod menu;
 mod mermaid_cache;
+mod mermaid_svg_safety;
 mod opener;
 mod paste_assets;
 mod recents;
@@ -400,20 +402,12 @@ async fn save_session_state(
 }
 
 #[tauri::command]
-async fn allow_workspace_dir(
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-    path: String,
-) -> Result<(), String> {
+async fn allow_workspace_dir(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
     let label = window.label().to_string();
     blocked("allow workspace dir", move || {
         // The path must already be a granted root (or a lone document's own folder):
         // a webview asking for `/` or `~/.ssh` gets nothing.
-        let (directory, recursive) =
-            auth_scope::authorize_requested_workspace_dir(&label, Path::new(&path))?;
-        app.asset_protocol_scope()
-            .allow_directory(directory, recursive)
-            .map_err(|e| format!("failed to allow workspace directory: {e}"))
+        auth_scope::authorize_requested_workspace_dir(&label, Path::new(&path)).map(|_| ())
     })
     .await
 }
@@ -423,37 +417,8 @@ async fn allow_document_assets(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     document_path: String,
-) -> Result<(), String> {
-    let label = window.label().to_string();
-    blocked("allow document assets", move || {
-        let document = Path::new(&document_path);
-        let directory = auth_scope::authorized_document_directory(Some(&label), document)?;
-        if auth_scope::is_document_inside_workspace(Some(&label), document) {
-            app.asset_protocol_scope()
-                .allow_directory(&directory, true)
-                .map_err(|e| format!("failed to allow document assets: {e}"))?;
-        } else {
-            // SEC-02: a standalone document must not promote its whole tree. Its
-            // folder is non-recursive; `assets/` is the one recursive exception.
-            app.asset_protocol_scope()
-                .allow_directory(&directory, false)
-                .map_err(|e| format!("failed to allow document assets: {e}"))?;
-            let assets = directory.join("assets");
-            if assets.is_dir() {
-                app.asset_protocol_scope()
-                    .allow_directory(assets, true)
-                    .map_err(|e| format!("failed to allow document assets: {e}"))?;
-            }
-        }
-        // This grant is what gives a standalone file version history.
-        if documents::is_markdown_path(document) || document.exists() {
-            if let Err(error) = auth_scope::authorize_document_file(&label, document) {
-                log::warn!("document authorization failed: {error}");
-            }
-        }
-        Ok(())
-    })
-    .await
+) -> Result<String, String> {
+    asset_protocol::allow_document_assets(app, window, document_path).await
 }
 
 /// Drained by the webview after mount: launch-time Opened events can fire
@@ -472,6 +437,8 @@ pub fn run() {
     logging::install_panic_hook();
     let builder = export::builder_with_export_protocol();
     builder
+        .register_asynchronous_uri_scheme_protocol("omdasset", asset_protocol::serve)
+        .manage(asset_protocol::AssetTokenRegistry::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             // Markdown file arguments open in this instance (macOS delivers
             // the same via RunEvent::Opened instead of a second process);
@@ -531,6 +498,8 @@ pub fn run() {
                     }
                 }
             }
+            app.state::<asset_protocol::AssetTokenRegistry>()
+                .revive_window("main");
             app.state::<Mutex<windows::WindowRegistry>>()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -584,9 +553,10 @@ pub fn run() {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .unregister(window.label());
-                    // A destroyed window's filesystem grants must not outlive
-                    // it (SEC-04), nor its queued opens, watches, or View state.
+                    // A destroyed window's filesystem grants and asset tokens must
+                    // not outlive it (SEC-04), nor its queued opens, watches, or View state.
                     auth_scope::revoke_window(window.label());
+                    asset_protocol::drop_window_tokens(app, window.label());
                     // Unpasted bytes of a closed window never become a document.
                     let paste_state = app.state::<paste_assets::PasteAssetState>();
                     paste_assets::discard_window_batches(&paste_state, window.label());
@@ -635,6 +605,7 @@ pub fn run() {
             opener::open_external_url,
             opener::reveal_in_finder,
             allow_document_assets,
+            asset_protocol::revoke_document_assets,
             list_dir,
             search_markdown,
             list_markdown_files,
@@ -707,7 +678,7 @@ pub fn run() {
                     if !documents::is_markdown_path(&path) {
                         continue;
                     }
-                    windows::route_open_file(app, &path.to_string_lossy());
+                    windows::route_open_file(app, &auth_scope::display_path_string(&path));
                 }
             }
             // macOS dock-icon click (no file): bring back the most recent

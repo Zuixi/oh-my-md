@@ -11,20 +11,42 @@
 //! `save_settings`, `save_session_state`, and `save_recent_files` validate
 //! against existing grants or persisted state instead.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 mod path_eval;
-pub(crate) use path_eval::{
-    absolute_path, canonical_directory, canonical_parent_and_name, has_markdown_extension,
-    reject_traversal, resolve_canonical_with_missing_tail,
+mod persisted;
+mod reparse_guard;
+#[cfg(test)]
+use path_eval::absolute_path;
+use path_eval::{
+    access_mode_keys, file_grant_keys, lexical_path, parent_and_name, paths_match_simplified,
+    root_grants,
 };
-use path_eval::{has_visible_components, lexical_path, parent_and_name, root_grants};
+pub(crate) use path_eval::{
+    canonical_directory, canonical_parent_and_name, decode_markdown_segment_once,
+    display_path_string, document_directory_for_assets, has_markdown_extension,
+    has_strictly_visible_normal_components, has_uri_scheme, has_visible_components,
+    is_single_normal_component, is_windows_drive_path, is_windows_drive_segment,
+    is_windows_reserved_stem, reject_traversal, resolve_canonical_with_missing_tail,
+    simplify_path_str, strip_prefix_components, workspace_directory, SegmentDecodeError,
+};
+#[cfg(test)]
+use persisted::validate_session_value_for_save;
+pub use persisted::{
+    authorize_from_session_json, authorize_from_settings_json, validate_session_json_for_save,
+    validate_settings_json_for_save,
+};
+#[cfg(test)]
+pub(crate) use reparse_guard::is_allowed_standalone_relative_with_home;
+pub(crate) use reparse_guard::{is_allowed_standalone_relative, reject_untrusted_reparse_to_unc};
 
 /// Scope for call sites with no window; never means "anything is allowed".
 const INTERNAL_SCOPE: &str = "test";
+const MAX_DESTROYED_WINDOW_TOMBSTONES: usize = 1024;
+const WINDOW_DESTROYED: &str = "window has been destroyed";
 
 const FILE_UNAUTHORIZED: &str = "path is outside the authorized workspace";
 const WORKSPACE_UNAUTHORIZED: &str = "workspace directory was not authorized by user selection";
@@ -43,6 +65,9 @@ const WORKSPACE_ROOT_ENTRY: &str = "the workspace root itself cannot be renamed 
 #[derive(Debug, Default)]
 struct WindowAuth {
     roots: Vec<PathBuf>,
+    /// Pre-canonicalization simplified paths of trusted workspace roots (for
+    /// pure-memory lexical pre-checks before `canonicalize`, e.g. macOS `/var`).
+    lexical_roots: Vec<PathBuf>,
     files: Vec<PathBuf>,
     css_files: Vec<PathBuf>,
     export_targets: Vec<PathBuf>,
@@ -88,10 +113,47 @@ impl WindowAuth {
     }
 }
 
-static SCOPES: LazyLock<Mutex<BTreeMap<String, WindowAuth>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+#[derive(Default)]
+struct ScopeStore {
+    scopes: BTreeMap<String, WindowAuth>,
+    destroyed: HashSet<String>,
+    destroyed_order: VecDeque<String>,
+}
 
-fn scopes() -> std::sync::MutexGuard<'static, BTreeMap<String, WindowAuth>> {
+impl ScopeStore {
+    fn get(&self, label: &str) -> Option<&WindowAuth> {
+        self.scopes.get(label)
+    }
+
+    fn auth_mut(&mut self, label: &str) -> Result<&mut WindowAuth, String> {
+        if self.destroyed.contains(label) {
+            return Err(WINDOW_DESTROYED.into());
+        }
+        Ok(self.scopes.entry(label.to_string()).or_default())
+    }
+
+    fn mark_destroyed(&mut self, label: &str) {
+        self.scopes.remove(label);
+        if self.destroyed.insert(label.to_string()) {
+            if self.destroyed_order.len() >= MAX_DESTROYED_WINDOW_TOMBSTONES {
+                if let Some(oldest) = self.destroyed_order.pop_front() {
+                    self.destroyed.remove(&oldest);
+                }
+            }
+            self.destroyed_order.push_back(label.to_string());
+        }
+    }
+
+    fn revive(&mut self, label: &str) {
+        if self.destroyed.remove(label) {
+            self.destroyed_order.retain(|item| item != label);
+        }
+    }
+}
+
+static SCOPES: LazyLock<Mutex<ScopeStore>> = LazyLock::new(|| Mutex::new(ScopeStore::default()));
+
+fn scopes() -> std::sync::MutexGuard<'static, ScopeStore> {
     SCOPES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -110,11 +172,8 @@ fn push_unique(list: &mut Vec<PathBuf>, path: PathBuf) {
 fn grant_path(window_label: &str, file: &Path, kind: PathKind) -> Result<PathBuf, String> {
     let resolved = resolve_canonical_with_missing_tail(file)?;
     let lexical = lexical_path(file);
-    let mut scopes = scopes();
-    let granted = scopes
-        .entry(window_label.to_string())
-        .or_default()
-        .paths_mut(kind);
+    let mut store = scopes();
+    let granted = store.auth_mut(window_label)?.paths_mut(kind);
     push_unique(granted, resolved.clone());
     if let Some(lexical) = lexical {
         push_unique(granted, lexical);
@@ -130,8 +189,8 @@ fn assert_path(
 ) -> Result<PathBuf, String> {
     let target = resolve_canonical_with_missing_tail(file)?;
     let lexical = lexical_path(file);
-    let scopes = scopes();
-    let authorized = scopes.get(scope_label(window_label)).is_some_and(|auth| {
+    let store = scopes();
+    let authorized = store.get(scope_label(window_label)).is_some_and(|auth| {
         let granted = auth.paths(kind);
         granted.contains(&target) || lexical.is_some_and(|path| granted.contains(&path))
     });
@@ -145,17 +204,90 @@ fn assert_path(
 /// Grants `dir` (canonicalized) to one window's workspace scope.
 pub fn authorize_workspace_root(window_label: &str, dir: &Path) -> Result<PathBuf, String> {
     let root = canonical_directory(dir)?;
-    let mut scopes = scopes();
-    let auth = scopes.entry(window_label.to_string()).or_default();
+    let lexical = PathBuf::from(display_path_string(dir));
+    let mut store = scopes();
+    let auth = store.auth_mut(window_label)?;
     push_unique(&mut auth.roots, root.clone());
+    push_unique(&mut auth.lexical_roots, lexical);
     Ok(root)
 }
 
-/// Grants one document file to a window. Called after a trusted pick, an OS
-/// open, or a successful read/save so a standalone file (no workspace folder)
-/// stays editable and keeps version history.
+/// Replaces `window_label`'s workspace roots with `dir` (canonicalized) when switching
+/// folders, dropping prior roots while preserving standalone `files` and `css_files`.
+pub fn replace_workspace_root(window_label: &str, dir: &Path) -> Result<PathBuf, String> {
+    let root = canonical_directory(dir)?;
+    let lexical = PathBuf::from(display_path_string(dir));
+    let mut store = scopes();
+    let auth = store.auth_mut(window_label)?;
+    auth.roots.clear();
+    auth.roots.push(root.clone());
+    auth.lexical_roots.clear();
+    push_unique(&mut auth.lexical_roots, lexical);
+    Ok(root)
+}
+
+/// Grants one document file to a window. Called after a trusted pick or an OS
+/// open so a standalone file (no workspace folder) stays editable.
 pub fn authorize_document_file(window_label: &str, file: &Path) -> Result<PathBuf, String> {
     grant_path(window_label, file, PathKind::Files)
+}
+
+/// Grants `file` in `auth.files` ONLY when it is not already covered by one of
+/// the window's authorized workspace `roots`, preventing workspace documents
+/// from remaining in `auth.files` after workspace switches or closes.
+pub fn authorize_standalone_document_file(
+    window_label: &str,
+    file: &Path,
+) -> Result<PathBuf, String> {
+    let resolved = resolve_canonical_with_missing_tail(file)?;
+    let lexical = lexical_path(file);
+    let mut store = scopes();
+    let auth = store.auth_mut(window_label)?;
+    if auth.roots.iter().any(|root| root_grants(root, &resolved)) {
+        return Ok(resolved);
+    }
+    push_unique(&mut auth.files, resolved.clone());
+    if let Some(lexical) = lexical {
+        push_unique(&mut auth.files, lexical);
+    }
+    Ok(resolved)
+}
+
+/// Removes `document_path` from `SCOPES[window_label].files` when it is absent
+/// from `active_paths` (leaving `roots` and `css_files` untouched), and returns
+/// its canonical parent directory when potentially eligible for asset-token
+/// revocation.
+pub(crate) fn revoke_document_file_if_inactive(
+    window_label: &str,
+    document_path: &Path,
+    active_paths: &[String],
+) -> Option<PathBuf> {
+    let doc_simplified = display_path_string(document_path);
+    if active_paths
+        .iter()
+        .any(|ap| paths_match_simplified(&simplify_path_str(ap), &doc_simplified))
+    {
+        return None;
+    }
+    let doc_keys = file_grant_keys(document_path);
+    let active_keys: HashSet<PathBuf> = active_paths
+        .iter()
+        .flat_map(|ap| file_grant_keys(Path::new(ap)))
+        .collect();
+    {
+        let mut store = scopes();
+        if let Some(auth) = store.scopes.get_mut(window_label) {
+            auth.files
+                .retain(|entry| active_keys.contains(entry) || !doc_keys.contains(entry));
+        }
+    }
+    document_directory_for_assets(document_path)
+        .ok()
+        .or_else(|| {
+            resolve_canonical_with_missing_tail(document_path)
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+        })
 }
 
 /// Grants one custom stylesheet to a window (native CSS picker, or the path
@@ -190,10 +322,39 @@ pub fn assert_export_target_authorized(
     )
 }
 
-/// Drops everything `window_label` was granted. Called from
-/// `WindowEvent::Destroyed` so a closed workspace stops being reachable.
+/// Drops everything `window_label` was granted and tombstones the label so
+/// racing in-flight tasks cannot resurrect grants after `WindowEvent::Destroyed`.
 pub fn revoke_window(window_label: &str) {
-    scopes().remove(window_label);
+    scopes().mark_destroyed(window_label);
+}
+
+/// Clears any destroyed-window tombstone when `WindowRegistry` registers a
+/// fresh window label.
+pub(crate) fn revive_window(window_label: &str) {
+    scopes().revive(window_label);
+}
+
+/// Rejects empty, auxiliary (`omd-export-*`), or tombstoned window labels.
+pub(crate) fn assert_window_alive(window_label: &str) -> Result<(), String> {
+    if window_label.is_empty() || !crate::windows::is_editor_window_label(window_label) {
+        return Err(FILE_UNAUTHORIZED.into());
+    }
+    if scopes().destroyed.contains(window_label) {
+        return Err(WINDOW_DESTROYED.into());
+    }
+    Ok(())
+}
+
+/// Returns the deepest granted workspace root covering `canonical_dir`, if any.
+pub(crate) fn matching_workspace_root(window_label: &str, canonical_dir: &Path) -> Option<PathBuf> {
+    let store = scopes();
+    store.get(window_label).and_then(|auth| {
+        auth.roots
+            .iter()
+            .filter(|root| canonical_dir == *root || canonical_dir.starts_with(root))
+            .max_by_key(|root| root.as_os_str().len())
+            .cloned()
+    })
 }
 
 /// Requires `dir` to be inside one of this window's workspace roots.
@@ -307,16 +468,24 @@ pub fn assert_file_or_workspace_authorized(
 /// compromised renderer clear its own protection. Only the host's own
 /// stat/read results may call this.
 pub fn set_document_access_mode(window_label: &str, file: &Path, mode: AccessMode) {
-    if mode == AccessMode::ReadWrite
-        && scopes()
-            .get(window_label)
-            .is_none_or(|auth| auth.read_only_files.is_empty())
     {
-        return;
+        let store = scopes();
+        if store.destroyed.contains(window_label) {
+            return;
+        }
+        if mode == AccessMode::ReadWrite
+            && store
+                .get(window_label)
+                .is_none_or(|auth| auth.read_only_files.is_empty())
+        {
+            return;
+        }
     }
     let keys = access_mode_keys(file);
-    let mut scopes = scopes();
-    let auth = scopes.entry(window_label.to_string()).or_default();
+    let mut store = scopes();
+    let Ok(auth) = store.auth_mut(window_label) else {
+        return;
+    };
     for key in keys {
         match mode {
             AccessMode::ReadOnly => push_unique(&mut auth.read_only_files, key),
@@ -333,22 +502,6 @@ pub fn is_document_read_only(window_label: Option<&str>, file_path: &Path) -> bo
     scopes
         .get(scope_label(window_label))
         .is_some_and(|auth| keys.iter().any(|key| auth.read_only_files.contains(key)))
-}
-
-/// The path forms one document can be granted under: its canonical form and,
-/// for a symlinked node, the link itself. A path that cannot be resolved falls
-/// back to its literal form, so an unclassifiable path is still matchable
-/// rather than silently losing its read-only verdict.
-fn access_mode_keys(file: &Path) -> Vec<PathBuf> {
-    let mut keys = Vec::with_capacity(2);
-    match resolve_canonical_with_missing_tail(file) {
-        Ok(resolved) => keys.push(resolved),
-        Err(_) => keys.push(file.to_path_buf()),
-    }
-    if let Some(lexical) = lexical_path(file) {
-        keys.push(lexical);
-    }
-    keys
 }
 
 /// A document this window may write: authorized, not opened read-only, and not
@@ -394,12 +547,92 @@ fn exceeds_read_only_threshold(path: &Path) -> bool {
     })
 }
 
+#[cfg(test)]
 fn is_inside_root(scope: &str, canonical: &Path) -> bool {
     let scopes = scopes();
     scopes.get(scope).is_some_and(|auth| {
         auth.roots
             .iter()
             .any(|root| canonical == root || canonical.starts_with(root))
+    })
+}
+
+/// Live authorization scope for an `omdasset` directory token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssetDirScope {
+    /// `doc_dir` is a visible directory inside one of the window's workspace roots.
+    Workspace,
+    /// `doc_dir` is the parent directory of an explicitly granted document file.
+    Standalone,
+}
+
+/// Re-verifies that `window_label` currently holds a live workspace or
+/// standalone-file grant covering `canonical_doc_dir`.
+pub(crate) fn live_asset_dir_scope(
+    window_label: &str,
+    canonical_doc_dir: &Path,
+) -> Option<AssetDirScope> {
+    let scopes = scopes();
+    let auth = scopes.get(window_label)?;
+    let in_visible_root = auth.roots.iter().any(|root| {
+        canonical_doc_dir
+            .strip_prefix(root)
+            .is_ok_and(has_visible_components)
+    });
+    if in_visible_root {
+        return Some(AssetDirScope::Workspace);
+    }
+    if auth
+        .files
+        .iter()
+        .any(|file| file.parent() == Some(canonical_doc_dir))
+    {
+        return Some(AssetDirScope::Standalone);
+    }
+    None
+}
+
+/// Pure-memory lexical check (zero filesystem syscalls) verifying that
+/// `lexical_path` starts with one of `window_label`'s live workspace roots and
+/// has only visible normal relative components. Must succeed before calling
+/// `std::fs::canonicalize` on any absolute or UNC asset path.
+pub(crate) fn is_lexically_in_workspace_roots(
+    window_label: &str,
+    lexical_path: &Path,
+    allow_root_itself: bool,
+) -> bool {
+    let store = scopes();
+    store.get(window_label).is_some_and(|auth| {
+        auth.roots
+            .iter()
+            .chain(auth.lexical_roots.iter())
+            .any(|root| {
+                let Some(relative) = strip_prefix_components(lexical_path, root) else {
+                    return false;
+                };
+                (allow_root_itself || !relative.as_os_str().is_empty())
+                    && has_strictly_visible_normal_components(relative)
+            })
+    })
+}
+
+/// Checks whether `canonical_path` lies inside at least one authorized
+/// workspace root of `window_label` with only visible relative components.
+/// When `allow_root_itself` is false, `canonical_path` must be a descendant.
+pub(crate) fn is_visible_in_workspace_roots(
+    window_label: &str,
+    canonical_path: &Path,
+    allow_root_itself: bool,
+) -> bool {
+    let scopes = scopes();
+    scopes.get(window_label).is_some_and(|auth| {
+        auth.roots.iter().any(|root| {
+            let Ok(relative) = canonical_path.strip_prefix(root) else {
+                return false;
+            };
+            (allow_root_itself || !relative.as_os_str().is_empty())
+                && has_visible_components(relative)
+        })
     })
 }
 
@@ -448,13 +681,6 @@ pub fn authorized_watch_path(window_label: &str, path: &Path) -> Option<PathBuf>
     }
 }
 
-/// `allow_workspace_dir` root: absolute, no traversal, existing directory.
-pub(crate) fn workspace_directory(path: &Path) -> Result<PathBuf, String> {
-    absolute_path(path)
-        .map_err(|_| "workspace path must be an absolute path without traversal".to_string())?;
-    std::fs::canonicalize(path).map_err(|e| format!("failed to resolve workspace directory: {e}"))
-}
-
 /// Validates a webview-requested workspace grant. Only two requests are
 /// legitimate: a folder a trusted Rust origin already granted (native picker,
 /// restored session), or — for the first standalone file of an empty window —
@@ -467,9 +693,11 @@ pub fn authorize_requested_workspace_dir(
     path: &Path,
 ) -> Result<(PathBuf, bool), String> {
     let directory = workspace_directory(path)?;
-    let mut scopes = scopes();
-    let auth = scopes.entry(window_label.to_string()).or_default();
+    let lexical = PathBuf::from(display_path_string(path));
+    let mut store = scopes();
+    let auth = store.auth_mut(window_label)?;
     if auth.roots.contains(&directory) {
+        push_unique(&mut auth.lexical_roots, lexical);
         return Ok((directory, true));
     }
     let home = dirs::home_dir().and_then(|home| std::fs::canonicalize(home).ok());
@@ -484,10 +712,12 @@ pub fn authorize_requested_workspace_dir(
         return Err(WORKSPACE_UNAUTHORIZED.into());
     }
     auth.roots.push(directory.clone());
+    push_unique(&mut auth.lexical_roots, lexical);
     Ok((directory, true))
 }
 
 /// Whether `document_path` lives in a workspace root; standalone answers false.
+#[cfg(test)]
 pub fn is_document_inside_workspace(window_label: Option<&str>, document_path: &Path) -> bool {
     resolve_canonical_with_missing_tail(document_path)
         .is_ok_and(|target| is_inside_root(scope_label(window_label), &target))
@@ -501,142 +731,6 @@ pub fn authorized_document_directory(
 ) -> Result<PathBuf, String> {
     assert_file_or_workspace_authorized(window_label, document_path)?;
     document_directory_for_assets(document_path)
-}
-
-/// Directory the asset protocol needs in scope: the canonical parent.
-pub(crate) fn document_directory_for_assets(document_path: &Path) -> Result<PathBuf, String> {
-    absolute_path(document_path)
-        .map_err(|_| "document path must be an absolute path without traversal".to_string())?;
-    let parent = document_path
-        .parent()
-        .ok_or_else(|| "document path must have a parent directory".to_string())?;
-    std::fs::canonicalize(parent).map_err(|e| format!("failed to resolve document directory: {e}"))
-}
-
-fn json_string(value: &serde_json::Value, key: &str) -> Option<String> {
-    value
-        .get(key)
-        .and_then(|entry| entry.as_str())
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_owned)
-}
-
-/// Every document path a `SavedSessionState` payload references.
-fn session_paths(value: &serde_json::Value) -> Vec<String> {
-    let open = value.get("openPaths").and_then(|entry| entry.as_array());
-    let tabs = value.get("hotExitTabs").and_then(|entry| entry.as_array());
-    open.into_iter()
-        .flatten()
-        .filter_map(|path| path.as_str())
-        .map(str::to_owned)
-        .chain(
-            tabs.into_iter()
-                .flatten()
-                .filter_map(|tab| json_string(tab, "path")),
-        )
-        .filter(|path| !path.is_empty())
-        .collect()
-}
-
-/// Grants a restored session's folder and files to the window replaying it, so
-/// crash-recovered tabs and standalone documents stay readable and saveable.
-pub fn authorize_from_session_json(window_label: &str, payload_json: &str) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload_json) else {
-        return;
-    };
-    if let Some(folder) = json_string(&value, "folder") {
-        if Path::new(&folder).is_dir() {
-            let _ = authorize_workspace_root(window_label, Path::new(&folder));
-        }
-    }
-    for path in session_paths(&value) {
-        let _ = authorize_document_file(window_label, Path::new(&path));
-    }
-}
-
-/// Grants the stylesheet a persisted settings payload points at.
-pub fn authorize_from_settings_json(window_label: &str, settings_json: &str) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(settings_json) else {
-        return;
-    };
-    if let Some(path) = json_string(&value, "customCssPath") {
-        let _ = authorize_custom_css(window_label, Path::new(&path));
-    }
-}
-
-pub(crate) fn validate_session_value_for_save(
-    window_label: &str,
-    value: &serde_json::Value,
-) -> Result<(), String> {
-    validate_session_values_for_save(window_label, value, None)
-}
-
-fn validate_session_values_for_save(
-    window_label: &str,
-    candidate: &serde_json::Value,
-    existing: Option<&serde_json::Value>,
-) -> Result<(), String> {
-    let persisted_folder = existing.and_then(|value| json_string(value, "folder"));
-    let persisted_paths = existing.map(session_paths).unwrap_or_default();
-    if let Some(folder) = json_string(candidate, "folder") {
-        let unchanged = persisted_folder.as_deref() == Some(folder.as_str());
-        if !unchanged && !is_authorized_directory(Some(window_label), Path::new(&folder)) {
-            return Err(SESSION_UNAUTHORIZED.into());
-        }
-    }
-    for path in session_paths(candidate) {
-        if persisted_paths.contains(&path) {
-            continue;
-        }
-        if assert_file_or_workspace_authorized(Some(window_label), Path::new(&path)).is_err() {
-            return Err(SESSION_UNAUTHORIZED.into());
-        }
-    }
-    Ok(())
-}
-
-/// Refuses a session shard that introduces a path this window never had.
-///
-/// A shard is just JSON the webview can write, so without this check a
-/// compromised renderer could persist `"/etc/passwd"` as an `openPath` and read
-/// it back as "restored state". A path already on disk keeps passing, so an
-/// existing shard stays saveable instead of wedging the flush.
-pub fn validate_session_json_for_save(
-    window_label: &str,
-    candidate_json: &str,
-    existing_disk_json: Option<&str>,
-) -> Result<(), String> {
-    let candidate: serde_json::Value = serde_json::from_str(candidate_json)
-        .map_err(|_| "session state is not valid JSON".to_string())?;
-    let Some(existing_raw) = existing_disk_json else {
-        return validate_session_value_for_save(window_label, &candidate);
-    };
-    let existing: Option<serde_json::Value> = serde_json::from_str(existing_raw).ok();
-    validate_session_values_for_save(window_label, &candidate, existing.as_ref())
-}
-
-/// Refuses a settings write that smuggles in an unvetted `customCssPath`; the
-/// already-persisted value keeps passing.
-pub fn validate_settings_json_for_save(
-    window_label: &str,
-    candidate_json: &str,
-    existing_disk_json: &str,
-) -> Result<(), String> {
-    let candidate: serde_json::Value = serde_json::from_str(candidate_json)
-        .map_err(|_| "settings are not valid JSON".to_string())?;
-    let Some(path) = json_string(&candidate, "customCssPath") else {
-        return Ok(());
-    };
-    let existing: Option<serde_json::Value> = serde_json::from_str(existing_disk_json).ok();
-    if existing
-        .as_ref()
-        .and_then(|value| json_string(value, "customCssPath"))
-        .as_deref()
-        == Some(path.as_str())
-    {
-        return Ok(());
-    }
-    assert_custom_css_authorized(Some(window_label), Path::new(&path)).map(|_| ())
 }
 
 /// Hands opens from one window to another; every path must already be
@@ -665,109 +759,3 @@ pub fn authorize_recovered_paths<'a>(window_label: &str, paths: impl IntoIterato
 #[cfg(test)]
 #[path = "auth_scope_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod perf_tests {
-    use super::*;
-
-    fn tmp(name: &str) -> PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("omd-auth-perf-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        path
-    }
-
-    #[test]
-    fn root_grants_never_authorize_lexical_symlink_escapes() {
-        let root = tmp("root-escape");
-        let outside = tmp("outside-escape");
-        let outside_doc = outside.join("secret.md");
-        std::fs::write(&outside_doc, "secret").unwrap();
-        let canonical_root = std::fs::canonicalize(&root).unwrap();
-        let canonical_outside = std::fs::canonicalize(&outside_doc).unwrap();
-        let lexical_inside = canonical_root.join("leak.md");
-
-        let mut auth = WindowAuth::default();
-        auth.roots.push(canonical_root);
-        // Only canonical `target` is checked against `roots`; a lexical path
-        // inside the root pointing outside must be rejected.
-        assert!(!is_file_or_workspace_authorized(
-            &auth,
-            &canonical_outside,
-            Some(&lexical_inside)
-        ));
-
-        // Explicit `files` grant still matches either `target` or `lexical`.
-        auth.files.push(lexical_inside.clone());
-        assert!(is_file_or_workspace_authorized(
-            &auth,
-            &canonical_outside,
-            Some(&lexical_inside)
-        ));
-
-        let _ = std::fs::remove_dir_all(root);
-        let _ = std::fs::remove_dir_all(outside);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn assert_file_or_workspace_authorized_rejects_symlink_escapes() {
-        use std::os::unix::fs::symlink;
-
-        let root = tmp("unix-escape");
-        let outside = tmp("unix-outside");
-        let secret_md = outside.join("secret.md");
-        let hidden = root.join(".env");
-        let non_md = root.join("Cargo.toml");
-        let real_md = root.join("real.md");
-        for file in [&secret_md, &hidden, &non_md, &real_md] {
-            std::fs::write(file, "x").unwrap();
-        }
-        let leak_outside = root.join("leak-outside.md");
-        let leak_hidden = root.join("leak-hidden.md");
-        let leak_non_md = root.join("leak-toml.md");
-        let valid_link = root.join("alias.md");
-        symlink(&secret_md, &leak_outside).unwrap();
-        symlink(&hidden, &leak_hidden).unwrap();
-        symlink(&non_md, &leak_non_md).unwrap();
-        symlink(&real_md, &valid_link).unwrap();
-
-        authorize_workspace_root("sym-escape-w", &root).unwrap();
-        assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &leak_outside).is_err());
-        assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &leak_hidden).is_err());
-        assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &leak_non_md).is_err());
-        assert!(assert_file_or_workspace_authorized(Some("sym-escape-w"), &valid_link).is_ok());
-
-        // Explicitly granting a symlink allows reading through both link and target.
-        authorize_document_file("sym-explicit-w", &leak_outside).unwrap();
-        assert!(assert_file_or_workspace_authorized(Some("sym-explicit-w"), &leak_outside).is_ok());
-        assert!(assert_file_or_workspace_authorized(Some("sym-explicit-w"), &secret_md).is_ok());
-
-        let _ = std::fs::remove_dir_all(root);
-        let _ = std::fs::remove_dir_all(outside);
-    }
-
-    #[test]
-    fn validate_session_value_for_save_enforces_grants_without_double_parse() {
-        let root = tmp("session-value");
-        let doc = root.join("note.md");
-        let ungranted = root.join("other.md");
-        std::fs::write(&doc, "x").unwrap();
-        std::fs::write(&ungranted, "y").unwrap();
-
-        authorize_document_file("sess-val-w", &doc).unwrap();
-        let valid = serde_json::json!({
-            "openPaths": [doc],
-            "hotExitTabs": [{ "path": doc }]
-        });
-        validate_session_value_for_save("sess-val-w", &valid).unwrap();
-
-        let invalid = serde_json::json!({
-            "openPaths": [doc, ungranted]
-        });
-        assert!(validate_session_value_for_save("sess-val-w", &invalid).is_err());
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-}

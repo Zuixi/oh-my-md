@@ -12,9 +12,10 @@ import type { EditorView } from "@codemirror/view"
 import type { ChangeDesc, Text } from "@codemirror/state"
 import type { MediaInspectTarget } from "@omd/engine"
 import {
-  applyEditorSettings, createEditor, resetEditorDocument,
+  applyEditorSettings, createEditor, resetEditorDocument, setEditorDocumentContext,
   type CreateEditorOptions, type EditorDocumentUpdate,
 } from "./Editor"
+import { OMDASSET_TOKEN_EXPIRED, OMDASSET_TOKEN_STATUS_HEADER } from "./constants"
 import type { EditorStatusStore } from "./editorStatusStore"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
 import type { DocumentIndexClient } from "./documentIndexClient"
@@ -22,9 +23,17 @@ import {
   clearTabNormalization, projectNormalizationNotice, type NormalizationByTab,
 } from "./normalizationState"
 import { flattenDoc } from "./normalizationCoordinator"
-import { replaceTabSession } from "./workspace"
+import { comparablePath, replaceTabSession, samePath } from "./workspace"
 import type { Workspace } from "./workspace"
-import { advanceDocumentIdentity, recoveryKey, sessionContentLoaded, sessionPath, type EditorSession } from "./session"
+import {
+  advanceDocumentIdentity,
+  recoveryKey,
+  sessionAssetToken,
+  sessionContentLoaded,
+  sessionPath,
+  withSessionAssetToken,
+  type EditorSession,
+} from "./session"
 import type { RecoveryWriter } from "./recoveryWriter"
 import { createDocumentMaterializer, type DocumentMaterializer } from "./documentMaterializer"
 import type { EditorScalePolicyApplier, LargeDocNotice } from "./editorScalePolicy"
@@ -76,6 +85,13 @@ export interface DocumentViewsDeps {
 
 export interface DocumentViews {
   readonly materializer: DocumentMaterializer
+  readonly refreshTabImages: (tabId: number) => void
+  readonly ensureTabAssetToken: (
+    tabId: number,
+    path: string,
+    failedToken?: string | null,
+    failedUrl?: string | null,
+  ) => void
   readonly syncDoc: (value: string, tabId?: number) => void
   readonly saveRecovery: (tab: EditorSession, contents: string) => void
   readonly handleDocumentUpdate: (update: EditorDocumentUpdate) => void
@@ -90,7 +106,7 @@ export interface DocumentViews {
    * for a while received none of the settings changes that only reach live
    * views, so a revive must not leave it on stale spellcheck/auto-pair state.
    */
-  readonly syncEditorSettings?: (view: EditorView) => void
+  readonly syncEditorSettings?: (view: EditorView, tabId?: number) => void
   readonly ensureViews: () => void
   readonly jumpPending: () => void
   readonly focusPendingEditor: () => void
@@ -99,6 +115,107 @@ export interface DocumentViews {
 
 export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
   const { store, registry, documentScaleRegistry, documentIndex, services } = deps
+  const MAX_PROBED_URLS_PER_TAB = 64
+  const probedAssetKeysByTab = new Map<number, Set<string>>()
+  const inFlightAssetKeysByTab = new Map<number, Set<string>>()
+
+  const tabDocPath = (tabId: number): string | null => {
+    const tab = store.getWorkspace().tabs.find(item => item.id === tabId)
+    return tab ? sessionPath(tab) : null
+  }
+
+  const tabAssetToken = (tabId: number): string | null => {
+    const tab = store.getWorkspace().tabs.find(item => item.id === tabId)
+    return tab ? sessionAssetToken(tab) : null
+  }
+
+  const refreshTabImages = (tabId: number): void => {
+    const view = registry.getView(tabId)
+    if (!view) return
+    try {
+      setEditorDocumentContext(view, tabDocPath(tabId), tabAssetToken(tabId))
+    } catch {
+      /* fake views without EditorState */
+    }
+  }
+
+  const ensureTabAssetToken = (
+    tabId: number,
+    path: string,
+    failedToken?: string | null,
+    failedUrl?: string | null,
+  ): void => {
+    const tokenKey = failedToken === undefined ? tabAssetToken(tabId) ?? "" : (failedToken ?? "")
+    const probeKey = `${comparablePath(path)}\0${tokenKey}\0${failedUrl ?? ""}`
+    const inFlight = inFlightAssetKeysByTab.get(tabId)
+    const probed = probedAssetKeysByTab.get(tabId)
+    if (inFlight?.has(probeKey) || probed?.has(probeKey)) {
+      return
+    }
+    const tabInFlight = inFlight ?? new Set<string>()
+    tabInFlight.add(probeKey)
+    if (!inFlight) inFlightAssetKeysByTab.set(tabId, tabInFlight)
+
+    const markProbed = (): void => {
+      inFlightAssetKeysByTab.get(tabId)?.delete(probeKey)
+      let tabProbed = probedAssetKeysByTab.get(tabId)
+      if (!tabProbed) {
+        tabProbed = new Set<string>()
+        probedAssetKeysByTab.set(tabId, tabProbed)
+      }
+      if (tabProbed.size >= MAX_PROBED_URLS_PER_TAB) {
+        tabProbed.clear()
+      }
+      tabProbed.add(probeKey)
+    }
+
+    const requestFreshToken = (): void => {
+      void services.allowDocumentAssets(path).then(
+        token => {
+          markProbed()
+          if (typeof token !== "string" || token.length === 0) return
+          const current = store.getWorkspace().tabs.find(item => item.id === tabId)
+          const currentPath = current ? sessionPath(current) : null
+          if (!current || current.persistence.kind !== "file" || !currentPath || !samePath(currentPath, path)) {
+            return
+          }
+          const updated = withSessionAssetToken(current, token)
+          if (updated !== current) {
+            probedAssetKeysByTab.delete(tabId)
+            deps.commitWorkspace(replaceTabSession(store.getWorkspace(), updated))
+          }
+          refreshTabImages(tabId)
+        },
+        error => {
+          markProbed()
+          const current = store.getWorkspace().tabs.find(item => item.id === tabId)
+          const currentPath = current ? sessionPath(current) : null
+          if (!current || current.persistence.kind !== "file" || !currentPath || !samePath(currentPath, path)) {
+            return
+          }
+          deps.reportError(errorMessage(t("error.openFailed"), error))
+        },
+      )
+    }
+
+    if (tokenKey.length > 0 && failedUrl) {
+      void fetch(failedUrl, { method: "HEAD" }).then(
+        response => {
+          if (response.headers.get(OMDASSET_TOKEN_STATUS_HEADER) === OMDASSET_TOKEN_EXPIRED) {
+            requestFreshToken()
+            return
+          }
+          markProbed()
+        },
+        () => {
+          markProbed()
+        },
+      )
+      return
+    }
+
+    requestFreshToken()
+  }
 
   const readTabDoc = (tabId: number): Text | string | null => {
     const viewDoc = registry.getView(tabId)?.state.doc
@@ -237,6 +354,11 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       tabId,
       documentId,
       ...pasteOptions(tabId, documentId),
+      getAssetToken: () => tabAssetToken(tabId),
+      onAssetImageError: failedSrc => {
+        const path = tabDocPath(tabId)
+        if (path) ensureTabAssetToken(tabId, path, tabAssetToken(tabId), failedSrc)
+      },
       onDocumentUpdate: handleDocumentUpdate,
       onModeChange: isLive => { if (isActiveBinding()) deps.setSourceMode(!isLive) },
       onStatusChange: status => { if (isActiveBinding()) deps.editorStatusStore.publish(status) },
@@ -263,7 +385,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     }
   }
 
-  const syncEditorSettings = (view: EditorView): void => {
+  const syncEditorSettings = (view: EditorView, tabId?: number): void => {
     const settings = deps.getSettings()
     // Fake views created by unit tests may reject these reconfigurations.
     try {
@@ -272,6 +394,9 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
         autoPair: settings.autoPair,
         tabSize: settings.tabSize,
       })
+      if (tabId !== undefined) {
+        setEditorDocumentContext(view, tabDocPath(tabId), tabAssetToken(tabId))
+      }
     } catch {
       /* a view without the settings compartments (test doubles) */
     }
@@ -394,6 +519,8 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
 
   return {
     materializer,
+    refreshTabImages,
+    ensureTabAssetToken,
     syncDoc,
     saveRecovery,
     handleDocumentUpdate,

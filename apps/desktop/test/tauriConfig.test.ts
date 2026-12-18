@@ -69,10 +69,18 @@ describe("Tauri frontend security configuration", () => {
 
     expect(csp).toContain("default-src 'self'")
     expect(csp).toContain("script-src 'self'")
-    expect(csp).toContain("img-src 'self' asset: http://asset.localhost data: https:")
+    expect(csp).toContain("img-src 'self' omdasset: http://omdasset.localhost data: https:")
     // Production loads from tauri://localhost; the Vite dev server talks over
-    // the same IPC channel, so no websocket source belongs in the shipped CSP.
-    expect(csp).toContain("connect-src ipc: http://ipc.localhost")
+    // the same IPC channel, and exportImages fetches tokenized local assets via
+    // omdasset, so connect-src allows both IPC and omdasset without websocket sources.
+    const connectSrc = (csp ?? "")
+      .split(";")
+      .map(part => part.trim())
+      .find(part => part.startsWith("connect-src ")) ?? ""
+    expect(connectSrc).toContain("ipc:")
+    expect(connectSrc).toContain("http://ipc.localhost")
+    expect(connectSrc).toContain("omdasset:")
+    expect(connectSrc).toContain("http://omdasset.localhost")
     expect(csp).not.toContain("ws:")
     // Remote content must not be able to re-interpret the document.
     for (const directive of [
@@ -161,7 +169,7 @@ describe("Tauri frontend security configuration", () => {
       }
     }
 
-    expect(config.app.security.assetProtocol.enable).toBe(true)
+    expect(config.app.security.assetProtocol.enable).toBe(false)
     expect(config.app.security.assetProtocol.scope).toEqual([])
   })
 

@@ -22,7 +22,7 @@ pub(super) fn path_string_for(path: &Path) -> String {
 }
 
 fn canonical_string(path: &Path) -> String {
-    path_string_for(&fs::canonicalize(path).unwrap())
+    crate::auth_scope::display_path_string(&fs::canonicalize(path).unwrap())
 }
 
 pub(super) fn existing_expected(path: &Path) -> ExpectedDocumentVersion {
@@ -44,6 +44,7 @@ fn sample_snapshot(resolved: &str, contents: &str) -> ExistingDiskSnapshot {
             byte_length: contents.len() as u64,
             line_count: count_lines(contents.as_bytes()),
         },
+        asset_token: None,
     }
 }
 
@@ -105,6 +106,7 @@ fn disk_snapshot_serializes_requested_path_as_camel_case() {
             byte_length: 4,
             line_count: 1,
         },
+        asset_token: None,
     };
     let json = serde_json::to_string(&existing).unwrap();
     assert!(
@@ -382,21 +384,6 @@ fn expected_document_version_serializes_as_camel_case() {
     );
     let missing = serde_json::to_string(&ExpectedDocumentVersion::Missing).unwrap();
     assert_eq!(missing, r#"{"kind":"missing"}"#);
-}
-
-#[test]
-fn version_stat_matches_requires_both_mtime_and_size_equality() {
-    let entry = CachedVersionStat {
-        mtime_ns: 100,
-        size: 5,
-        version: DocumentVersion {
-            resolved_path: "/tmp/a.md".into(),
-            fingerprint: "v1:x".into(),
-        },
-    };
-    assert!(version_stat_matches(&entry, 100, 5));
-    assert!(!version_stat_matches(&entry, 101, 5));
-    assert!(!version_stat_matches(&entry, 100, 6));
 }
 
 #[test]
@@ -686,6 +673,7 @@ fn guarded_matching_version_saves_and_returns_a_new_version() {
         SaveDocumentResult::Saved {
             version,
             durability,
+            ..
         } => {
             assert_eq!(version.fingerprint, fingerprint(b"mine"));
             assert_eq!(version.resolved_path, canonical_string(&file));

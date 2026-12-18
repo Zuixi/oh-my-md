@@ -339,6 +339,7 @@ export function useDocumentCoordinators(
     isMounted: () => hostRef.current.mountedRef.current,
     setPendingFocus: () => { hostRef.current.pendingFocusRef.current = true },
     openPath: (path, inNewTab) => openCoordinator.openPath(path, inNewTab),
+    refreshTabImages: views.refreshTabImages,
     treeErrorSignatures: hostRef.current.treeErrorSignatures,
     treePollInFlight: hostRef.current.treePollInFlight,
     pendingListDirs: hostRef.current.pendingListDirs,

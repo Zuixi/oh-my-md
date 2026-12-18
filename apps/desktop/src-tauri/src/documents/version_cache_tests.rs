@@ -27,7 +27,10 @@ fn streaming_probe_version_uncached_matches_blake3_across_chunk_boundaries() {
         let canonical = fs::canonicalize(&file).unwrap();
         let resolved_path = canonical.to_string_lossy().into_owned();
         let version = probe_version_uncached(&canonical, &resolved_path, &file).unwrap();
-        assert_eq!(version.resolved_path, resolved_path);
+        assert_eq!(
+            version.resolved_path,
+            crate::auth_scope::display_path_string(&canonical)
+        );
         assert_eq!(version.fingerprint, fingerprint(bytes));
     }
 }
@@ -278,4 +281,52 @@ fn read_and_save_reject_priming_when_post_stat_or_size_mismatches() {
         !cache.inner.lock().unwrap().entries.contains_key(&tampered),
         "failed post-publish metadata verification must evict any stale pre-save entry"
     );
+}
+
+#[test]
+fn version_cache_normalizes_verbatim_and_plain_path_keys_for_lookup_and_evict() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write_test_file(dir.path(), "verbatim-key.md", b"cached body");
+    let canonical = fs::canonicalize(&file).unwrap();
+    let verbatim_str = canonical.to_string_lossy().into_owned();
+    let plain_path = PathBuf::from(crate::auth_scope::display_path_string(&canonical));
+    let (mtime_ns, size) = stat_cache_key(&fs::metadata(&canonical).unwrap()).unwrap();
+
+    let cache = DocumentVersionCache::default();
+    let sentinel = DocumentVersion {
+        resolved_path: crate::auth_scope::display_path_string(&canonical),
+        fingerprint: "v1:verbatim-hit".into(),
+    };
+    cache.record_verified(&canonical, mtime_ns, size, sentinel.clone());
+
+    // Plain path lookup hits entry primed with canonical/verbatim PathBuf.
+    assert_eq!(
+        cache.get_if_fresh(&plain_path, mtime_ns, size),
+        Some(sentinel)
+    );
+    match read_document_version_cached(&cache, &verbatim_str).unwrap() {
+        ExpectedDocumentVersion::Existing { version } => {
+            assert_eq!(version.fingerprint, "v1:verbatim-hit");
+        }
+        other => panic!("expected cache hit, got {other:?}"),
+    }
+
+    // Evicting via verbatim/canonical path clears the simplified entry cleanly.
+    cache.evict(&canonical);
+    assert!(cache.get_if_fresh(&plain_path, mtime_ns, size).is_none());
+}
+
+#[test]
+fn version_stat_matches_requires_both_mtime_and_size_equality() {
+    let entry = CachedVersionStat {
+        mtime_ns: 100,
+        size: 5,
+        version: DocumentVersion {
+            resolved_path: "/tmp/a.md".into(),
+            fingerprint: "v1:x".into(),
+        },
+    };
+    assert!(version_stat_matches(&entry, 100, 5));
+    assert!(!version_stat_matches(&entry, 101, 5));
+    assert!(!version_stat_matches(&entry, 100, 6));
 }

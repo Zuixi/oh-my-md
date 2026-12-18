@@ -72,6 +72,7 @@ fn a_granted_file_and_its_workspace_root_are_accepted() {
 
     crate::auth_scope::authorize_workspace_root("doc-w", &root).unwrap();
     assert!(authorize_document_ipc("doc-w", &path_string(&inside)).is_ok());
+    crate::auth_scope::revoke_window("doc-w");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -98,6 +99,7 @@ fn a_workspace_root_never_opens_hidden_or_non_markdown_files() {
             "{path:?} must stay closed inside a workspace root"
         );
     }
+    crate::auth_scope::revoke_window("root-scope");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -114,6 +116,7 @@ fn a_missing_document_is_authorized_so_reads_report_missing() {
         read_document_blocking(&path_string(&doc)).unwrap(),
         DiskSnapshot::Missing { .. }
     ));
+    crate::auth_scope::revoke_window("doc-missing");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -145,6 +148,7 @@ fn the_host_derives_read_only_from_the_byte_size_not_from_the_renderer() {
     // A shrunken file (or a reload) clears the verdict again.
     sync_read_only_mode("doc-ro", &requested, None, 0);
     assert!(authorize_document_write_ipc("doc-ro", &requested).is_ok());
+    crate::auth_scope::revoke_window("doc-ro");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -171,6 +175,7 @@ fn a_read_only_document_is_refused_by_the_save_gate_but_not_the_read_gate() {
     let sibling = root.join("other.md");
     write(&sibling);
     assert!(authorize_document_write_ipc("doc-ro-save", &path_string(&sibling)).is_ok());
+    crate::auth_scope::revoke_window("doc-ro-save");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -189,4 +194,206 @@ fn revoking_a_window_closes_its_documents() {
         Err(DocumentError::PermissionDenied(_))
     ));
     std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn document_results_normalize_verbatim_requested_paths() {
+    let root = tmp("normalize-requested");
+    let doc = root.join("note.md");
+    write(&doc);
+    let canonical = std::fs::canonicalize(&doc).unwrap();
+    let canonical_raw = canonical.to_string_lossy().into_owned();
+    let expected_display = crate::auth_scope::display_path_string(&canonical);
+    assert!(!expected_display.starts_with(r"\\?\"));
+
+    match stat_document_blocking(&canonical_raw).unwrap() {
+        DocumentStat::Existing { requested_path, .. } => {
+            assert_eq!(requested_path, expected_display);
+        }
+        other => panic!("unexpected stat: {other:?}"),
+    }
+
+    let expected_version = match read_document_blocking(&canonical_raw).unwrap() {
+        DiskSnapshot::Existing {
+            requested_path,
+            version,
+            ..
+        } => {
+            assert_eq!(requested_path, expected_display);
+            ExpectedDocumentVersion::Existing { version }
+        }
+        other => panic!("unexpected snapshot: {other:?}"),
+    };
+
+    match read_document_streaming_blocking(&canonical_raw, 16, &|_| {}).unwrap() {
+        DocumentOpenStream::Existing { requested_path, .. } => {
+            assert_eq!(requested_path, expected_display);
+        }
+        other => panic!("unexpected stream: {other:?}"),
+    }
+
+    std::fs::remove_file(&doc).unwrap();
+    let coordinator = DocumentCoordinator::default();
+    match guarded_save(&coordinator, &canonical_raw, "mine", &expected_version).unwrap() {
+        SaveDocumentResult::DeletedConflict { requested_path } => {
+            assert_eq!(requested_path, expected_display);
+        }
+        other => panic!("unexpected save result: {other:?}"),
+    }
+
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn document_payloads_serialize_asset_token_as_camel_case_and_omit_none() {
+    let ver = DocumentVersion {
+        resolved_path: "/tmp/doc.md".into(),
+        fingerprint: "v1:abc".into(),
+    };
+    let stats = DocumentFileStats {
+        byte_length: 3,
+        line_count: 1,
+    };
+
+    let existing_snap = ExistingDiskSnapshot {
+        requested_path: "/tmp/doc.md".into(),
+        contents: "abc".into(),
+        version: ver.clone(),
+        stats: stats.clone(),
+        asset_token: Some("0123456789abcdef0123456789abcdef".into()),
+    };
+    let json_existing = serde_json::to_string(&existing_snap).unwrap();
+    assert!(
+        json_existing.contains(r#""assetToken":"0123456789abcdef0123456789abcdef""#),
+        "{json_existing}"
+    );
+    assert!(!json_existing.contains("asset_token"), "{json_existing}");
+
+    let disk_snap = DiskSnapshot::Existing {
+        requested_path: "/tmp/doc.md".into(),
+        contents: "abc".into(),
+        version: ver.clone(),
+        stats: stats.clone(),
+        asset_token: Some("fedcba9876543210fedcba9876543210".into()),
+    };
+    let json_disk = serde_json::to_string(&disk_snap).unwrap();
+    assert!(
+        json_disk.contains(r#""assetToken":"fedcba9876543210fedcba9876543210""#),
+        "{json_disk}"
+    );
+    assert!(!json_disk.contains("asset_token"), "{json_disk}");
+
+    let stream_snap = DocumentOpenStream::Existing {
+        requested_path: "/tmp/doc.md".into(),
+        version: ver.clone(),
+        stats,
+        asset_token: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+    };
+    let json_stream = serde_json::to_string(&stream_snap).unwrap();
+    assert!(
+        json_stream.contains(r#""assetToken":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#),
+        "{json_stream}"
+    );
+    assert!(!json_stream.contains("asset_token"), "{json_stream}");
+
+    let saved_some = SaveDocumentResult::Saved {
+        version: ver.clone(),
+        durability: SaveDurability::Durable,
+        asset_token: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+    };
+    let json_saved = serde_json::to_string(&saved_some).unwrap();
+    assert!(
+        json_saved.contains(r#""assetToken":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb""#),
+        "{json_saved}"
+    );
+    assert!(!json_saved.contains("asset_token"), "{json_saved}");
+
+    let saved_none = SaveDocumentResult::Saved {
+        version: ver,
+        durability: SaveDurability::Durable,
+        asset_token: None,
+    };
+    let json_saved_none = serde_json::to_string(&saved_none).unwrap();
+    assert!(!json_saved_none.contains("assetToken"), "{json_saved_none}");
+    assert!(
+        !json_saved_none.contains("asset_token"),
+        "{json_saved_none}"
+    );
+}
+
+#[test]
+fn resolved_paths_are_normalized_and_compare_accepts_verbatim_expected_versions() {
+    let root = tmp("normalize-resolved");
+    let doc = root.join("note.md");
+    write(&doc);
+    let canonical = std::fs::canonicalize(&doc).unwrap();
+    let canonical_raw = canonical.to_string_lossy().into_owned();
+    let expected_display = crate::auth_scope::display_path_string(&canonical);
+    assert!(!expected_display.starts_with(r"\\?\"));
+
+    let DiskSnapshot::Existing { version, .. } = read_document_blocking(&canonical_raw).unwrap()
+    else {
+        panic!("expected Existing snapshot");
+    };
+    assert_eq!(version.resolved_path, expected_display);
+
+    let DocumentOpenStream::Existing {
+        version: stream_ver,
+        ..
+    } = read_document_streaming_blocking(&canonical_raw, 16, &|_| {}).unwrap()
+    else {
+        panic!("expected Existing stream");
+    };
+    assert_eq!(stream_ver.resolved_path, expected_display);
+
+    let cache = DocumentVersionCache::default();
+    let ExpectedDocumentVersion::Existing {
+        version: cached_ver,
+    } = read_document_version_cached(&cache, &canonical_raw).unwrap()
+    else {
+        panic!("expected Existing version");
+    };
+    assert_eq!(cached_ver.resolved_path, expected_display);
+
+    // An in-flight legacy verbatim `resolved_path` must not trigger a false PathChangedConflict.
+    let legacy_expected = ExpectedDocumentVersion::Existing {
+        version: DocumentVersion {
+            resolved_path: canonical_raw,
+            fingerprint: version.fingerprint,
+        },
+    };
+    let coordinator = DocumentCoordinator::default();
+    match guarded_save(&coordinator, &expected_display, "updated", &legacy_expected).unwrap() {
+        SaveDocumentResult::Saved {
+            version: saved_ver, ..
+        } => {
+            assert_eq!(saved_ver.resolved_path, expected_display);
+        }
+        other => panic!("expected Saved without false conflict, got {other:?}"),
+    }
+
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn authorize_opened_document_skips_file_grant_when_covered_by_workspace_root() {
+    let ws = tmp("ws-vs-solo");
+    let ws_doc = ws.join("inside.md");
+    write(&ws_doc);
+    let outside = tmp("outside-solo");
+    let solo_doc = outside.join("solo.md");
+    write(&solo_doc);
+
+    crate::auth_scope::authorize_workspace_root("ws-solo-win", &ws).unwrap();
+    let ws_str = crate::auth_scope::display_path_string(&ws_doc);
+    authorize_opened_document("ws-solo-win", &ws_str, &ws_str);
+    assert!(authorize_document_ipc("ws-solo-win", &ws_str).is_ok());
+
+    let solo_str = crate::auth_scope::display_path_string(&solo_doc);
+    authorize_opened_document("ws-solo-win", &solo_str, &solo_str);
+    assert!(authorize_document_ipc("ws-solo-win", &solo_str).is_ok());
+
+    crate::auth_scope::revoke_window("ws-solo-win");
+    std::fs::remove_dir_all(ws).ok();
+    std::fs::remove_dir_all(outside).ok();
 }

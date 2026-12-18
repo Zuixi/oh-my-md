@@ -164,7 +164,7 @@ pub async fn pick_open_markdown(
         return Ok(None);
     };
     crate::auth_scope::authorize_document_file(&window_label, &path)?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    Ok(Some(crate::auth_scope::display_path_string(&path)))
 }
 
 #[tauri::command]
@@ -201,7 +201,7 @@ pub async fn pick_save_markdown(
         return Ok(None);
     };
     crate::auth_scope::authorize_document_file(&window_label, &final_path)?;
-    Ok(Some(final_path.to_string_lossy().into_owned()))
+    Ok(Some(crate::auth_scope::display_path_string(&final_path)))
 }
 
 #[tauri::command]
@@ -210,27 +210,28 @@ pub async fn pick_workspace_folder(
     window: tauri::WebviewWindow,
 ) -> Result<Option<String>, String> {
     let window_label = window.label().to_string();
-    let dialog_app = app.clone();
-    let picked = pick_with_dialog(move || {
-        dialog_app
+    let registry = app
+        .state::<crate::asset_protocol::AssetTokenRegistry>()
+        .inner()
+        .clone();
+    pick_with_dialog(move || {
+        let folder = app
             .dialog()
             .file()
             .set_parent(&window)
-            .blocking_pick_folder()
-            .map(|folder| folder.into_path().map_err(|error| error.to_string()))
+            .blocking_pick_folder()?;
+        let path = match folder.into_path().map_err(|error| error.to_string()) {
+            Ok(path) => path,
+            Err(error) => return Some(Err(error)),
+        };
+        Some(
+            crate::auth_scope::replace_workspace_root(&window_label, &path).map(|_| {
+                registry.prune_unscoped_for_window(&window_label);
+                crate::auth_scope::display_path_string(&path)
+            }),
+        )
     })
-    .await?;
-    let Some(path) = picked else {
-        return Ok(None);
-    };
-    let directory = crate::auth_scope::authorize_workspace_root(&window_label, &path)?;
-    // The asset protocol serves files back to the webview, so the recursive
-    // scope the user just consented to has to be registered here as well.
-    app.asset_protocol_scope()
-        .allow_directory(&directory, true)
-        .map_err(|error| format!("failed to allow workspace directory: {error}"))?;
-    // The user-facing form stays as picked; canonicalization is internal.
-    Ok(Some(path.to_string_lossy().into_owned()))
+    .await
 }
 
 #[tauri::command]
@@ -254,7 +255,7 @@ pub async fn pick_custom_css(
         return Ok(None);
     };
     crate::auth_scope::authorize_custom_css(&window_label, &path)?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    Ok(Some(crate::auth_scope::display_path_string(&path)))
 }
 
 #[tauri::command]
@@ -299,7 +300,7 @@ pub async fn pick_export_path(
         return Ok(None);
     };
     crate::auth_scope::authorize_export_target(&window_label, &final_path)?;
-    Ok(Some(final_path.to_string_lossy().into_owned()))
+    Ok(Some(crate::auth_scope::display_path_string(&final_path)))
 }
 
 #[cfg(test)]

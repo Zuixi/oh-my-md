@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+use crate::auth_scope::simplify_path_str;
 use crate::windows::WindowBounds;
 
 use super::config_dir;
@@ -122,6 +123,40 @@ fn store_cached_session(path: PathBuf, stamp: FileStamp, snapshot: SessionSnapsh
     });
 }
 
+fn normalize_string_field(map: &mut serde_json::Map<String, serde_json::Value>, key: &str) {
+    if let Some(serde_json::Value::String(text)) = map.get_mut(key) {
+        if !text.is_empty() {
+            *text = simplify_path_str(text);
+        }
+    }
+}
+
+/// Self-heals Windows `\\?\` verbatim prefixes in `SavedSessionState` payloads
+/// (`folder`, `openPaths`, `activePath`, and `hotExitTabs[].path`).
+fn normalize_session_payload(payload: &mut serde_json::Value) {
+    let Some(map) = payload.as_object_mut() else {
+        return;
+    };
+    normalize_string_field(map, "folder");
+    normalize_string_field(map, "activePath");
+    if let Some(serde_json::Value::Array(paths)) = map.get_mut("openPaths") {
+        for item in paths {
+            if let serde_json::Value::String(text) = item {
+                if !text.is_empty() {
+                    *text = simplify_path_str(text);
+                }
+            }
+        }
+    }
+    if let Some(serde_json::Value::Array(tabs)) = map.get_mut("hotExitTabs") {
+        for tab in tabs {
+            if let Some(tab_map) = tab.as_object_mut() {
+                normalize_string_field(tab_map, "path");
+            }
+        }
+    }
+}
+
 fn parse_session_snapshot(raw: &str) -> SessionSnapshot {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
         return SessionSnapshot::default();
@@ -131,7 +166,9 @@ fn parse_session_snapshot(raw: &str) -> SessionSnapshot {
         if let Some(entries) = value.get_mut("windows").and_then(|w| w.as_object_mut()) {
             for (label, entry) in entries.iter_mut() {
                 // Skip a malformed shard instead of losing the whole file.
-                if let Ok(shard) = serde_json::from_value::<SessionShard>(std::mem::take(entry)) {
+                if let Ok(mut shard) = serde_json::from_value::<SessionShard>(std::mem::take(entry))
+                {
+                    normalize_session_payload(&mut shard.payload);
                     windows.insert(label.clone(), shard);
                 }
             }
@@ -140,6 +177,7 @@ fn parse_session_snapshot(raw: &str) -> SessionSnapshot {
     } else if value.is_object() {
         // Legacy v1: the whole document is a single SavedSessionState owned
         // by `main`.
+        normalize_session_payload(&mut value);
         SessionSnapshot {
             windows: BTreeMap::from([(
                 "main".to_string(),
@@ -215,8 +253,9 @@ fn save_session_shard_at(
     bounds: Option<WindowBounds>,
     maximized: bool,
 ) -> Result<(), String> {
-    let payload = serde_json::from_str(contents)
+    let mut payload = serde_json::from_str(contents)
         .map_err(|e| format!("session payload is not valid JSON: {e}"))?;
+    normalize_session_payload(&mut payload);
     let mut snapshot = read_session_snapshot_at(root);
     snapshot.windows.insert(
         label.to_string(),
@@ -429,5 +468,55 @@ mod tests {
         let (after_remove, hit_after_remove) = read_session_snapshot_with_cache_status(root.path());
         assert!(hit_after_remove);
         assert!(!after_remove.windows.contains_key("main"));
+    }
+
+    #[test]
+    fn self_heals_verbatim_paths_in_persisted_session_shards() {
+        let root = tempfile::tempdir().unwrap();
+        let doc = root.path().join("note.md");
+        fs::write(&doc, "# hi").unwrap();
+        let canonical_dir = fs::canonicalize(root.path()).unwrap();
+        let canonical_doc = fs::canonicalize(&doc).unwrap();
+        let expected_dir = crate::auth_scope::display_path_string(&canonical_dir);
+        let expected_doc = crate::auth_scope::display_path_string(&canonical_doc);
+
+        let on_disk = serde_json::json!({
+            "schema": 2,
+            "windows": {
+                "main": {
+                    "payload": {
+                        "folder": canonical_dir.to_string_lossy(),
+                        "openPaths": [canonical_doc.to_string_lossy()],
+                        "activePath": canonical_doc.to_string_lossy(),
+                        "hotExitTabs": [
+                            { "path": canonical_doc.to_string_lossy(), "title": "note.md" },
+                            { "path": null, "title": "Untitled" }
+                        ]
+                    },
+                    "bounds": null,
+                    "maximized": false
+                }
+            }
+        });
+        fs::write(
+            root.path().join(SESSION_FILE_NAME),
+            serde_json::to_string(&on_disk).unwrap(),
+        )
+        .unwrap();
+
+        let loaded: serde_json::Value = serde_json::from_str(
+            &session_payload_for_at(root.path(), "main")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(loaded["folder"].as_str(), Some(expected_dir.as_str()));
+        assert_eq!(loaded["activePath"].as_str(), Some(expected_doc.as_str()));
+        assert_eq!(loaded["openPaths"][0].as_str(), Some(expected_doc.as_str()));
+        assert_eq!(
+            loaded["hotExitTabs"][0]["path"].as_str(),
+            Some(expected_doc.as_str())
+        );
+        assert!(loaded["hotExitTabs"][1]["path"].is_null());
     }
 }

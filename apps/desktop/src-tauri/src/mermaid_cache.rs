@@ -25,8 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
-#[path = "mermaid_svg_safety.rs"]
-mod svg_safety;
+use crate::mermaid_svg_safety as svg_safety;
 
 pub(crate) const MERMAID_DISK_CACHE_KEY_HEX_LEN: usize = 64;
 pub(crate) const MERMAID_DISK_CACHE_MAX_SVG_BYTES: u64 = 1024 * 1024;
@@ -171,39 +170,6 @@ fn dimensions_path(root: &Path) -> PathBuf {
     root.join(DIMENSIONS_FILE_NAME)
 }
 
-/// Opens a cache file without following symlinks (`O_NOFOLLOW` on Unix) and
-/// without blocking on POSIX FIFOs (`O_NONBLOCK` + `fstat`), closing the
-/// symlink-swap TOCTOU window between `symlink_metadata` and `open`.
-fn open_regular_file_nofollow(path: &Path) -> std::io::Result<(fs::File, fs::Metadata)> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "path is not a regular file",
-            ));
-        }
-        let fd = file.as_raw_fd();
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags >= 0 {
-            let _ = unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
-        }
-        Ok((file, metadata))
-    }
-    #[cfg(not(unix))]
-    {
-        crate::scoped_io::open_regular_file(path)
-    }
-}
-
 fn read_regular_file_capped(path: &Path, max_bytes: u64) -> CappedRead {
     let pre_meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -221,7 +187,7 @@ fn read_regular_file_capped(path: &Path, max_bytes: u64) -> CappedRead {
         return CappedRead::Reject { unlink: true };
     }
 
-    let (file, open_meta) = match open_regular_file_nofollow(path) {
+    let (file, open_meta) = match crate::scoped_io::open_regular_file_nofollow(path) {
         Ok(pair) => pair,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return CappedRead::Missing,
         #[cfg(unix)]

@@ -118,7 +118,6 @@ function makeRunner(
       kind: "existing" as const,
       version: baselineVersion,
     }),
-    allowDocumentAssets: async () => undefined,
     revealFolder: () => undefined,
     rememberRecent: () => undefined,
     syncDoc,

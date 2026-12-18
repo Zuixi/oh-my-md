@@ -46,6 +46,7 @@ const FORBIDDEN_TAGS: &[&str] = &[
     "source",
     "track",
     "animate",
+    "animatecolor",
     "animatetransform",
     "animatemotion",
     "set",
@@ -93,7 +94,44 @@ pub(crate) fn is_safe_svg(svg: &str, max_bytes: u64) -> bool {
     if !has_svg_envelope(trimmed) {
         return false;
     }
-    scan_svg_markup(trimmed)
+    scan_svg_markup(trimmed, true)
+}
+
+/// Validates an SVG payload (allowing `<foreignObject>` for Mermaid HTML labels).
+pub fn validate_svg(svg: &str) -> Result<(), &'static str> {
+    validate_svg_inner(svg, true)
+}
+
+/// Validates a standalone `.svg` image file before serving it over `omdasset`.
+/// Runs `validate_svg` and additionally rejects `<foreignObject>` elements so
+/// standalone image SVGs cannot embed arbitrary HTML/XHTML subtrees.
+pub fn validate_image_svg(svg: &str) -> bool {
+    validate_svg(svg).is_ok() && validate_svg_inner(svg, false).is_ok()
+}
+
+fn validate_svg_inner(svg: &str, allow_foreign_object: bool) -> Result<(), &'static str> {
+    if svg.is_empty() || svg.as_bytes().contains(&0) {
+        return Err("empty or NUL-containing SVG");
+    }
+    let mut rest = svg.strip_prefix('\u{FEFF}').unwrap_or(svg).trim();
+    if rest.len() >= 6
+        && rest.as_bytes()[..5].eq_ignore_ascii_case(b"<?xml")
+        && rest.as_bytes()[5].is_ascii_whitespace()
+    {
+        let Some(end_rel) = find_bytes(&rest.as_bytes()[5..], b"?>") else {
+            return Err("unclosed XML declaration");
+        };
+        let header = &rest.as_bytes()[5..5 + end_rel];
+        if header.contains(&b'<') {
+            return Err("malformed XML declaration");
+        }
+        rest = rest[5 + end_rel + 2..].trim_start();
+    }
+    if has_svg_envelope(rest) && scan_svg_markup(rest, allow_foreign_object) {
+        Ok(())
+    } else {
+        Err("unsafe SVG markup")
+    }
 }
 
 fn has_svg_envelope(trimmed: &str) -> bool {
@@ -114,7 +152,7 @@ fn has_svg_envelope(trimmed: &str) -> bool {
     bytes[bytes.len() - 6..].eq_ignore_ascii_case(b"</svg>")
 }
 
-fn scan_svg_markup(src: &str) -> bool {
+fn scan_svg_markup(src: &str, allow_foreign_object: bool) -> bool {
     let bytes = src.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -159,6 +197,9 @@ fn scan_svg_markup(src: &str) -> bool {
                 return false;
             }
             let tag_lower = src[name_start..name_end].to_ascii_lowercase();
+            if tag_lower.contains(':') || (!allow_foreign_object && tag_lower == "foreignobject") {
+                return false;
+            }
             let mut j = skip_ws(bytes, name_end);
             if j >= len || bytes[j] != b'>' {
                 return false;
@@ -186,6 +227,9 @@ fn scan_svg_markup(src: &str) -> bool {
             return false;
         }
         let tag_lower = src[name_start..name_end].to_ascii_lowercase();
+        if tag_lower.contains(':') || (!allow_foreign_object && tag_lower == "foreignobject") {
+            return false;
+        }
         if !saw_root {
             if tag_lower != "svg" {
                 return false;
@@ -254,7 +298,14 @@ fn parse_and_validate_attrs(src: &str, start: usize) -> Option<(usize, bool)> {
             return None;
         }
         let attr_lower = src[attr_start..i].to_ascii_lowercase();
-        if attr_lower.starts_with("on") || FORBIDDEN_ATTRS.contains(&attr_lower.as_str()) {
+        if attr_lower.starts_with("on")
+            || FORBIDDEN_ATTRS.contains(&attr_lower.as_str())
+            || (attr_lower.contains(':')
+                && !matches!(
+                    attr_lower.as_str(),
+                    "xmlns:xlink" | "xlink:href" | "xml:space" | "xml:lang" | "xml:id"
+                ))
+        {
             return None;
         }
 
@@ -299,6 +350,9 @@ fn parse_and_validate_attrs(src: &str, start: usize) -> Option<(usize, bool)> {
 fn validate_attribute_value(attr_lower: &str, raw_value: &str) -> bool {
     if FRAGMENT_ONLY_URL_ATTRS.contains(&attr_lower) {
         let decoded = decode_html_entities(raw_value);
+        if has_unresolved_html_entity(&decoded) {
+            return false;
+        }
         let cleaned = decoded.trim_matches(|c: char| c.is_ascii_whitespace() || c.is_control());
         if !cleaned.is_empty() && !cleaned.starts_with('#') {
             return false;
@@ -340,6 +394,9 @@ fn read_until_close_style(src: &str, start: usize) -> Option<(&str, usize)> {
 }
 
 fn is_safe_css_value(raw: &str) -> bool {
+    if has_unresolved_html_entity(raw) {
+        return false;
+    }
     let normalized = normalize_css_for_check(raw).to_ascii_lowercase();
     let bytes = normalized.as_bytes();
 
@@ -526,15 +583,37 @@ fn decode_entity_at(slice: &str) -> Option<(char, usize)> {
         "gt" => '>',
         "quot" => '"',
         "apos" => '\'',
+        "bsol" => '\\',
         "colon" => ':',
         "tab" => '\t',
         "newline" => '\n',
         "lpar" => '(',
         "rpar" => ')',
+        "semi" => ';',
         "num" => '#',
         _ => return None,
     };
     Some((ch, end + 1))
+}
+
+/// Rejects any unresolved `&[a-zA-Z0-9#]+;` HTML entity sequence remaining after
+/// `decode_html_entities`, closing HTML5 named-entity smuggling in CSS and URLs.
+fn has_unresolved_html_entity(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'#') {
+                j += 1;
+            }
+            if j > i + 1 && j < bytes.len() && bytes[j] == b';' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 fn contains_css_token(bytes: &[u8], needle: &[u8]) -> bool {
@@ -614,3 +693,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     }
     haystack.windows(needle.len()).position(|w| w == needle)
 }
+
+#[cfg(test)]
+#[path = "mermaid_svg_safety_tests.rs"]
+mod tests;
