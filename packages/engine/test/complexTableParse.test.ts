@@ -153,8 +153,18 @@ describe("parseComplexTableBlock", () => {
   })
 
   it("rejects unsafe link/image URLs and invalid span geometry", () => {
+    const allowedLoadingDecoding = [
+      "<table>",
+      "<tr>",
+      '<td><img src="./dd.png" alt="ok" loading="lazy" decoding="async"></td>',
+      "</tr>",
+      "</table>",
+    ].join("\n")
+    expect(parseComplexTableBlock(allowedLoadingDecoding)).not.toBeNull()
+
     const badUrls = [
       '<table>\n<tr>\n<td><a href="javascript:alert(1)">x</a></td>\n</tr>\n</table>',
+      '<table>\n<tr>\n<td><img src="//evil.example/a.png" alt="x"></td>\n</tr>\n</table>',
       '<table>\n<tr>\n<td><img src="data:image/png;base64,AAAA" alt="x"></td>\n</tr>\n</table>',
       '<table>\n<tr>\n<td><img src="blob:https://example.com/1" alt="x"></td>\n</tr>\n</table>',
       '<table>\n<tr>\n<td><img src="file:///tmp/a.png" alt="x"></td>\n</tr>\n</table>',

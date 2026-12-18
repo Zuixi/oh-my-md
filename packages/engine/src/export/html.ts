@@ -6,6 +6,7 @@ import { decodeHtmlEntity } from "../parse/entities"
 import { parseFenceInfo } from "../fenceInfo"
 import { linkParts, type LinkParts } from "../semantic/link"
 import { headingPlainText, isEffectiveHeading, isEffectiveSetextHeading } from "../semantic/heading"
+import { parseSafeHtmlImgTag } from "../semantic/htmlImg"
 import { imageParts } from "../semantic/image"
 import { escapeParts } from "../semantic/breaks"
 import {
@@ -117,7 +118,8 @@ function render(node: SyntaxNode, state: EditorState, ctx: ExportContext): strin
   if (skipped !== null) return skipped
   switch (node.name) {
     case "Document": return children(node, state, ctx)
-    case "FrontMatter": return ""
+    case "FrontMatter":
+    case "LinkReference": return ""
     case "ATXHeading1": return headingTag(1, node, ctx, inline(node, state, ctx))
     case "SetextHeading1":
       return isEffectiveSetextHeading(node)
@@ -170,6 +172,8 @@ function render(node: SyntaxNode, state: EditorState, ctx: ExportContext): strin
       const anchor = sanitizeRawAnchorTag(raw)
       if (anchor !== null) return anchor
       if (isExplicitPageBreakHtml(raw)) return PAGE_BREAK_HTML
+      const img = parseSafeHtmlImgTag(raw)
+      if (img) return imageHtml(img.src, img.alt, img.title, img.size)
       return escapeHtml(raw)
     }
     case "Image": {
@@ -203,6 +207,8 @@ function render(node: SyntaxNode, state: EditorState, ctx: ExportContext): strin
     case "HTMLBlock": {
       const raw = state.doc.sliceString(node.from, node.to)
       if (isExplicitPageBreakHtml(raw)) return PAGE_BREAK_HTML
+      const img = parseSafeHtmlImgTag(raw)
+      if (img) return imageHtml(img.src, img.alt, img.title, img.size)
       const model = parseComplexTableBlock(raw)
       if (model) return syncComplexTableHtml(model)
       return escapeHtml(raw)
@@ -320,7 +326,8 @@ function renderRich(
   const skipped = skippedMarkHtml(node, state)
   if (skipped !== null) return skipped
   switch (node.name) {
-    case "FrontMatter": return ""
+    case "FrontMatter":
+    case "LinkReference": return ""
     case "InlineCode": return render(node, state, ctx)
     case "InlineMath": {
       const tex = state.doc.sliceString(node.from, node.to).replace(/^\$|\$$/g, "")
@@ -354,9 +361,26 @@ function renderRich(
     }
     case "Table":
       return richTableHtml(node, state, ctx, opts) ?? escapeHtml(state.doc.sliceString(node.from, node.to))
+    case "HTMLTag": {
+      const raw = state.doc.sliceString(node.from, node.to)
+      const anchor = sanitizeRawAnchorTag(raw)
+      if (anchor !== null) return anchor
+      if (isExplicitPageBreakHtml(raw)) return PAGE_BREAK_HTML
+      const img = parseSafeHtmlImgTag(raw)
+      if (img) {
+        return ctx.schedule(() => richImageSrc(img.src, opts))
+          .then(src => imageHtml(src, img.alt, img.title, img.size))
+      }
+      return escapeHtml(raw)
+    }
     case "HTMLBlock": {
       const raw = state.doc.sliceString(node.from, node.to)
       if (isExplicitPageBreakHtml(raw)) return PAGE_BREAK_HTML
+      const img = parseSafeHtmlImgTag(raw)
+      if (img) {
+        return ctx.schedule(() => richImageSrc(img.src, opts))
+          .then(src => imageHtml(src, img.alt, img.title, img.size))
+      }
       const model = parseComplexTableBlock(raw)
       if (model) return richComplexTableHtml(model, opts, ctx)
       return escapeHtml(raw)

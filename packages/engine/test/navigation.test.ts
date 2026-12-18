@@ -15,7 +15,21 @@ describe("classifyLink", () => {
     expect(classifyLink("mailto:a@b.com").kind).toBe("external")
     expect(classifyLink("notes/a.md").kind).toBe("markdown")
     expect(classifyLink("./a.markdown#x").kind).toBe("markdown")
+    expect(classifyLink("../README.mdx")).toEqual({ kind: "markdown", href: "../README.mdx" })
+    expect(classifyLink("./doc.md?raw=1#intro")).toEqual({
+      kind: "markdown",
+      href: "./doc.md?raw=1#intro",
+    })
+    expect(classifyLink("../guide.mdx#sec")).toEqual({
+      kind: "markdown",
+      href: "../guide.mdx#sec",
+    })
+    expect(classifyLink("./NOTES.MDX?version=2")).toEqual({
+      kind: "markdown",
+      href: "./NOTES.MDX?version=2",
+    })
     expect(classifyLink("pic.png").kind).toBe("other")
+    expect(classifyLink("pic.png?ref=readme.md").kind).toBe("other")
   })
 })
 

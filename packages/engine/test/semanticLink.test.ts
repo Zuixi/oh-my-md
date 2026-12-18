@@ -215,4 +215,35 @@ describe("linkParts", () => {
     const node = requireNode(source, "Link")
     expect(linkParts(node, boundedContext(source, node))?.text).toBe("Logo v2")
   })
+
+  it("keeps URL-shaped link labels intact, picks the destination href, and emits no URL node inside the label", () => {
+    for (const [source, expectedText, expectedHref] of [
+      [
+        "[https://roadmap.sh/full-stack](https://roadmap.sh/full-stack)",
+        "https://roadmap.sh/full-stack",
+        "https://roadmap.sh/full-stack",
+      ],
+      [
+        "[https://display.example](https://target.example)",
+        "https://display.example",
+        "https://target.example",
+      ],
+    ] as const) {
+      const node = requireNode(source, "Link")
+      const resolved = linkParts(node, boundedContext(source, node))
+      expect(resolved).toEqual({
+        href: expectedHref,
+        title: null,
+        text: expectedText,
+        labelFrom: 1,
+        labelTo: 1 + expectedText.length,
+        kind: "link",
+      })
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        if (child.from < resolved!.labelTo) {
+          expect(child.name).not.toBe("URL")
+        }
+      }
+    }
+  })
 })

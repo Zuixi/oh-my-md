@@ -5,8 +5,10 @@ import { markdownLanguageSupport } from "./markdown"
 import { decodeHtmlEntity } from "./entities"
 import { resolveEmoji } from "./emoji"
 import { linkParts } from "../semantic/link"
+import { parseSafeHtmlImgTag, type SafeHtmlImgSize } from "../semantic/htmlImg"
 import { imageParts } from "../semantic/image"
 import { escapeParts } from "../semantic/breaks"
+import { labelRange } from "../semantic/inlineText"
 import { stringReferenceContext, type MarkdownReferenceContext } from "../semantic/references"
 
 /** `parseCell` 的参考式链接解析入口：单元格外的定义由调用方提供。 */
@@ -33,7 +35,7 @@ export type CellNode =
   | { readonly type: "sub"; readonly children: readonly CellNode[] }
   | { readonly type: "sup"; readonly children: readonly CellNode[] }
   | { readonly type: "link"; readonly href: string; readonly title: string | null; readonly children: readonly CellNode[] }
-  | { readonly type: "image"; readonly src: string; readonly alt: string; readonly title: string | null }
+  | { readonly type: "image"; readonly src: string; readonly alt: string; readonly title: string | null; readonly size?: SafeHtmlImgSize | null }
   | { readonly type: "br" }
   | { readonly type: "hr" }
   | { readonly type: "ul"; readonly children: readonly CellNode[] }
@@ -70,11 +72,11 @@ export function decodeShieldedPipes(text: string): string {
     run.length % 2 === 1 ? `${run.slice(1)}|` : match)
 }
 
-// 语法标记节点本身不渲染，只用于在遍历时定位真正的文本内容。
+// Syntax marker nodes carry delimiter structure rather than visible cell text.
 export const CELL_HIDDEN_NODES: ReadonlySet<string> = new Set([
   "EmphasisMark", "StrikethroughMark", "HighlightMark", "UnderlineMark", "KbdMark",
   "LinkMark", "CodeMark", "MathMark", "HeaderMark", "ListMark", "QuoteMark",
-  "TaskMarker", "URL", "CodeInfo", "TableDelimiter", "RiseMark",
+  "TaskMarker", "CodeInfo", "TableDelimiter", "RiseMark",
 ])
 
 const HTML_BR_TAG_RE = /^<br\s*\/?>$/i
@@ -112,11 +114,33 @@ function trimOuterText(nodes: CellNode[]): CellNode[] {
   return nodes
 }
 
-function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | null {
+function pushCellNode(out: CellNode[], node: CellNode): void {
+  const last = out[out.length - 1]
+  if (last?.type === "text" && node.type === "text") {
+    out[out.length - 1] = { type: "text", text: last.text + node.text }
+    return
+  }
+  out.push(node)
+}
+
+function unresolvedBracketNodes(node: SyntaxNode, src: string, ctx: CellContext): CellNode[] {
+  const label = labelRange(node, ctx)
+  if (!label) return [{ type: "text", text: src.slice(node.from, node.to) }]
+  const out: CellNode[] = []
+  if (label.from > node.from) pushCellNode(out, { type: "text", text: src.slice(node.from, label.from) })
+  for (const child of cellChildren(node, src, ctx, label.to, label.from)) pushCellNode(out, child)
+  if (node.to > label.to) pushCellNode(out, { type: "text", text: src.slice(label.to, node.to) })
+  return out
+}
+
+function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | readonly CellNode[] | null {
   switch (node.name) {
     case "Document":
     case "Paragraph":
-      return null // 由 cellChildren 展平到父级，cell 内段落不渲染成 <p>
+      return null
+    case "LinkReference":
+      // Table cells are inline GFM contexts, never block reference definitions.
+      return { type: "text", text: src.slice(node.from, node.to) }
     case "Emphasis": return { type: "em", children: cellChildren(node, src, ctx) }
     case "StrongEmphasis": return { type: "strong", children: cellChildren(node, src, ctx) }
     case "Strikethrough": return { type: "del", children: cellChildren(node, src, ctx) }
@@ -134,21 +158,20 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
     case "Link":
     case "Autolink": {
       const parts = linkParts(node, ctx)
-      // 未解析的引用链接保留成可见字面文本，不能整段消失。
-      if (!parts) return { type: "text", text: src.slice(node.from, node.to) }
+      // Unresolved brackets keep outer `[`/`]` literal while formatting inner inline syntax.
+      if (!parts) return unresolvedBracketNodes(node, src, ctx)
       return {
         type: "link",
         href: parts.href,
         title: parts.title,
         children: parts.kind === "autolink"
           ? [{ type: "text", text: parts.text }]
-          // label 之外的 LinkLabel（`[text][id]` 的 `[id]`）不渲染。
-          : cellChildren(node, src, ctx, parts.labelTo),
+          : cellChildren(node, src, ctx, parts.labelTo, parts.labelFrom),
       }
     }
     case "Image": {
       const parts = imageParts(node, ctx)
-      if (!parts) return { type: "text", text: src.slice(node.from, node.to) }
+      if (!parts) return unresolvedBracketNodes(node, src, ctx)
       return { type: "image", src: parts.src, alt: parts.alt, title: parts.title }
     }
     case "Entity": {
@@ -166,10 +189,18 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
       const raw = src.slice(node.from, node.to)
       return { type: "text", text: resolveEmoji(raw.slice(1, -1)) ?? raw }
     }
-    case "HTMLTag": {
+    case "HTMLTag":
+    case "HTMLBlock": {
       const raw = src.slice(node.from, node.to)
-      const breakTag = cellHtmlBreakTag(raw)
+      const trimmed = raw.trim()
+      const breakTag = cellHtmlBreakTag(trimmed)
       if (breakTag) return { type: breakTag }
+      const img = parseSafeHtmlImgTag(raw)
+      if (img) {
+        return img.size
+          ? { type: "image", src: img.src, alt: img.alt, title: img.title, size: img.size }
+          : { type: "image", src: img.src, alt: img.alt, title: img.title }
+      }
       return { type: "text", text: raw }
     }
     case "BulletList": return { type: "ul", children: cellChildren(node, src, ctx) }
@@ -193,25 +224,28 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
   return { type: "text", text: src.slice(node.from, node.to) }
 }
 
-// `end` 限定读取范围：链接只取 label 区间，默认是整节点。
+// Read children within `[start, end)` (links slice their label range; defaults to whole node).
 function cellChildren(
   node: SyntaxNode,
   src: string,
   ctx: CellContext,
   end = node.to,
+  start = node.from,
 ): CellNode[] {
   const out: CellNode[] = []
-  let pos = node.from
+  let pos = start
   for (let child = node.firstChild; child && child.from < end; child = child.nextSibling) {
+    if (child.to <= start) continue
     const stop = Math.min(child.to, end)
     if (child.from > pos) out.push({ type: "text", text: src.slice(pos, Math.min(child.from, end)) })
     if (child.name === "Document" || child.name === "Paragraph") {
-      out.push(...cellChildren(child, src, ctx, stop))
+      out.push(...cellChildren(child, src, ctx, stop, Math.max(child.from, start)))
     } else {
       const rendered = cellChild(child, src, ctx)
-      if (rendered) out.push(rendered)
+      if (Array.isArray(rendered)) out.push(...rendered)
+      else if (rendered) out.push(rendered as CellNode)
     }
-    pos = stop
+    pos = Math.max(pos, stop)
   }
   if (pos < end) out.push({ type: "text", text: src.slice(pos, end) })
   return out

@@ -10,9 +10,12 @@ import { CodeWidget } from "../src/decorations/widgets/code"
 import { MathBlockWidget } from "../src/decorations/widgets/math"
 import { MermaidWidget } from "../src/decorations/widgets/mermaid"
 import {
+  HTML_IMAGE_BLOCK_CHROME_PX,
+  HTML_IMAGE_BLOCK_ESTIMATE_PX,
   MATH_BLOCK_ESTIMATE_PX,
   MERMAID_BLOCK_CHROME_PX,
   MERMAID_ESTIMATE_PX,
+  estimateHtmlImageBlockHeightPx,
   estimateTableHeightPx,
   estimateComplexTableHeightPx,
   estimateCodeBlockHeightPx,
@@ -89,6 +92,8 @@ describe("block widget estimatedHeight (scroll performance)", () => {
       "</tbody>",
       "</table>",
       "",
+      '<img src="./pic.png" width="400">',
+      "",
       "text",
     ].join("\n")
     const blockSpecs = allSpecsAtDocEnd(doc).filter(s => s.tag.startsWith("widget:block:"))
@@ -101,6 +106,7 @@ describe("block widget estimatedHeight (scroll performance)", () => {
       "widget:block:hr",
       "widget:block:mermaid",
       "widget:block:complex-table",
+      "widget:block:html-image",
     ]))
     for (const spec of blockSpecs) {
       const widget = widgetOf(spec)
@@ -200,5 +206,12 @@ describe("block widget estimatedHeight (scroll performance)", () => {
     recordMathBlockHeight(multiTex, 212)
     const warm = blockWidgetSpecs(multiDoc, "widget:block:math").map(spec => widgetOf(spec) as MathBlockWidget)
     expect(warm[0].estimatedHeight).toBe(212)
+  })
+
+  it("html image block estimate honors explicit height, scaled cached dimensions, and cold fallback", () => {
+    expect(estimateHtmlImageBlockHeightPx(null)).toBe(HTML_IMAGE_BLOCK_ESTIMATE_PX)
+    expect(estimateHtmlImageBlockHeightPx({ height: 300 })).toBe(300 + HTML_IMAGE_BLOCK_CHROME_PX)
+    expect(estimateHtmlImageBlockHeightPx({ width: 400 }, { width: 800, height: 600 }))
+      .toBe(300 + HTML_IMAGE_BLOCK_CHROME_PX)
   })
 })

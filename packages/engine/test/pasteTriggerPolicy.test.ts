@@ -268,7 +268,9 @@ describe("extension drift", () => {
    */
   const CATEGORIES: Readonly<Record<string, { context: PasteTextContext; value: string; expected: string }>> = {
     BareAutolink: { context: "paragraph", value: "https://example.dev/a", expected: "https\\://example.dev/a" },
-    GFM: { context: "paragraph", value: "~~gone~~", expected: "\\~\\~gone\\~\\~" },
+    Table: { context: "lineStart", value: "| a | b |", expected: "\\| a | b |" },
+    TaskList: { context: "lineStart", value: "[ ] todo", expected: "\\[ ] todo" },
+    Strikethrough: { context: "paragraph", value: "~~gone~~", expected: "\\~\\~gone\\~\\~" },
     FrontMatter: { context: "lineStart", value: "---\ntitle: x", expected: "\\---\ntitle: x" },
     EmptyBulletItem: { context: "lineStart", value: "para\n- ", expected: "para\n\\- " },
     Footnotes: { context: "paragraph", value: "[^note]", expected: "\\[^note]" },

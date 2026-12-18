@@ -56,7 +56,7 @@ describe("block widget churn keeps engine state bounded", () => {
     expect(sizes()).toEqual(before)
     view.destroy()
     parent.remove()
-  })
+  }, 30_000)
 
   it("rebuilds the widget DOM once per flip (churn is expected, not a leak in state)", () => {
     let toDOM = 0

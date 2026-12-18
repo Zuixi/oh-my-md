@@ -1,5 +1,11 @@
 import type { Parser } from "@lezer/common"
-import { GFM, parser as baseMarkdownParser, type MarkdownExtension } from "@lezer/markdown"
+import {
+  Strikethrough,
+  Table,
+  TaskList,
+  parser as baseMarkdownParser,
+  type MarkdownExtension,
+} from "@lezer/markdown"
 import { BareAutolink } from "./autolink"
 import { CjkUnderscore } from "./cjkUnderscore"
 import { Emoji } from "./emoji"
@@ -12,7 +18,9 @@ import { Rise } from "./rise"
 
 export const MARKDOWN_SYNTAX_EXTENSIONS: readonly MarkdownExtension[] = [
   { parseInline: [BareAutolink] },
-  GFM,
+  Table,
+  TaskList,
+  Strikethrough,
   FrontMatter,
   EmptyBulletItem,
   Footnotes,

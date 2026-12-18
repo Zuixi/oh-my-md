@@ -127,4 +127,12 @@ describe("imageParts", () => {
   it("drops hard-break markers and resolves emoji inside image alt text", () => {
     expect(parts("![a\\\nb :smile:](a.png)")?.alt).toBe("a\nb 😄")
   })
+
+  it("keeps a URL-shaped alt text intact and resolves the real image src", () => {
+    expect(parts("![https://alt.example](photo.png)")).toEqual({
+      alt: "https://alt.example",
+      src: "photo.png",
+      title: null,
+    })
+  })
 })

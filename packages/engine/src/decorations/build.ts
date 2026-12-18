@@ -32,6 +32,7 @@ import {
 import { isTableSourceRevealed, revealTableSource } from "../tables/sourceReveal"
 import { editorReferenceContext } from "../semantic/references"
 import { collectOrderedListLabels } from "../lists/ordered"
+import { imageResolver, imageResolverReconfigure } from "./widgets/image"
 
 export { type DecoSpec } from "./types"
 export { mergeRanges } from "./ranges"
@@ -244,15 +245,19 @@ function rebuildRanges(tr: Transaction) {
   return mergeRanges(ranges)
 }
 
-// 语义投影的依赖身份表：spec.tag → 决定该投影内容的访问器身份。身份变了（引用定义
-// 增删改、索引重建）说明已构建的这类投影可能过期 —— 但只重建「已构建的」那些：直接
-// 取现有 specs 的区间映射，绝不为找候选而扫描文档其余部分。加一类投影依赖（如表格
-// widget）只在此加一行，不动重组逻辑。
-// 已知边界：从未挂载过的引用图片（无 spec）不会因为事后出现定义而被挂载 —— 找这类
-// 候选需要全文档扫 Image 节点；只有仍在 pending 里的区间会在后续分片重建时自然挂载。
+// Semantic projection dependencies: spec.tag -> input identity. When an identity changes
+// (reference definitions or host imageResolver), rebuild only already-mounted matching specs
+// without scanning the rest of the document; unbuilt regions in `pending` pick up the new
+// state naturally when drained.
 const semanticProjections: { tag: string; identity: (state: EditorState) => unknown }[] = [
+  { tag: "mark:omd-link", identity: state => editorReferenceContext(state).resolveReference },
+  { tag: "mark:omd-unresolved-ref", identity: state => editorReferenceContext(state).resolveReference },
   { tag: "widget:image", identity: state => editorReferenceContext(state).resolveReference },
+  { tag: "widget:image", identity: state => state.facet(imageResolver) },
+  { tag: "widget:block:html-image", identity: state => state.facet(imageResolver) },
   { tag: "widget:block:table", identity: state => editorReferenceContext(state).resolveReference },
+  { tag: "widget:block:table", identity: state => state.facet(imageResolver) },
+  { tag: "widget:block:complex-table", identity: state => state.facet(imageResolver) },
 ]
 
 function staleProjectionRanges(tr: Transaction, value: LiveDeco): RebuildRange[] {
@@ -284,8 +289,8 @@ export const liveBuildChunk = StateEffect.define<{ from: number; to: number }>()
 export const livePruneOutside = StateEffect.define<{ from: number; to: number }[]>()
 
 function updateLiveDecorations(value: LiveDeco, tr: Transaction): LiveDeco {
-  // 重配置（compartment 切换 / StateEffect.reconfigure）同样只做种子构建，不再全量
-  if (tr.reconfigured) return seedLiveDecorations(tr.state)
+  // Re-seed on general reconfigurations; `setImageResolver` invalidates mounted widgets in place below.
+  if (tr.reconfigured && !tr.annotation(imageResolverReconfigure)) return seedLiveDecorations(tr.state)
 
   // 本交易携带的分片区间与裁剪窗口（tr.state 坐标，无需映射）。与 docChanged 同
   // 交易组合时，pending 先随变更映射、再归还裁剪区间、最后扣除分片，叠加语义正确。
@@ -360,8 +365,8 @@ function updateLiveDecorations(value: LiveDeco, tr: Transaction): LiveDeco {
 
   const ranges = [...chunkRanges, ...rebuildRanges(tr)]
   if (growth) ranges.push(growth)
-  // 访问器身份只可能随文档变更或树增长而变（选择变化与分片不改变定义集）。
-  if (tr.docChanged || treeLength !== value.treeLength) {
+  // Projection dependencies can change on doc edits, tree growth, or targeted facet updates.
+  if (tr.docChanged || tr.reconfigured || treeLength !== value.treeLength) {
     ranges.push(...staleProjectionRanges(tr, value))
   }
   if (!ranges.length && prunedSpecs.length === 0) {
@@ -372,7 +377,7 @@ function updateLiveDecorations(value: LiveDeco, tr: Transaction): LiveDeco {
 
   // Rebuild dirty ranges before mapping RangeSets so a pure caret move in plain
   // text can short-circuit in O(R log N + K) without scanning all specs.
-  const dirty = docEndOwned(ranges, tr.state.doc.length)
+  const dirty = docEndOwned(mergeRanges(ranges), tr.state.doc.length)
   const rebuilt = dirty.flatMap(range =>
     collectDecorationSpecs(tr.state, range.from, range.to))
   const removalRanges = mergeRanges([

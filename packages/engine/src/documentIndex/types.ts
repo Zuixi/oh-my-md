@@ -1,3 +1,4 @@
+import { matchesAnchorSlug, matchesHtmlAnchor, parseAnchorHref } from "../semantic/heading"
 import type { ReferenceDefinition } from "../semantic/referenceModel"
 import type { DocumentStats } from "../stats"
 
@@ -69,11 +70,11 @@ export function findAnchorPosition(
   snapshot: DocumentIndexSnapshot,
   href: string,
 ): number | null {
-  if (!href.startsWith("#")) return null
-  const slug = href.slice(1).toLowerCase()
-  const heading = snapshot.headings.find(item => item.slug === slug)
+  const lookup = parseAnchorHref(href)
+  if (!lookup) return null
+  const heading = snapshot.headings.find(item => matchesAnchorSlug(item.slug, lookup))
   if (heading) return heading.from
-  const anchor = snapshot.htmlAnchors.find(item => item.id === slug)
+  const anchor = snapshot.htmlAnchors.find(item => matchesHtmlAnchor(item.id, lookup))
   return anchor ? anchor.from : null
 }
 

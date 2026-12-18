@@ -178,6 +178,18 @@ export abstract class BlockWidget extends WidgetType {
     wrap.title = this.enterSourceOnClick() ? "Click to edit source" : ""
     wrap.addEventListener("mousedown", e => {
       if (e.button !== 0) return
+      const targetEl = e.target instanceof Element
+        ? e.target
+        : e.target instanceof Node
+          ? e.target.parentElement
+          : null
+      if (targetEl) {
+        const onUnmodifiedFootnote = !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey
+          && targetEl.closest(".omd-footnote") !== null
+        const onProtectedLink = targetEl.closest("a.omd-link") !== null
+          && (e.ctrlKey || e.metaKey || Boolean(view?.state?.readOnly))
+        if (onUnmodifiedFootnote || onProtectedLink) return
+      }
       if (
         e.target instanceof HTMLImageElement
         && e.target.classList.contains("omd-image")
@@ -227,6 +239,14 @@ export abstract class BlockWidget extends WidgetType {
       }
       e.preventDefault()
       this.moveCaretIntoSource(view, e, wrap)
+    })
+    wrap.addEventListener("click", e => {
+      const targetEl = e.target instanceof Element
+        ? e.target
+        : e.target instanceof Node
+          ? e.target.parentElement
+          : null
+      if (targetEl?.closest("a.omd-link")) e.preventDefault()
     })
 
     const editBtn = document.createElement("button")

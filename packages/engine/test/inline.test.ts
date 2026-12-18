@@ -138,6 +138,25 @@ describe("inline marks", () => {
 
     const custom = makeState('<a id="custom-anchor"></a>Target')
     expect(headingPositionForAnchor(custom, "#custom-anchor")).toBe(0)
+    // Bare `#` or whitespace `#%20` must never match an empty-slug emoji/punctuation heading.
+    const emojiHeading = makeState("# 🚀\n\n## Intro")
+    expect(headingPositionForAnchor(emojiHeading, "#")).toBeNull()
+    expect(headingPositionForAnchor(emojiHeading, "#%20")).toBeNull()
+    expect(headingPositionForAnchor(emojiHeading, "#intro")).toBe("# 🚀\n\n".length)
+  })
+
+  it("keeps unresolved brackets literal in Live Preview, folds LinkLabel on resolved references, and updates live when definitions appear", () => {
+    const unresolved = "Use [WIP] and array[0] and [MDN][missing].\nx"
+    const s0 = makeState(unresolved).update({ selection: { anchor: unresolved.length } }).state
+    const tags0 = collectDecorationSpecs(s0, 0, s0.doc.length).map(s => s.tag)
+    expect(tags0).not.toContain("replace:LinkMark")
+    expect(tags0).not.toContain("mark:omd-link")
+
+    const withDef = makeState("Read [MDN][mdn] and [GitHub][].\n\n[mdn]: https://mdn.example\n[GitHub]: https://gh.example\nx")
+      .update({ selection: { anchor: 89 } }).state
+    const specsDef = collectDecorationSpecs(withDef, 0, withDef.doc.length)
+    expect(specsDef.filter(s => s.tag === "replace:LinkLabel").map(s => withDef.doc.sliceString(s.from, s.to)))
+      .toEqual(["[mdn]", "[]"])
   })
 
   it("keeps the complete reference-link and autolink document visible", () => {

@@ -1,9 +1,15 @@
+import { Compartment, Facet } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { markdownLanguageSupport } from "./parse/markdown"
 import { emojiCompletion } from "./parse/emojiComplete"
 import { livePreviewCompartment, livePreviewExt, isLivePreview, toggleKeymap } from "./modes/livePreview"
 import { codeSyntaxHighlighting } from "./highlight/codeHighlight"
-import { defaultBroken, imageBrokenLabel, imageResolver } from "./decorations/widgets/image"
+import {
+  defaultBroken,
+  imageBrokenLabel,
+  imageResolver,
+  imageResolverReconfigure,
+} from "./decorations/widgets/image"
 import {
   mermaidLabels,
   resolveMermaidLabels,
@@ -158,6 +164,20 @@ export {
 } from "./semantic/references"
 export { linkParts, type LinkParts } from "./semantic/link"
 export { imageParts, type ImageParts } from "./semantic/image"
+export {
+  MAX_HTML_IMG_DIMENSION_PX,
+  MAX_HTML_IMG_TAG_CHARS,
+  MAX_HTML_IMG_WIDTH_PERCENT,
+  parseSafeHtmlImgHeight,
+  parseSafeHtmlImgTag,
+  parseSafeHtmlImgWidth,
+  sameSafeHtmlImgSize,
+  type SafeHtmlImg,
+  type SafeHtmlImgDecoding,
+  type SafeHtmlImgLoading,
+  type SafeHtmlImgSize,
+  type SafeHtmlImgWidth,
+} from "./semantic/htmlImg"
 export { toggleKeyBindings, toggleShortcutBindings, toggleShortcutLabels } from "./modes/livePreview"
 export { markdownKeyBindings, markdownKeymap, markdownShortcutBindings, markdownShortcutLabels } from "./format/commands"
 export { continueList, indentList, listKeymap, outdentList } from "./format/lists"
@@ -298,10 +318,25 @@ export interface EngineOptions {
   onInspectMedia?: MediaInspectHandler
 }
 
+const IDENTITY_IMAGE_RESOLVER = (src: string) => src
+const imageResolverCompartmentFacet = Facet.define<Compartment, Compartment | null>({
+  combine: values => values[values.length - 1] ?? null,
+})
+
+export function setImageResolver(view: EditorView, resolveImageSrc: (src: string) => string): void {
+  const compartment = view.state.facet(imageResolverCompartmentFacet)
+  if (!compartment) return
+  view.dispatch({
+    effects: compartment.reconfigure(imageResolver.of(resolveImageSrc)),
+    annotations: imageResolverReconfigure.of(true),
+  })
+}
+
 export function editorExtensions(options: EngineOptions = {}) {
   const live = options.defaultLivePreview !== false
   const directEdit = options.experimentalTableDirectEdit !== false
   const policy = options.performancePolicy ?? null
+  const imageResolverCompartment = new Compartment()
   return [
     markdownLanguageSupport(),
     emojiCompletion,
@@ -355,7 +390,8 @@ export function editorExtensions(options: EngineOptions = {}) {
     // exported `isLivePreview` field for readers (setLivePreview / editorStatus).
     isLivePreview.init(() => live),
     toggleKeymap,
-    imageResolver.of(options.resolveImageSrc ?? ((s: string) => s)),
+    imageResolverCompartmentFacet.of(imageResolverCompartment),
+    imageResolverCompartment.of(imageResolver.of(options.resolveImageSrc ?? IDENTITY_IMAGE_RESOLVER)),
     imageBrokenLabel.of(options.imageBrokenLabel ?? defaultBroken),
     mermaidLabels.of(resolveMermaidLabels(options.mermaidLabels)),
     mediaInspectHandler.of(options.onInspectMedia ?? null),

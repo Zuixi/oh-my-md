@@ -47,6 +47,7 @@ const FORBIDDEN_TAGS = new Set([
   "animate",
   "animatetransform",
   "animatemotion",
+  "animatecolor",
   "set",
   "handler",
   "listener",
@@ -59,6 +60,14 @@ const FORBIDDEN_ATTRS = new Set([
   "srcset",
   "imagesrcset",
   "xml:base",
+])
+
+const ALLOWED_COLON_ATTRS = new Set([
+  "xmlns:xlink",
+  "xlink:href",
+  "xml:space",
+  "xml:lang",
+  "xml:id",
 ])
 
 const FRAGMENT_ONLY_URL_ATTRS = new Set([
@@ -96,6 +105,8 @@ const CSS_URL_OPEN_RE = /(?:^|[^a-z0-9_-])url\s*\(/gi
 const STYLE_OPEN_RE = /<style\b[^>]*>/gi
 const STYLE_CLOSE_EXACT_RE = /^<\/style\s*>/i
 const HTML_ENTITY_RE = /&#x([0-9a-f]+);?|&#([0-9]+);?|&([a-z]{2,12});/gi
+const UNRESOLVED_ENTITY_RE = /&[a-z0-9#]+;/i
+const TRIM_ASCII_WS_AND_CTRL_RE = /^[\u0000-\u0020\u007f]+|[\u0000-\u0020\u007f]+$/g
 
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: "&",
@@ -103,7 +114,9 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   gt: ">",
   quot: '"',
   apos: "'",
+  bsol: "\\",
   colon: ":",
+  semi: ";",
   lpar: "(",
   rpar: ")",
   num: "#",
@@ -159,7 +172,8 @@ function hasSafeRawStyleBlocks(src: string): boolean {
     const closeMatch = STYLE_CLOSE_EXACT_RE.exec(src.slice(firstLt))
     if (!closeMatch) return false
     const rawBody = src.slice(bodyStart, firstLt)
-    if (!isSafeCssValue(decodeHtmlEntities(rawBody))) return false
+    const decodedBody = decodeHtmlEntities(rawBody)
+    if (UNRESOLVED_ENTITY_RE.test(decodedBody) || !isSafeCssValue(decodedBody)) return false
     STYLE_OPEN_RE.lastIndex = firstLt + closeMatch[0].length
   }
   return true
@@ -215,6 +229,7 @@ function isSafeElementTree(root: ParentNode): boolean {
 
   while (stack.length > 0) {
     const el = stack.pop()!
+    if (el.tagName.includes(":") || el.localName.includes(":")) return false
     const tag = el.localName.toLowerCase()
     if (FORBIDDEN_TAGS.has(tag)) return false
 
@@ -223,15 +238,24 @@ function isSafeElementTree(root: ParentNode): boolean {
       const name = attr.name.toLowerCase()
       const value = attr.value
       if (name.startsWith("on") || FORBIDDEN_ATTRS.has(name)) return false
+      if (name.includes(":") && !ALLOWED_COLON_ATTRS.has(name)) return false
       if (FRAGMENT_ONLY_URL_ATTRS.has(name)) {
-        const trimmed = value.trim()
+        const decoded = decodeHtmlEntities(value)
+        if (UNRESOLVED_ENTITY_RE.test(decoded)) return false
+        const trimmed = decoded.replace(TRIM_ASCII_WS_AND_CTRL_RE, "")
         if (trimmed.length > 0 && !trimmed.startsWith("#")) return false
       }
-      if (CSS_URL_ATTRS.has(name) && !isSafeCssValue(value)) return false
+      if (CSS_URL_ATTRS.has(name)) {
+        const decoded = decodeHtmlEntities(value)
+        if (UNRESOLVED_ENTITY_RE.test(decoded) || !isSafeCssValue(decoded)) return false
+      }
     }
 
-    if (tag === "style" && !isSafeCssValue(el.textContent ?? "")) {
-      return false
+    if (tag === "style") {
+      const decoded = decodeHtmlEntities(el.textContent ?? "")
+      if (UNRESOLVED_ENTITY_RE.test(decoded) || !isSafeCssValue(decoded)) {
+        return false
+      }
     }
 
     if (tag === "template" && "content" in el) {

@@ -55,3 +55,48 @@ export function headingSlug(text: string): string {
     .trim()
     .replace(/\s+/g, "-")
 }
+
+export interface AnchorLookup {
+  readonly raw: string
+  readonly decoded: string
+  readonly slug: string | null
+}
+
+/**
+ * Normalizes a `#fragment` link into raw, percent-decoded, and heading-slugged
+ * candidates (falling back to the raw fragment on malformed `%` sequences).
+ */
+export function parseAnchorHref(href: string): AnchorLookup | null {
+  if (!href.startsWith("#")) return null
+  const fragment = href.slice(1)
+  if (fragment.trim() === "") return null
+  let decodedText = fragment
+  if (fragment.includes("%")) {
+    try {
+      decodedText = decodeURIComponent(fragment)
+    } catch {
+      decodedText = fragment
+    }
+  }
+  if (decodedText.trim() === "") return null
+  const raw = fragment.toLowerCase()
+  const decoded = decodedText.toLowerCase()
+  const normalized = headingSlug(decodedText)
+  return {
+    raw,
+    decoded,
+    slug: normalized.length > 0 ? normalized : null,
+  }
+}
+
+export function matchesAnchorSlug(itemSlug: string, lookup: AnchorLookup): boolean {
+  if (!itemSlug) return false
+  return itemSlug === lookup.raw
+    || itemSlug === lookup.decoded
+    || (lookup.slug !== null && itemSlug === lookup.slug)
+}
+
+export function matchesHtmlAnchor(idLower: string, lookup: AnchorLookup): boolean {
+  if (!idLower) return false
+  return idLower === lookup.raw || idLower === lookup.decoded
+}

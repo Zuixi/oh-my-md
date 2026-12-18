@@ -13,7 +13,9 @@ import { blockSelected, type BlockEmbed } from "./blockWidget"
 import { foldFenceMark, styleCodeblockLines, styleFencedCode } from "./fencedCode"
 import { TableWidget, tableDirectEditEnabled } from "./widgets/table"
 import { createComplexTableWidget } from "./widgets/complexTable"
+import { HtmlImageBlockWidget } from "./widgets/htmlImageBlock"
 import { parseComplexTableBlock } from "../parse/complexTable"
+import { parseSafeHtmlImgTag } from "../semantic/htmlImg"
 import { tableDataFromNode } from "../tables/model"
 import { isTableShownAsSource } from "../tables/sourceReveal"
 import { imageResolver } from "./widgets/image"
@@ -22,11 +24,12 @@ import { orderedLabel } from "../lists/ordered"
 import { editorReferenceContext } from "../semantic/references"
 
 const MAX_QUOTE_DEPTH = 4
-// A complex table is one `<table>…</table>` envelope (`parseComplexTableBlock`), so a
-// short prefix decides whether an HTML block can render as a table at all — the whole
-// block (potentially hundreds of KiB) is only sliced once that gate passes.
+// Short prefix probes keep unrelated HTML blocks (potentially hundreds of KiB) from being
+// sliced whole when checking for standalone `<img ...>` or `<table>…</table>` projections.
 const HTML_TABLE_PROBE_CHARS = 64
 const HTML_TABLE_PROBE_RE = /^\s*<table[\s>]/i
+const HTML_IMG_PROBE_CHARS = 32
+const HTML_IMG_PROBE_RE = /^\s*<img[\s/>]/i
 
 const BULLET_WIDGET = new BulletWidget()
 
@@ -360,6 +363,29 @@ export function blockRules(
       })
       return true
     case "HTMLBlock": {
+      const imgPrefix = state.doc.sliceString(node.from, Math.min(node.to, node.from + HTML_IMG_PROBE_CHARS))
+      if (HTML_IMG_PROBE_RE.test(imgPrefix)) {
+        if (blockSelected(state, node.from, node.to)) return false
+        const raw = state.doc.sliceString(node.from, node.to)
+        const img = parseSafeHtmlImgTag(raw)
+        if (!img) return false
+        out.push({
+          from: node.from,
+          to: node.to,
+          tag: "widget:block:html-image",
+          deco: Decoration.replace({
+            widget: new HtmlImageBlockWidget(
+              raw,
+              node.from,
+              img,
+              state.facet(imageResolver)(img.src),
+              blockEmbed(node.node),
+            ),
+            block: true,
+          }),
+        })
+        return true
+      }
       // Only a single-`<table>` envelope can render as a complex table, so the short
       // prefix gate keeps non-table HTML blocks from being sliced whole.
       const prefix = state.doc.sliceString(node.from, Math.min(node.to, node.from + HTML_TABLE_PROBE_CHARS))

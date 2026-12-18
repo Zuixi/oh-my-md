@@ -3,6 +3,7 @@ import {
   CHAR_ASTERISK,
   CHAR_AT,
   CHAR_CLOSE_PAREN,
+  CHAR_COLON,
   CHAR_GT,
   CHAR_LOWER_A,
   CHAR_LOWER_F,
@@ -328,21 +329,26 @@ export const BareAutolink: InlineParser = {
     if (cx.hasOpenLink) return -1
     // Intra-word ASCII positions cannot start a bare autolink; rejecting before
     // any forward scan keeps single-token 350k lines (`"x".repeat(...)`) O(n).
-    if (pos > cx.offset && isAsciiAlphanumeric(cx.char(pos - 1))) return -1
+    const prev = pos > cx.offset ? cx.char(pos - 1) : -1
+    if (prev >= 0 && isAsciiAlphanumeric(prev)) return -1
     // Cheapest rejection before any non-ASCII boundary or code-point work: a
     // token with neither a URL prefix nor an `@` cannot be an autolink, so
     // ordinary prose (ASCII, Latin, Cyrillic, CJK) leaves with zero `slice`
     // calls and zero regex calls.
     const hasUrlPrefix = hasUrlPrefixAt(cx, pos)
-    if (!hasUrlPrefix && !tokenHasAt(cx, pos)) return -1
-    if (!hasUrlPrefix && next >= ASCII_END
-      && !NON_CJK_WORD_CHAR.test(codePointAt(cx, pos))) return -1
+    if (!hasUrlPrefix) {
+      // Never slice a partial bare email out of another URI scheme (`mailto:user@x.com`,
+      // `ssh://user@host.com`) or path segment (`/user@host.com`).
+      if (prev === CHAR_COLON || prev === CHAR_SLASH) return -1
+      if (!tokenHasAt(cx, pos)) return -1
+      if (next >= ASCII_END && !NON_CJK_WORD_CHAR.test(codePointAt(cx, pos))) return -1
+    }
     if (!isBoundary(cx, pos)) return -1
 
     const end = tokenEnd(cx, pos)
     if (end <= pos) return -1
     const token = cx.slice(pos, end)
-    const match = URL_PATTERN.exec(token) ?? EMAIL_PATTERN.exec(token)
+    const match = hasUrlPrefix ? URL_PATTERN.exec(token) : EMAIL_PATTERN.exec(token)
     if (!match) return -1
 
     const value = trimUrl(match[0], cx, pos)

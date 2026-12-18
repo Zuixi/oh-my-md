@@ -53,6 +53,13 @@ function renderCellNode(parent: HTMLElement, node: CellNode, resolveSrc?: Resolv
       return
     }
     case "image": {
+      if (!node.src) {
+        const rawEmpty = node.title !== null
+          ? `![${node.alt}]( "${node.title}")`
+          : `![${node.alt}]()`
+        parent.appendChild(document.createTextNode(rawEmpty))
+        return
+      }
       const img = document.createElement("img")
       img.alt = node.alt
       if (node.title !== null) img.title = node.title
@@ -64,7 +71,7 @@ function renderCellNode(parent: HTMLElement, node: CellNode, resolveSrc?: Resolv
           className: "omd-image-broken",
           textContent: node.src,
         }))
-      })
+      }, node.size)
       parent.appendChild(img)
       return
     }
