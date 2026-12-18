@@ -296,18 +296,9 @@ export default function App(props: AppProps) {
   })
 
   useShellEffects({
-    services,
-    registry,
-    statusStore: editorStatusStore,
-    typewriter,
-    focusMode,
-    sourceMode,
-    sidebarOpen,
-    outlineOpen,
-    activeTabId: workspace.activeId,
-    recentsRef,
-    setSidebarWidth,
-    setSourceMode,
+    services, registry, views, statusStore: editorStatusStore,
+    typewriter, focusMode, sourceMode, sidebarOpen, outlineOpen,
+    activeTabId: workspace.activeId, recentsRef, setSidebarWidth, setSourceMode,
   })
 
   function commitSidebarWidth(px: number): void {

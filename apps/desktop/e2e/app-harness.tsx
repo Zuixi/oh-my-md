@@ -4,13 +4,18 @@
 // restore, media lightbox, ARIA invariants) runs against the shipped shell.
 import { createRoot } from "react-dom/client"
 import App from "../src/App"
-import type { DesktopServices, SnapshotEntry } from "../src/desktopServices"
+import type {
+  DesktopServices,
+  ResolvedDocumentLink,
+  SnapshotEntry,
+} from "../src/desktopServices"
 import type { TreeEntry } from "../src/fileTreeState"
 import type { SearchHit } from "../src/SearchPanel"
 import type { SavedSessionState } from "../src/sessionRestore"
 import type { UpdateAdapter } from "../src/updateAdapter"
 import { DEFAULT_SETTINGS, type UserSettings } from "../src/settings"
 import { setLocale } from "../src/i18n"
+import { parseMarkdownHref, pathWithinDir, plainPath } from "../src/workspace"
 import { makeFakeDisk } from "../test/fakeDisk"
 import "../src/styles.css"
 
@@ -55,12 +60,23 @@ interface SeededSnapshot {
   readonly contents: string
 }
 
+export interface RecordedLinkPrompt {
+  readonly kind: "markdown" | "externalFile"
+  readonly path: string
+  readonly locale?: string
+}
+
 export interface AppTestHandle {
   readDisk(path: string): string | null
   setDiskExternal(path: string, contents: string): void
   savedHistory(): readonly SavedEntry[]
   runMenuCommand(id: string): void
   errors(): readonly string[]
+  allowAssetCalls(): readonly string[]
+  revokedAssetCalls(): readonly { documentPath: string; activePaths: readonly string[] }[]
+  setConfirmLinkResult(allow: boolean): void
+  linkPrompts(): readonly RecordedLinkPrompt[]
+  openedExternalFiles(): readonly string[]
 }
 
 declare global {
@@ -70,6 +86,7 @@ declare global {
 }
 
 const params = new URLSearchParams(location.search)
+const isWindowsNestedScenario = params.get("scenario") === "windows-nested"
 setLocale("en")
 // `?theme=dark` must seed the persisted setting, not just the document attribute:
 // the shell resolves `theme: "system"` back to light, which would silently drop
@@ -77,11 +94,109 @@ setLocale("en")
 const initialTheme: UserSettings["theme"] = params.get("theme") === "dark" ? "dark" : "light"
 document.documentElement.dataset.theme = initialTheme
 
+// Provide Tauri's `convertFileSrc` bridge in plain browser E2E runs so `omdasset`
+// token URLs route through an HTTP endpoint Playwright `page.route` can intercept.
+const tauriWindow = window as unknown as {
+  __TAURI_INTERNALS__?: {
+    convertFileSrc: (filePath: string, protocol?: string) => string
+  }
+}
+tauriWindow.__TAURI_INTERNALS__ ??= {
+  convertFileSrc: (filePath: string, protocol = "asset") =>
+    `${location.origin}/__omd_e2e_protocol__/${protocol}/${encodeURIComponent(filePath)}`,
+}
+
+const WIN_WORKSPACE = "C:\\project"
+const WIN_README_VERBATIM = "\\\\?\\C:\\project\\README.md"
+const WIN_CHAPTER_VERBATIM = "\\\\?\\C:\\project\\docs\\chapter1.md"
+const WIN_SAVE_PATH = "C:\\project\\docs\\saved-draft.md"
+const WIN_DOCS_TOKEN = "0123456789abcdef0123456789abcdef"
+const WIN_ROOT_TOKEN = "fedcba9876543210fedcba9876543210"
+
+const WIN_README_SPACER = Array.from(
+  { length: 40 },
+  (_, index) => `Paragraph ${index + 1} padding content before target anchors.`,
+).join("\n\n")
+
+const WIN_README_DOC = [
+  "# Project Manual",
+  "",
+  "Intro paragraph.",
+  "",
+  WIN_README_SPACER,
+  "",
+  "## Directory",
+  "",
+  "Table of contents section.",
+  "",
+  "## 中文章节",
+  "",
+  "Chinese section details.",
+  "",
+].join("\n")
+
+const WIN_OUTSIDE_GUIDE_PATH = "C:/outside/external-guide.md"
+const WIN_OUTSIDE_GUIDE_DOC = [
+  "# External Guide",
+  "",
+  WIN_README_SPACER,
+  "",
+  "## Details",
+  "",
+  "Out-of-folder Markdown section.",
+  "",
+].join("\n")
+
+const WIN_CHAPTER_DOC = [
+  "# Chapter 1",
+  "",
+  "- [ ] **Full Stack Developer Roadmap** — Interactive map",
+  "  - 链接：[https://roadmap.sh/full-stack](https://roadmap.sh/full-stack)",
+  "  - 要点：Frontend, Backend, DevOps",
+  "",
+  "- 下一章：第 2 章 Video formats",
+  "- 返回：[本书目录](../README.md#directory)",
+  "- 中文锚点：[跳到中文](../README.md#%E4%B8%AD%E6%96%87%E7%AB%A0%E8%8A%82)",
+  "- 跨目录：[外部指南](../../outside/external-guide.md#details)",
+  "- 本地附件：[架构PDF](./arch.pdf)",
+  "",
+  "| Topic | Target |",
+  "| --- | --- |",
+  "| Overview | [Table Directory](../README.md#directory) |",
+  "",
+  "![](./dd.png)",
+  "",
+  "![OTA升级](images/OTA升级.png)",
+  "",
+  "![CSharp](images/C%23-logo.png#badge)",
+  "",
+].join("\n")
+
 const disk = makeFakeDisk()
-disk.seed(WELCOME_PATH, WELCOME_DOC)
-disk.seed(ROADMAP_PATH, ROADMAP_DOC)
+const existingLocalAttachments = new Set<string>()
+if (isWindowsNestedScenario) {
+  disk.seed("C:/project/README.md", WIN_README_DOC)
+  disk.seed(WIN_README_VERBATIM, WIN_README_DOC)
+  disk.seed(WIN_CHAPTER_VERBATIM, WIN_CHAPTER_DOC)
+  disk.seed("C:/project/docs/chapter1.md", WIN_CHAPTER_DOC)
+  disk.seed(WIN_OUTSIDE_GUIDE_PATH, WIN_OUTSIDE_GUIDE_DOC)
+  existingLocalAttachments.add("C:/project/docs/arch.pdf")
+} else {
+  disk.seed(WELCOME_PATH, WELCOME_DOC)
+  disk.seed(ROADMAP_PATH, ROADMAP_DOC)
+}
 const savedHistory: SavedEntry[] = []
 const errors: string[] = []
+const allowAssetCalls: string[] = []
+const revokedAssetCalls: { documentPath: string; activePaths: readonly string[] }[] = []
+const linkPrompts: RecordedLinkPrompt[] = []
+const openedExternalFiles: string[] = []
+let confirmLinkAllowed = true
+
+function scenarioAssetToken(path: string): string {
+  if (!isWindowsNestedScenario) return "aaaaaaaa11111111aaaaaaaa11111111"
+  return /[/\\]docs[/\\]/i.test(path) ? WIN_DOCS_TOKEN : WIN_ROOT_TOKEN
+}
 const snapshotsByPath = new Map<string, SeededSnapshot[]>([
   [ROADMAP_PATH, [{
     entry: { fileName: SNAPSHOT_FILE, mtimeMs: SNAPSHOT_MTIME_MS, sizeBytes: SNAPSHOT_BYTES },
@@ -131,11 +246,17 @@ function searchNotes(root: string, query: string, caseSensitive = false): Search
 }
 
 const services: DesktopServices = {
-  getSessionState: async () => ({
-    folder: WORKSPACE,
-    openPaths: [WELCOME_PATH],
-    activePath: WELCOME_PATH,
-  }),
+  getSessionState: async () => (isWindowsNestedScenario
+    ? {
+        folder: WIN_WORKSPACE,
+        openPaths: [WIN_CHAPTER_VERBATIM],
+        activePath: WIN_CHAPTER_VERBATIM,
+      }
+    : {
+        folder: WORKSPACE,
+        openPaths: [WELCOME_PATH],
+        activePath: WELCOME_PATH,
+      }),
   saveSessionState: async state => { memory.session = state },
   // No `sidebarVisible` field exists: the shell reads its open/closed flag from
   // localStorage (default open), so DEFAULT_SETTINGS is the whole contract.
@@ -145,9 +266,29 @@ const services: DesktopServices = {
     return true
   },
   allowWorkspaceDir: async () => undefined,
-  allowDocumentAssets: async () => undefined,
+  allowDocumentAssets: async path => {
+    allowAssetCalls.push(path)
+    return scenarioAssetToken(path)
+  },
+  revokeDocumentAssets: async (documentPath, activePaths) => {
+    revokedAssetCalls.push({ documentPath, activePaths: [...activePaths] })
+  },
   watchPaths: async () => undefined,
-  listDir: async path => (path === WORKSPACE ? noteEntries() : []),
+  listDir: async path => {
+    if (isWindowsNestedScenario) {
+      if (path === WIN_WORKSPACE) {
+        return [
+          { name: "docs", path: "\\\\?\\C:\\project\\docs", is_dir: true },
+          { name: "README.md", path: WIN_README_VERBATIM, is_dir: false },
+        ]
+      }
+      if (/docs$/i.test(path)) {
+        return [{ name: "chapter1.md", path: WIN_CHAPTER_VERBATIM, is_dir: false }]
+      }
+      return []
+    }
+    return path === WORKSPACE ? noteEntries() : []
+  },
   listMarkdownFiles: async () => ({
     paths: [...NOTE_NAMES].map(name => `${WORKSPACE}/${name}`),
     truncated: false,
@@ -156,11 +297,36 @@ const services: DesktopServices = {
     hits: searchNotes(root, query, caseSensitive),
     truncated: false,
   }),
-  readDocument: async path => disk.readDocument(path),
+  readDocument: async path => {
+    const snapshot = disk.readDocument(path)
+    return snapshot.kind === "existing"
+      ? { ...snapshot, assetToken: scenarioAssetToken(path) }
+      : snapshot
+  },
+  readDocumentStreaming: async (path, onEvent) => {
+    const snapshot = disk.readDocument(path)
+    if (snapshot.kind === "missing") return snapshot
+    onEvent({ kind: "chunk", index: 0, text: snapshot.contents })
+    const byteLength = snapshot.stats?.byteLength ?? snapshot.contents.length
+    onEvent({ kind: "progress", bytesRead: byteLength, byteLength })
+    return {
+      kind: "existing",
+      requestedPath: snapshot.requestedPath,
+      version: snapshot.version,
+      stats: snapshot.stats ?? {
+        byteLength,
+        lineCount: snapshot.contents ? snapshot.contents.split("\n").length : 1,
+      },
+      assetToken: scenarioAssetToken(path),
+    }
+  },
   readDocumentVersion: async path => disk.readDocumentVersion(path),
   saveDocument: async (path, contents, expected) => {
     const result = disk.saveDocument(path, contents, expected)
-    if (result.status === "saved") savedHistory.push({ path, contents })
+    if (result.status === "saved") {
+      savedHistory.push({ path, contents })
+      return { ...result, assetToken: scenarioAssetToken(path) }
+    }
     return result
   },
   snapshotDocument: async path => {
@@ -188,13 +354,45 @@ const services: DesktopServices = {
   },
   clearSnapshots: async path => { snapshotsByPath.delete(path) },
   pickOpenPath: async () => null,
-  pickSavePath: async () => COPY_PATH,
+  pickSavePath: async () => (isWindowsNestedScenario ? WIN_SAVE_PATH : COPY_PATH),
   confirmDiscard: () => true,
   confirmClose: () => true,
   confirmExternalChange: () => false,
   appVersion: async () => "0.1.5",
   appBuildDate: async () => "2026-11-24",
   openExternal: async () => undefined,
+  resolveDocumentLink: async (
+    baseDocumentPath,
+    rawHref,
+    locale,
+  ): Promise<ResolvedDocumentLink> => {
+    const trimmed = rawHref.trim()
+    if (plainPath(trimmed).startsWith("\\\\")) {
+      return { kind: "blocked", displayPath: trimmed }
+    }
+    const { path, anchor } = parseMarkdownHref(baseDocumentPath, trimmed)
+    if (!path) {
+      return { kind: "blocked", displayPath: trimmed }
+    }
+    const scopeFolder = isWindowsNestedScenario ? WIN_WORKSPACE : WORKSPACE
+    if (/\.(md|markdown|mdx)$/i.test(path)) {
+      if (disk.readDocument(path).kind === "missing") {
+        return { kind: "missing", displayPath: path }
+      }
+      if (!pathWithinDir(path, scopeFolder)) {
+        linkPrompts.push({ kind: "markdown", path, locale })
+        if (!confirmLinkAllowed) return { kind: "cancelled" }
+      }
+      return { kind: "openMarkdown", path, anchor }
+    }
+    if (!existingLocalAttachments.has(path)) {
+      return { kind: "missing", displayPath: path }
+    }
+    linkPrompts.push({ kind: "externalFile", path, locale })
+    if (!confirmLinkAllowed) return { kind: "cancelled" }
+    openedExternalFiles.push(path)
+    return { kind: "openedExternal" }
+  },
   listenMenu: handler => {
     listeners.menu = handler
     return () => { listeners.menu = null }
@@ -212,6 +410,11 @@ window.__omdAppTest = {
   savedHistory: () => savedHistory,
   runMenuCommand: id => { listeners.menu?.(id) },
   errors: () => errors,
+  allowAssetCalls: () => allowAssetCalls,
+  revokedAssetCalls: () => revokedAssetCalls,
+  setConfirmLinkResult: allow => { confirmLinkAllowed = allow },
+  linkPrompts: () => linkPrompts,
+  openedExternalFiles: () => openedExternalFiles,
 }
 
 createRoot(document.getElementById("root")!).render(

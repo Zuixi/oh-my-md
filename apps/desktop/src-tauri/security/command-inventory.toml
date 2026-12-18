@@ -45,6 +45,7 @@
 "dialogs::pick_open_markdown" = "system"
 "dialogs::pick_save_markdown" = "system"
 "dialogs::pick_workspace_folder" = "system"
+"document_links::resolve_document_link" = "scoped_io"
 "documents::read_document" = "scoped_io"
 "documents::read_document_streaming" = "scoped_io"
 "documents::read_document_version" = "scoped_io"
