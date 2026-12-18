@@ -107,7 +107,12 @@ M1 交付物：一个能 Cmd+O 打开 .md → Live Preview 编辑 → Cmd+S 保�
 
 ## 渲染（对照 styles.css 类名）
 - [ ] 文档末尾的最后一行可滚动到视口大约中部，且仍可点击、编辑；不会插入源码行或空白 Markdown
-- [ ] 宽窗口中，居中的可读列可达到 900px；窄窗口不会产生页面水平溢出
+- [ ] **Adaptive editor column (check each on Windows, macOS, and Linux):**
+  - [ ] The column grows when the file tree or outline is hidden and shrinks back when shown, with zero horizontal page overflow at any window size.
+  - [ ] On a wide window, the column caps at about 76 CJK characters per line, and widens proportionally at 20px font.
+  - [ ] Prose, tables, and code blocks share the same left and right edges.
+  - [ ] Table cells do not split ordinary words mid-way; short CJK headers stay on one line; long URLs wrap inside the cell; unbreakable long code tokens scroll inside the table rather than the page.
+  - [ ] Clicking into a table cell does not shift column widths.
 - [ ] 空行密度：非光标空行渲染约半行高、连续空行自然叠加（Typora 观感）；光标进入某空行该行恢复全高、离开后重新折叠；拖选跨空行时空行保持半高不展开；点击半高空行仍能把光标放入该行
 - [ ] 各级标题字号正确；ATX 的 `#` 与 Setext 的 `===` / `---` 始终折叠（光标进入也不展开）
 - [ ] 加粗 / 斜体 / 删除线 样式正确，语法标记被折叠；CJK 紧邻的 `__粗体__` / `_斜体_` 与 `**` / `*` 等效

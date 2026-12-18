@@ -154,6 +154,8 @@ application preferences today.
 
 ### 3.4 Widen the default readable column to 900px
 
+> Superseded by [2026-12-18-adaptive-editor-column-design.md](./2026-12-18-adaptive-editor-column-design.md).
+
 The named cross-layer value changes from 780 to 900 in both of its existing
 homes:
 
