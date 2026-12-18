@@ -40,6 +40,24 @@ export async function discardPasteAssets(batchId: string): Promise<void> {
   await invoke("discard_paste_assets", { batchId })
 }
 
+export type ResolvedDocumentLink =
+  | { readonly kind: "openMarkdown"; readonly path: string; readonly anchor?: string | null }
+  | { readonly kind: "openedExternal" }
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "missing"; readonly displayPath: string }
+  | { readonly kind: "blocked"; readonly displayPath: string }
+
+export async function resolveDocumentLink(
+  baseDocumentPath: string,
+  rawHref: string,
+  locale?: string,
+): Promise<ResolvedDocumentLink> {
+  return invoke("resolve_document_link", {
+    baseDocumentPath,
+    rawHref,
+    locale,
+  })
+}
 
 export interface SearchResponse {
   readonly hits: SearchHit[]
@@ -321,6 +339,7 @@ export interface DesktopServices {
   watchPaths?: (paths: string[]) => Promise<void>
   takePendingOpenFiles?: () => Promise<string[]>
   openExternal?: (url: string) => Promise<void>
+  readonly resolveDocumentLink?: typeof resolveDocumentLink
 }
 
 function isDocumentErrorCode(code: string): code is DocumentErrorCode {
@@ -698,6 +717,7 @@ export const defaultServices: DesktopServices = {
       // Opening the browser is best-effort; never block the editor on it.
     }
   },
+  resolveDocumentLink,
 }
 
 /**

@@ -4,6 +4,7 @@ mod auth_scope;
 mod build_info;
 mod diagnostics;
 mod dialogs;
+mod document_links;
 mod documents;
 pub mod export;
 mod fonts;
@@ -604,6 +605,7 @@ pub fn run() {
             paste_assets::discard_paste_assets,
             opener::open_external_url,
             opener::reveal_in_finder,
+            document_links::resolve_document_link,
             allow_document_assets,
             asset_protocol::revoke_document_assets,
             list_dir,

@@ -121,6 +121,29 @@ describe("openExternal", () => {
   })
 })
 
+describe("resolveDocumentLink", () => {
+  it("invokes resolve_document_link with baseDocumentPath, rawHref, and locale", async () => {
+    invoke.mockClear()
+    invoke.mockResolvedValueOnce({
+      kind: "openMarkdown",
+      path: "/notes/README.md",
+      anchor: "#intro",
+    })
+    await expect(
+      defaultServices.resolveDocumentLink?.("/notes/sub/ch1.md", "../README.md#intro", "zh"),
+    ).resolves.toEqual({
+      kind: "openMarkdown",
+      path: "/notes/README.md",
+      anchor: "#intro",
+    })
+    expect(invoke).toHaveBeenCalledWith("resolve_document_link", {
+      baseDocumentPath: "/notes/sub/ch1.md",
+      rawHref: "../README.md#intro",
+      locale: "zh",
+    })
+  })
+})
+
 describe("tree edit IPC", () => {
   it("normalizes extended-length paths returned by create/rename commands", async () => {
     invoke.mockClear()

@@ -1,18 +1,11 @@
 import { EditorView, ViewPlugin, keymap, dropCursor, highlightActiveLine, type ViewUpdate } from "@codemirror/view"
-import { Compartment, EditorState, Facet, Prec, StateEffect, StateField, type ChangeDesc, type ChangeSet, type Text } from "@codemirror/state"
+import { Compartment, EditorState, Prec, StateEffect, StateField, type ChangeDesc, type ChangeSet, type Text } from "@codemirror/state"
 import { history, defaultKeymap, historyKeymap } from "@codemirror/commands"
 import {
-  classifyLink,
   editorExtensions,
-  findAnchorPosition,
-  findFootnoteDefinitionPosition,
-  footnoteAt,
-  footnoteDefinitionPosition,
-  headingPositionForAnchor,
   homeToContentStart,
   getPendingOrderedListNormalization,
   isLivePreview,
-  linkAt,
   setAutoPair,
   setImageResolver,
   type AutoPairOptions,
@@ -21,6 +14,7 @@ import {
   type MediaInspectHandler,
   type OrderedListNormalizationNotice,
 } from "@omd/engine"
+import { activateLink, clearEditorLinkState, editorLinksExtension } from "./editorLinks"
 import { imagePasteHandler } from "./imagePaste"
 import { clipboardPasteExtension } from "./clipboardPaste"
 import { clipboardCopyExtension } from "./clipboardCopy"
@@ -182,6 +176,8 @@ function assetImageErrorExtension(
   })
 }
 
+export { activateLink }
+
 export function setEditorDocumentContext(
   view: EditorView,
   documentPath: string | null,
@@ -215,100 +211,6 @@ export function refreshEditorImageResolver(
   convert: (path: string, protocol?: string) => string = convertFileSrc,
 ): void {
   setEditorDocumentContext(view, getDocPath(), getAssetToken?.() ?? null, convert)
-}
-
-const markdownHrefHandler = Facet.define<(href: string) => void>()
-const externalHrefHandler = Facet.define<(href: string) => void>()
-const documentIndexSnapshotProvider = Facet.define<() => DocumentIndexSnapshot | null>()
-const documentIndexPositionMapper = Facet.define<(pos: number) => number | null>()
-const lastFootnoteJump = new WeakMap<EditorView, { id: string; from: number }>()
-
-interface ResolvedIndexLookup {
-  readonly snapshot: DocumentIndexSnapshot
-  readonly mapPos: (pos: number) => number | null
-}
-
-function currentIndexLookup(view: EditorView): ResolvedIndexLookup | null {
-  const provider = view.state.facet(documentIndexSnapshotProvider)[0]
-  const snapshot = provider ? provider() : null
-  if (!snapshot) return null
-  if (snapshot.docLength === view.state.doc.length) {
-    return { snapshot, mapPos: pos => pos }
-  }
-  const mapper = view.state.facet(documentIndexPositionMapper)[0]
-  if (!mapper) return null
-  return {
-    snapshot,
-    mapPos: pos => {
-      const mapped = mapper(pos)
-      if (mapped === null) return null
-      return Math.max(0, Math.min(mapped, view.state.doc.length))
-    },
-  }
-}
-
-function activateFootnote(view: EditorView, pos: number): boolean {
-  const fn = footnoteAt(view.state, pos)
-  if (!fn) return false
-  if (fn.kind === "reference") {
-    const lookup = currentIndexLookup(view)
-    const rawDest = lookup ? findFootnoteDefinitionPosition(lookup.snapshot, fn.id) : null
-    const mappedDest = lookup && rawDest !== null ? lookup.mapPos(rawDest) : null
-    const dest = mappedDest ?? footnoteDefinitionPosition(view.state, fn.id)
-    if (dest === null) return true
-    lastFootnoteJump.set(view, { id: fn.id, from: fn.from })
-    view.dispatch({ selection: { anchor: dest }, scrollIntoView: true })
-    return true
-  }
-  const last = lastFootnoteJump.get(view)
-  if (last && last.id.toLowerCase() === fn.id.toLowerCase()) {
-    view.dispatch({ selection: { anchor: last.from }, scrollIntoView: true })
-    lastFootnoteJump.delete(view)
-  }
-  return true
-}
-
-export function activateLink(view: EditorView, event: MouseEvent): boolean {
-  if (event.button !== 0) return false
-  const el = event.target instanceof Element ? event.target : null
-  const onFootnote = el?.closest(".omd-footnote, .omd-footnote-def")
-  const onLink = el?.closest(".omd-link")
-  if (!onFootnote && !onLink) return false
-  // Typora 语义（support.typora.io/Links）：普通左键=编辑（光标由 CM 原生
-  // mousedown 放置，引擎 cursorInside 展开被点击的链接）；只有打开意图的
-  // 修饰键点击才导航。macOS 的 Ctrl+Click 是右键（合成上下文菜单），打开
-  // 意图在 darwin 上只认 ⌘；Windows/Linux 认 Ctrl。
-  const openIntent = isMacOS() ? event.metaKey : event.ctrlKey
-  const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
-  if (pos === null) return false
-
-  if (onFootnote && activateFootnote(view, pos)) {
-    event.preventDefault()
-    return true
-  }
-  if (!onLink || !openIntent) return false
-
-  const href = linkAt(view.state, pos)?.href ?? onLink.getAttribute("href")
-  if (!href) return false
-
-  event.preventDefault()
-  if (href.startsWith("#")) {
-    const lookup = currentIndexLookup(view)
-    const rawHeading = lookup ? findAnchorPosition(lookup.snapshot, href) : null
-    const mappedHeading = lookup && rawHeading !== null ? lookup.mapPos(rawHeading) : null
-    const heading = lookup
-      ? (mappedHeading ?? headingPositionForAnchor(view.state, href))
-      : headingPositionForAnchor(view.state, href)
-    if (heading !== null) view.dispatch({ selection: { anchor: heading }, scrollIntoView: true })
-    return true
-  }
-  const classified = classifyLink(href)
-  if (classified.kind === "external") {
-    view.state.facet(externalHrefHandler)[0]?.(classified.href)
-  } else if (classified.kind === "markdown") {
-    view.state.facet(markdownHrefHandler)[0]?.(classified.href)
-  }
-  return true
 }
 
 function samePending(
@@ -482,19 +384,14 @@ function createEditorState(
         experimentalTableDirectEdit: options.experimentalTableDirectEdit,
         onInspectMedia: options.onInspectMedia,
       }),
-      options.onOpenMarkdownHref ? markdownHrefHandler.of(options.onOpenMarkdownHref) : [],
-      options.onOpenExternalHref ? externalHrefHandler.of(options.onOpenExternalHref) : [],
-      options.getDocumentIndexSnapshot
-        ? documentIndexSnapshotProvider.of(options.getDocumentIndexSnapshot)
-        : [],
-      options.mapDocumentIndexPosition
-        ? documentIndexPositionMapper.of(options.mapDocumentIndexPosition)
-        : [],
       assetImageErrorExtension(options.getDocPath, options.onAssetImageError),
-      typewriterExtension(),
-      EditorView.domEventHandlers({
-        click: (event, view) => activateLink(view, event),
+      editorLinksExtension({
+        onOpenMarkdownHref: options.onOpenMarkdownHref,
+        onOpenExternalHref: options.onOpenExternalHref,
+        getDocumentIndexSnapshot: options.getDocumentIndexSnapshot,
+        mapDocumentIndexPosition: options.mapDocumentIndexPosition,
       }),
+      typewriterExtension(),
       EditorView.updateListener.of((update) => {
         // Order matters: `reportEditorUpdate` forwards `update.changes` to debounced
         // consumers (outline) before `reportStatus` publishes the new `head`, so
@@ -557,7 +454,7 @@ export function resetEditorDocument(
   view: EditorView,
   options: CreateEditorOptions,
 ): void {
-  lastFootnoteJump.delete(view)
+  clearEditorLinkState(view)
   const reportStatus = createStatusReporter(options)
   view.setState(createEditorState(options, reportStatus))
   reportStatus(view)

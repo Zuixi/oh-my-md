@@ -245,7 +245,11 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-strong { font-weight: 700; }
 .editor-host .omd-em { font-style: italic; }
 .editor-host .omd-del { text-decoration: line-through; }
-.editor-host .omd-link { color: var(--omd-link); cursor: pointer; }
+.editor-host .omd-link { color: var(--omd-link); cursor: text; }
+.editor-host[data-omd-link-mod="true"] .omd-link,
+.cm-editor[data-omd-link-mod="true"] .omd-link { cursor: pointer; text-decoration: underline; }
+.editor-host[data-omd-link-mod="true"][data-omd-link-hover="true"] .cm-content,
+.cm-editor[data-omd-link-mod="true"][data-omd-link-hover="true"] .cm-content { cursor: pointer; }
 .editor-host .omd-footnote { font-size: 0.75em; vertical-align: super; color: var(--omd-link); }
 .editor-host .omd-footnote-def { font-size: 0.9em; color: var(--omd-quote); }
 .editor-host .omd-highlight { background: rgba(255, 229, 100, 0.55); }

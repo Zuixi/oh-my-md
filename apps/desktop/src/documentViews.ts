@@ -10,11 +10,16 @@
  */
 import type { EditorView } from "@codemirror/view"
 import type { ChangeDesc, Text } from "@codemirror/state"
-import type { MediaInspectTarget } from "@omd/engine"
+import {
+  findAnchorPosition,
+  headingPositionForAnchor,
+  type MediaInspectTarget,
+} from "@omd/engine"
 import {
   applyEditorSettings, createEditor, resetEditorDocument, setEditorDocumentContext,
   type CreateEditorOptions, type EditorDocumentUpdate,
 } from "./Editor"
+import { anchorHrefCandidates } from "./editorLinks"
 import { OMDASSET_TOKEN_EXPIRED, OMDASSET_TOKEN_STATUS_HEADER } from "./constants"
 import type { EditorStatusStore } from "./editorStatusStore"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
@@ -23,7 +28,7 @@ import {
   clearTabNormalization, projectNormalizationNotice, type NormalizationByTab,
 } from "./normalizationState"
 import { flattenDoc } from "./normalizationCoordinator"
-import { comparablePath, replaceTabSession, samePath } from "./workspace"
+import { comparablePath, findTabByPath, parseMarkdownHref, replaceTabSession, samePath } from "./workspace"
 import type { Workspace } from "./workspace"
 import {
   advanceDocumentIdentity,
@@ -44,13 +49,14 @@ import type { EditorRegistry } from "./editorRegistry"
 import type { DocumentOpen } from "./documentOpen"
 import type { ImagePasteOptions } from "./imagePaste"
 import type { ClipboardPasteOptions } from "./clipboardPaste"
-import { resolveMarkdownHref } from "./workspace"
-import { t } from "./i18n"
+import { getLocale, t } from "./i18n"
 
 export interface PendingJumpTarget {
-  readonly line: number
+  readonly line?: number
+  readonly anchor?: string
   readonly tabId?: number
   readonly path?: string
+  readonly generation?: number
 }
 
 export interface DocumentViewsDeps {
@@ -92,6 +98,7 @@ export interface DocumentViews {
     failedToken?: string | null,
     failedUrl?: string | null,
   ) => void
+  readonly hasPendingJumpForTab: (tabId: number) => boolean
   readonly syncDoc: (value: string, tabId?: number) => void
   readonly saveRecovery: (tab: EditorSession, contents: string) => void
   readonly handleDocumentUpdate: (update: EditorDocumentUpdate) => void
@@ -115,9 +122,21 @@ export interface DocumentViews {
 
 export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
   const { store, registry, documentScaleRegistry, documentIndex, services } = deps
+  let pendingJumpGeneration = 0
+  let linkResolutionGeneration = 0
+  let pendingFocusTargetPath: string | null = null
+  let cleanupIndexJump: (() => void) | null = null
   const MAX_PROBED_URLS_PER_TAB = 64
   const probedAssetKeysByTab = new Map<number, Set<string>>()
   const inFlightAssetKeysByTab = new Map<number, Set<string>>()
+
+  const cancelPendingIndexJump = (): void => {
+    if (cleanupIndexJump) {
+      const cleanup = cleanupIndexJump
+      cleanupIndexJump = null
+      cleanup()
+    }
+  }
 
   const tabDocPath = (tabId: number): string | null => {
     const tab = store.getWorkspace().tabs.find(item => item.id === tabId)
@@ -364,12 +383,76 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       onStatusChange: status => { if (isActiveBinding()) deps.editorStatusStore.publish(status) },
       onOpenExternalHref: href => { void services.openExternal?.(href) },
       onOpenMarkdownHref: href => {
-        const current = activeSessionPath(store.getWorkspace())
-        if (!current) {
-          deps.reportError(errorMessage(t("error.openFailed"), new Error("File not found")))
+        const fromPath = tabDocPath(tabId)
+        if (!fromPath) {
+          deps.reportError(t("editor.link.saveBeforeOpen"))
           return
         }
-        void deps.getOpenCoordinator().openPath(resolveMarkdownHref(current, href), true)
+        const navGeneration = ++linkResolutionGeneration
+        const openMarkdownTarget = (path: string, anchor: string | null): void => {
+          cancelPendingIndexJump()
+          const generation = ++pendingJumpGeneration
+          pendingFocusTargetPath = path
+          deps.pendingFocus.current = true
+          deps.pendingJump.current = anchor ? { path, anchor, generation } : null
+          void deps.getOpenCoordinator().openPath(path, true).then(() => {
+            if (!findTabByPath(store.getWorkspace(), path)) {
+              if (deps.pendingJump.current?.generation === generation) {
+                cancelPendingIndexJump()
+                deps.pendingJump.current = null
+              }
+              if (pendingFocusTargetPath !== null && samePath(pendingFocusTargetPath, path)) {
+                pendingFocusTargetPath = null
+                deps.pendingFocus.current = false
+              }
+              return
+            }
+            jumpPending()
+            focusPendingEditor()
+          })
+        }
+        if (services.resolveDocumentLink) {
+          void services.resolveDocumentLink(fromPath, href, getLocale()).then(
+            resolved => {
+              if (navGeneration !== linkResolutionGeneration) return
+              const originTab = store.getWorkspace().tabs.find(item => item.id === tabId)
+              if (!originTab || originTab.documentId !== documentId) return
+              switch (resolved.kind) {
+                case "openMarkdown": {
+                  const rawAnchor = resolved.anchor ?? null
+                  const normalizedAnchor = rawAnchor && rawAnchor.length > 0
+                    ? (rawAnchor.startsWith("#") ? rawAnchor : `#${rawAnchor}`)
+                    : null
+                  openMarkdownTarget(
+                    resolved.path,
+                    normalizedAnchor && normalizedAnchor.length > 1 ? normalizedAnchor : null,
+                  )
+                  return
+                }
+                case "openedExternal":
+                case "cancelled":
+                  return
+                case "missing":
+                  deps.reportError(t("editor.link.missingTarget", { path: resolved.displayPath }))
+                  return
+                case "blocked":
+                  deps.reportError(t("editor.link.blockedTarget", { path: resolved.displayPath }))
+                  return
+              }
+            },
+            error => {
+              if (navGeneration !== linkResolutionGeneration) return
+              deps.reportError(errorMessage(t("error.openFailed"), error))
+            },
+          )
+          return
+        }
+        const { path, anchor } = parseMarkdownHref(fromPath, href)
+        if (!path) {
+          deps.reportError(t("error.invalidPath"))
+          return
+        }
+        openMarkdownTarget(path, anchor)
       },
       tabSize: settings.tabSize,
       spellcheck: settings.spellcheck,
@@ -464,6 +547,8 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     }
     syncDoc(contents, nextSession.id)
     syncIndexOpen(nextSession.id, nextSession.documentId, readTabDoc(nextSession.id) ?? contents)
+    jumpPending()
+    focusPendingEditor()
     return true
   }
 
@@ -491,36 +576,144 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     focusPendingEditor()
   }
 
-  /** Views exist only after ensureViews/activateTab, so jumps wait for the target tab. */
+  const hasPendingJumpForTab = (tabId: number): boolean => {
+    const pending = deps.pendingJump.current
+    if (!pending) return false
+    if (pending.tabId !== undefined && pending.tabId !== tabId) return false
+    if (pending.path !== undefined) {
+      const tabPath = tabDocPath(tabId)
+      if (!tabPath || !samePath(tabPath, pending.path)) return false
+    }
+    return true
+  }
+
+  const armPendingIndexJump = (
+    tabId: number,
+    documentId: number,
+    view: EditorView,
+    target: PendingJumpTarget,
+  ): void => {
+    cancelPendingIndexJump()
+    const abortOnUserInteraction = () => {
+      if (deps.pendingJump.current === target) deps.pendingJump.current = null
+      cancelPendingIndexJump()
+    }
+    const scrollEl = view.scrollDOM
+    view.dom.addEventListener("mousedown", abortOnUserInteraction, { capture: true })
+    view.dom.addEventListener("keydown", abortOnUserInteraction, { capture: true })
+    view.dom.addEventListener("touchstart", abortOnUserInteraction, { capture: true, passive: true })
+    scrollEl?.addEventListener("wheel", abortOnUserInteraction, { capture: true, passive: true })
+    const unsubscribe = documentIndex.subscribeTab(tabId, () => {
+      if (deps.pendingJump.current !== target) {
+        cancelPendingIndexJump()
+        return
+      }
+      const currentTab = store.getActiveSession()
+      if (currentTab.id !== tabId || currentTab.documentId !== documentId) {
+        deps.pendingJump.current = null
+        cancelPendingIndexJump()
+        return
+      }
+      jumpPending()
+      focusPendingEditor()
+    })
+    cleanupIndexJump = () => {
+      unsubscribe()
+      view.dom.removeEventListener("mousedown", abortOnUserInteraction, { capture: true })
+      view.dom.removeEventListener("keydown", abortOnUserInteraction, { capture: true })
+      view.dom.removeEventListener("touchstart", abortOnUserInteraction, { capture: true })
+      scrollEl?.removeEventListener("wheel", abortOnUserInteraction, { capture: true })
+    }
+  }
+
+  /** Views exist only after ensureViews/activateTab and once the host is visible. */
   const jumpPending = (): void => {
     const pending = deps.pendingJump.current
-    const view = registry.getActiveView()
-    if (!pending || !view) return
+    if (!pending) return
     const activeTab = store.getActiveSession()
+    if (!sessionContentLoaded(activeTab)) return
+    const view = registry.getView(activeTab.id)
+    if (!view || registry.getActiveView() !== view) return
+    if (registry.getHost(activeTab.id)?.hidden) return
     if (pending.tabId !== undefined && activeTab.id !== pending.tabId) return
-    if (pending.path !== undefined && sessionPath(activeTab) !== pending.path) return
-    deps.pendingJump.current = null
+    const activePath = sessionPath(activeTab)
+    if (pending.path !== undefined && (activePath === null || !samePath(activePath, pending.path))) return
     try {
+      if (pending.anchor !== undefined) {
+        const candidates = anchorHrefCandidates(pending.anchor)
+        let pos: number | null = null
+        for (const candidate of candidates) {
+          pos = headingPositionForAnchor(view.state, candidate)
+          if (pos !== null) break
+        }
+        const indexed = documentIndex.getSnapshot(activeTab.id)
+        const hasCurrentIndex = Boolean(indexed && indexed.documentId === activeTab.documentId)
+        if (pos === null && hasCurrentIndex && indexed) {
+          for (const candidate of candidates) {
+            const rawPos = findAnchorPosition(indexed.snapshot, candidate)
+            if (rawPos !== null) {
+              pos = documentIndex.mapSnapshotPosition(activeTab.id, rawPos) ?? rawPos
+              break
+            }
+          }
+        }
+        if (pos !== null) {
+          cancelPendingIndexJump()
+          deps.pendingJump.current = null
+          const clamped = Math.max(0, Math.min(pos, view.state.doc.length))
+          view.dispatch({ selection: { anchor: clamped }, scrollIntoView: true })
+          return
+        }
+        if (documentIndex.isDeferred(activeTab.id)) {
+          documentIndex.ensureIndexed(activeTab.id)
+        }
+        const settledForVersion =
+          hasCurrentIndex
+          && indexed !== null
+          && indexed.version >= store.getDocVersion(activeTab.id)
+        if (settledForVersion || documentIndex.getError(activeTab.id) !== null) {
+          cancelPendingIndexJump()
+          deps.pendingJump.current = null
+          return
+        }
+        armPendingIndexJump(activeTab.id, activeTab.documentId, view, pending)
+        return
+      }
+      cancelPendingIndexJump()
+      deps.pendingJump.current = null
+      if (pending.line === undefined) return
       const totalLines = view.state.doc.lines
       if (totalLines <= 0) return
       const clampedLine = Math.max(1, Math.min(pending.line, totalLines))
       const line = view.state.doc.line(clampedLine)
       view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true })
     } catch {
-      /* mock views */
+      cancelPendingIndexJump()
+      deps.pendingJump.current = null
     }
   }
 
   const focusPendingEditor = (): void => {
     if (!deps.pendingFocus.current) return
+    const activeTab = store.getActiveSession()
+    if (!sessionContentLoaded(activeTab)) return
+    const view = registry.getView(activeTab.id)
+    if (!view || registry.getActiveView() !== view) return
+    if (registry.getHost(activeTab.id)?.hidden) return
+    if (pendingFocusTargetPath !== null) {
+      const activePath = sessionPath(activeTab)
+      if (!activePath || !samePath(activePath, pendingFocusTargetPath)) return
+      pendingFocusTargetPath = null
+    }
     deps.pendingFocus.current = false
-    try { registry.getActiveView()?.focus() } catch { /* mock views */ }
+    try { view.focus() } catch { /* mock views */ }
   }
 
   return {
     materializer,
     refreshTabImages,
     ensureTabAssetToken,
+    hasPendingJumpForTab,
     syncDoc,
     saveRecovery,
     handleDocumentUpdate,
@@ -532,13 +725,11 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     ensureViews,
     jumpPending,
     focusPendingEditor,
-    requestFocus: () => { deps.pendingFocus.current = true },
+    requestFocus: () => {
+      pendingFocusTargetPath = null
+      deps.pendingFocus.current = true
+    },
   }
-}
-
-function activeSessionPath(workspace: import("./workspace").Workspace): string | null {
-  const active = workspace.tabs.find(tab => tab.id === workspace.activeId)
-  return active ? sessionPath(active) : null
 }
 
 /** Applies an editor-wide toggle to every live view (fake views may reject). */

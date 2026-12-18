@@ -13,6 +13,7 @@ import { applyTheme, type AppTheme } from "./theme"
 import type { DesktopServices } from "./desktopServices"
 import type { EditorStatusStore } from "./editorStatusStore"
 import type { EditorRegistry } from "./editorRegistry"
+import type { DocumentViews } from "./documentViews"
 import { editorStatus } from "./Editor"
 import { clampSidebarWidth } from "./sidebarResize"
 import { STORAGE_KEY_OUTLINE_OPEN, STORAGE_KEY_SIDEBAR_OPEN } from "./constants"
@@ -21,6 +22,7 @@ import type { UserSettings } from "./settings"
 export interface ShellEffectsHost {
   readonly services: DesktopServices
   readonly registry: EditorRegistry
+  readonly views?: Pick<DocumentViews, "hasPendingJumpForTab" | "jumpPending" | "focusPendingEditor">
   readonly statusStore: EditorStatusStore
   readonly typewriter: boolean
   readonly focusMode: boolean
@@ -97,9 +99,13 @@ export function useShellEffects(host: ShellEffectsHost): void {
   // followed by scroll restoration and pending jump/focus.
   useLayoutEffect(() => {
     const afterScroll = registry.flushPendingRevive?.(activeTabId)
-    registry.restoreScrollTop(activeTabId)
+    if (!host.views?.hasPendingJumpForTab(activeTabId)) {
+      registry.restoreScrollTop(activeTabId)
+    }
     afterScroll?.()
-  }, [activeTabId, registry])
+    host.views?.jumpPending()
+    host.views?.focusPendingEditor()
+  }, [activeTabId, registry, host.views])
 
   const setSourceModeRef = useRef(host.setSourceMode)
   setSourceModeRef.current = host.setSourceMode
