@@ -22,6 +22,7 @@
 
 import type { TableCellData, TableData } from "../tables/model"
 import type { ComplexTableCell, ComplexTableInline, ComplexTableModel } from "../parse/complexTable"
+import type { SafeHtmlImgSize } from "../semantic/htmlImg"
 export {
   MATH_BLOCK_ESTIMATE_PX,
   estimateMathBlockHeightPx,
@@ -76,6 +77,25 @@ export function estimateMermaidHeightPx(svgHeightPx?: number | null): number {
 export const FRONT_MATTER_ESTIMATE_PX = 38
 // 水平分割线：hr 上下 margin 0.5em + 边框 ≈ 1.3 行。
 export const HR_ESTIMATE_PX = 34
+// Standalone HTML `<img>` block: cold fallback plus `.omd-block` vertical padding (16px).
+export const HTML_IMAGE_BLOCK_ESTIMATE_PX = 180
+export const HTML_IMAGE_BLOCK_CHROME_PX = 16
+
+export function estimateHtmlImageBlockHeightPx(
+  size: SafeHtmlImgSize | null | undefined,
+  cachedDims?: { readonly width: number; readonly height: number },
+): number {
+  if (typeof size?.height === "number" && size.height > 0) {
+    return size.height + HTML_IMAGE_BLOCK_CHROME_PX
+  }
+  if (cachedDims && cachedDims.width > 0 && cachedDims.height > 0) {
+    const renderedHeight = typeof size?.width === "number" && size.width > 0
+      ? Math.max(1, Math.round((cachedDims.height * size.width) / cachedDims.width))
+      : cachedDims.height
+    return renderedHeight + HTML_IMAGE_BLOCK_CHROME_PX
+  }
+  return HTML_IMAGE_BLOCK_ESTIMATE_PX
+}
 
 /** 代码块估算高度：内容行 × 行高 + chrome。 */
 export function estimateCodeBlockHeightPx(lines: number): number {

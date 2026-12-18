@@ -41,7 +41,7 @@ function cellNodeHtml(node: CellNode): string {
     case "sub": return `<sub>${cellChildrenHtml(node.children)}</sub>`
     case "sup": return `<sup>${cellChildrenHtml(node.children)}</sup>`
     case "link": return anchorHtml(node.href, node.title, cellChildrenHtml(node.children))
-    case "image": return imageHtml(node.src, node.alt, node.title)
+    case "image": return imageHtml(node.src, node.alt, node.title, node.size)
     case "br": return "<br>"
     case "hr": return "<hr>"
     case "ul": return `<ul>${cellChildrenHtml(node.children)}</ul>`
@@ -76,7 +76,7 @@ function richCellNodeHtml(
     case "link":
       return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => anchorHtml(node.href, node.title, s))
     case "image":
-      return ctx.schedule(() => richImageSrc(node.src, opts)).then(src => imageHtml(src, node.alt, node.title))
+      return ctx.schedule(() => richImageSrc(node.src, opts)).then(src => imageHtml(src, node.alt, node.title, node.size))
     case "br": return "<br>"
     case "hr": return "<hr>"
     case "ul": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<ul>${s}</ul>`)
@@ -178,7 +178,7 @@ function complexInlineHtml(
     case "link":
       return anchorHtml(node.href, node.title, complexInlinesHtml(node.children, resolveSrc))
     case "image":
-      return imageHtml(resolveSrc ? resolveSrc(node.src) : node.src, node.alt, node.title)
+      return imageHtml(resolveSrc ? resolveSrc(node.src) : node.src, node.alt, node.title, node.size)
     case "break": return "<br>"
   }
 }

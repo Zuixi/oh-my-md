@@ -105,11 +105,10 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
   }
 
   eq(other: TableWidget) {
-    // `resolveSrc` is host-configured and does not affect equality; `resolveReference`
-    // MUST participate because reference definition edits change resolver identity without
-    // modifying `src`.
+    // Both `resolveSrc` and `resolveReference` can change without modifying `src`.
     return super.eq(other)
       && this.equalityKey === other.equalityKey
+      && this.resolveSrc === other.resolveSrc
       && this.resolveReference === other.resolveReference
   }
 
@@ -152,7 +151,10 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     const body = findBlockBody(dom)
     const cells = tableRowCellCollections(body ?? dom)
     if (cells.length === 0) return false
-    const referencesChanged = prev.resolveReference !== this.resolveReference
+    const referenceChanged = prev.resolveReference !== this.resolveReference
+    const imageSrcChanged = prev.resolveSrc !== this.resolveSrc
+    const hasImages = imageSrcChanged
+      && (body ?? dom).querySelector("img.omd-image, .omd-image-broken") !== null
     const active = body ? tableInputControllers.get(body) : undefined
     const viewActive = viewInputControllers.get(view)
     this._view = view
@@ -189,14 +191,22 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     }
 
     // History replay (undo/redo) advances `session.revision` outside `committing`:
-    // sync the live input's value to the restored cell source.
-    if (keepInput && active && session && !active.committing
-      && !active.composing && !session.composing) {
-      const stale = session.revision !== active.revision
-      active.revision = session.revision
-      const source = this.cellDataAt(active.row, active.column)?.source
-      if (stale && source !== undefined && active.input.value !== source) {
-        active.input.value = source
+    // sync the live input's value to the restored cell source. Resolver changes
+    // repaint the read-only `.omd-table-cell-view` overlay even during IME composition
+    // without touching `active.input.value`.
+    if (keepInput && active) {
+      let painted = false
+      if (session && !active.committing && !active.composing && !session.composing) {
+        const stale = session.revision !== active.revision
+        active.revision = session.revision
+        const source = this.cellDataAt(active.row, active.column)?.source
+        if (stale && source !== undefined && active.input.value !== source) {
+          active.input.value = source
+          active.paint()
+          painted = true
+        }
+      }
+      if (!painted && (referenceChanged || hasImages)) {
         active.paint()
       }
     }
@@ -212,7 +222,9 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
         if (!keepCellInput) {
           const was = beforeRow?.cells[c] ?? null
           const now = afterRow?.cells[c] ?? null
-          if (referencesChanged || was?.source !== now?.source) {
+          const cellNeedsImageRefresh = hasImages
+            && el.querySelector("img.omd-image, .omd-image-broken") !== null
+          if (referenceChanged || cellNeedsImageRefresh || was?.source !== now?.source) {
             renderCellSlot(el, now, this.resolveSrc, this.resolveReference)
           }
         }

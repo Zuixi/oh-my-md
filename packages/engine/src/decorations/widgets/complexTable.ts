@@ -48,7 +48,7 @@ export class ComplexTableWidget extends BlockWidget {
   }
 
   override eq(other: ComplexTableWidget): boolean {
-    return super.eq(other)
+    return super.eq(other) && this.resolveSrc === other.resolveSrc
   }
 
   protected override enterSourceOnClick(): boolean {
@@ -198,7 +198,7 @@ function renderInline(
             textContent: node.src,
           }),
         )
-      })
+      }, node.size)
       parent.appendChild(img)
       return
     }

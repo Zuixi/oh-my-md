@@ -1,6 +1,10 @@
-import { Facet } from "@codemirror/state"
+import { Annotation, Facet } from "@codemirror/state"
 import { EditorView, WidgetType } from "@codemirror/view"
 import { BoundedLru } from "../../cache/boundedLru"
+import {
+  sameSafeHtmlImgSize,
+  type SafeHtmlImgSize,
+} from "../../semantic/htmlImg"
 import { isInspectPointerEvent, mediaInspectHandler, trackInspectClick } from "../mediaInspect"
 
 export interface ImageDimensions {
@@ -42,7 +46,34 @@ export function peekCachedImageDimensions(resolvedSrc: string): ImageDimensions 
 }
 
 /**
- * Configure decode/lazy hints, cached aspect-ratio dimensions, and load/error
+ * Apply explicit HTML `<img>` width/height constraints (`px` or `%` width, `px` height).
+ * Returns `true` when at least one explicit dimension was specified so callers preserve
+ * the author's dimensions across `onload` instead of overwriting with `naturalWidth`/`Height`.
+ */
+export function applySafeHtmlImgSize(
+  img: HTMLImageElement,
+  size: SafeHtmlImgSize | null | undefined,
+): boolean {
+  const width = size?.width
+  const height = size?.height
+  if (width === undefined && height === undefined) return false
+  if (typeof width === "string") {
+    img.style.width = width
+  } else if (typeof width === "number") {
+    img.width = width
+    img.style.width = `${width}px`
+  }
+  if (typeof height === "number") {
+    img.height = height
+    img.style.height = `${height}px`
+  } else {
+    img.style.height = "auto"
+  }
+  return true
+}
+
+/**
+ * Configure decode/lazy hints, explicit or cached aspect-ratio dimensions, and load/error
  * handlers before assigning `img.src` so synchronous or cached loads never miss
  * them and CM6 avoids late heightmap jumps.
  */
@@ -51,19 +82,25 @@ export function applyCachedImageAttributes(
   resolvedSrc: string,
   onLoad?: () => void,
   onError?: () => void,
+  size?: SafeHtmlImgSize | null,
 ): void {
   img.decoding = "async"
   img.loading = "lazy"
+  const hasExplicitSize = applySafeHtmlImgSize(img, size)
   const cacheable = isCacheableImageKey(resolvedSrc)
-  const cachedDims = cacheable ? imageDimensionsCache.get(resolvedSrc)?.dims : undefined
+  const cachedDims = !hasExplicitSize && cacheable
+    ? imageDimensionsCache.get(resolvedSrc)?.dims
+    : undefined
   if (cachedDims) {
     img.width = cachedDims.width
     img.height = cachedDims.height
   }
   img.onload = () => {
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-      if (img.width !== img.naturalWidth) img.width = img.naturalWidth
-      if (img.height !== img.naturalHeight) img.height = img.naturalHeight
+      if (!hasExplicitSize) {
+        if (img.width !== img.naturalWidth) img.width = img.naturalWidth
+        if (img.height !== img.naturalHeight) img.height = img.naturalHeight
+      }
       if (cacheable) {
         imageDimensionsCache.set(resolvedSrc, {
           dims: { width: img.naturalWidth, height: img.naturalHeight },
@@ -85,6 +122,9 @@ export const imageResolver = Facet.define<(src: string) => string, (src: string)
   combine: values => values[values.length - 1] ?? ((s: string) => s),
 })
 
+/** Marks a targeted `setImageResolver` transaction so live decorations invalidate in place instead of re-seeding. */
+export const imageResolverReconfigure = Annotation.define<boolean>()
+
 // 缺省文案保持原样（🖼 ${src}（加载失败）），以便现有 view 测试与回归不破。
 // Desktop 通过 EngineOptions.imageBrokenLabel 注入本地化文案。
 export const defaultBroken = (src: string) => `🖼 ${src}（加载失败）`
@@ -100,12 +140,14 @@ export class ImageWidget extends WidgetType {
     readonly alt: string,
     readonly resolvedSrc: string,
     readonly title: string | null = null,
+    readonly size: SafeHtmlImgSize | null = null,
   ) { super() }
   eq(other: ImageWidget) {
     return this.src === other.src &&
       this.alt === other.alt &&
       this.resolvedSrc === other.resolvedSrc &&
-      this.title === other.title
+      this.title === other.title &&
+      sameSafeHtmlImgSize(this.size, other.size)
   }
   toDOM(view: EditorView) {
     // Keep a stable wrapper as CodeMirror's tile.dom so onerror can swap the
@@ -116,6 +158,7 @@ export class ImageWidget extends WidgetType {
     img.alt = this.alt
     if (this.title) img.title = this.title
     img.className = "omd-image"
+    img.dataset.omdSrc = this.src
     wrap.appendChild(img)
     this.currentDom = wrap
     img.addEventListener("mousedown", event => {
@@ -159,6 +202,7 @@ export class ImageWidget extends WidgetType {
         // The broken label replaces an unsized <img>: re-measure where the swap happened.
         if (wrap.isConnected && typeof view?.requestMeasure === "function") view.requestMeasure()
       },
+      this.size,
     )
     return wrap
   }

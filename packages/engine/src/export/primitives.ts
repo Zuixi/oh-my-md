@@ -4,6 +4,10 @@
  * `imageHtml`, so an unsafe href/src can never bypass the URL gate.
  */
 
+import {
+  MAX_HTML_IMG_DIMENSION_PX,
+  type SafeHtmlImgSize,
+} from "../semantic/htmlImg"
 import { safeExportHref, safeExportImageSrc } from "./sanitize"
 
 /** Host capabilities the rich image path needs (document and table cells). */
@@ -39,11 +43,42 @@ export function anchorHtml(href: string, title: string | null, labelHtml: string
   return `<a href="${escapeHtml(safe)}"${titleAttr(title)}>${labelHtml || escapeHtml(safe)}</a>`
 }
 
+const PCT_WIDTH_RE = /^(?:[1-9]\d?|100)%$/
+
+function imageSizeAttrs(size?: SafeHtmlImgSize | null): string {
+  if (!size) return ""
+  const w = size.width
+  const h = size.height
+  const pxWidth = typeof w === "number" && Number.isInteger(w) && w >= 1 && w <= MAX_HTML_IMG_DIMENSION_PX
+    ? w
+    : null
+  const pctWidth = typeof w === "string" && PCT_WIDTH_RE.test(w) ? w : null
+  const pxHeight = typeof h === "number" && Number.isInteger(h) && h >= 1 && h <= MAX_HTML_IMG_DIMENSION_PX
+    ? h
+    : null
+  let attrs = ""
+  if (pxWidth !== null) attrs += ` width="${pxWidth}"`
+  if (pxHeight !== null) attrs += ` height="${pxHeight}"`
+  if (pctWidth !== null && pxHeight !== null) {
+    attrs += ` style="width: ${pctWidth}; height: ${pxHeight}px"`
+  } else if (pctWidth !== null) {
+    attrs += ` style="width: ${pctWidth}; height: auto"`
+  } else if (pxHeight !== null) {
+    attrs += ` style="height: ${pxHeight}px"`
+  }
+  return attrs
+}
+
 /** The single image emitter: an unsafe source degrades to the escaped alt text. */
-export function imageHtml(src: string, alt: string, title: string | null): string {
+export function imageHtml(
+  src: string,
+  alt: string,
+  title: string | null,
+  size?: SafeHtmlImgSize | null,
+): string {
   const safe = safeExportImageSrc(src)
   if (safe === null) return escapeHtml(alt)
-  return `<img src="${escapeHtml(safe)}" alt="${escapeHtml(alt)}"${titleAttr(title)}>`
+  return `<img src="${escapeHtml(safe)}" alt="${escapeHtml(alt)}"${titleAttr(title)}${imageSizeAttrs(size)}>`
 }
 
 /**

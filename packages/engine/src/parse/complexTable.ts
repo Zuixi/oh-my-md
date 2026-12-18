@@ -1,5 +1,11 @@
 import { BoundedLru } from "../cache/boundedLru"
 import { normalizePasteUrl } from "../paste/urlPolicy"
+import {
+  parseSafeHtmlImgHeight,
+  parseSafeHtmlImgWidth,
+  type SafeHtmlImgSize,
+  type SafeHtmlImgWidth,
+} from "../semantic/htmlImg"
 
 export type ComplexTableInline =
   | { readonly type: "text"; readonly value: string }
@@ -15,7 +21,13 @@ export type ComplexTableInline =
       readonly title: string | null
       readonly children: readonly ComplexTableInline[]
     }
-  | { readonly type: "image"; readonly src: string; readonly alt: string; readonly title: string | null }
+  | {
+      readonly type: "image"
+      readonly src: string
+      readonly alt: string
+      readonly title: string | null
+      readonly size?: SafeHtmlImgSize
+    }
   | { readonly type: "break" }
 
 export interface ComplexTableCell {
@@ -317,18 +329,41 @@ function parseImageElement(el: Element): ComplexTableInline | null {
   let rawSrc: string | null = null
   let alt = ""
   let title: string | null = null
+  let width: SafeHtmlImgWidth | undefined
+  let height: number | undefined
   for (let i = 0; i < el.attributes.length; i++) {
     const attr = el.attributes[i]
     const name = attr.name.toLowerCase()
     if (name === "src") rawSrc = attr.value
     else if (name === "alt") alt = attr.value
     else if (name === "title") title = attr.value
-    else return null
+    else if (name === "width") {
+      const parsed = parseSafeHtmlImgWidth(attr.value)
+      if (parsed === null) return null
+      width = parsed
+    } else if (name === "height") {
+      const parsed = parseSafeHtmlImgHeight(attr.value)
+      if (parsed === null) return null
+      height = parsed
+    } else if (name === "loading") {
+      const normalized = attr.value.trim().toLowerCase()
+      if (normalized !== "lazy" && normalized !== "eager") return null
+    } else if (name === "decoding") {
+      const normalized = attr.value.trim().toLowerCase()
+      if (normalized !== "async" && normalized !== "sync" && normalized !== "auto") return null
+    } else return null
   }
-  if (rawSrc === null || rawSrc !== rawSrc.trim()) return null
+  if (rawSrc === null || rawSrc !== rawSrc.trim() || rawSrc.startsWith("//")) return null
   const src = normalizePasteUrl(rawSrc, "image")
-  if (src === null || src !== rawSrc) return null
-  return { type: "image", src, alt, title }
+  if (src === null || src !== rawSrc || src.startsWith("//")) return null
+  const size: SafeHtmlImgSize | undefined =
+    width !== undefined || height !== undefined
+      ? {
+          ...(width !== undefined ? { width } : {}),
+          ...(height !== undefined ? { height } : {}),
+        }
+      : undefined
+  return size ? { type: "image", src, alt, title, size } : { type: "image", src, alt, title }
 }
 
 /**

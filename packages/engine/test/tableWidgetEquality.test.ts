@@ -103,4 +103,17 @@ describe("table widget equality", () => {
 
     expect(root.eq(quoted)).toBe(false)
   })
+
+  it("does not reuse a table widget when its image resolver changes", async () => {
+    const { TableWidget } = await import("../src/decorations/widgets/table")
+    const data = table(["a"], [["![pic](./a.png)"]])
+    const resolveA = (src: string) => `asset://a/${src}`
+    const resolveB = (src: string) => `asset://b/${src}`
+    const first = new TableWidget("| a |", 0, data, undefined, resolveA)
+    const same = new TableWidget("| a |", 0, data, undefined, resolveA)
+    const second = new TableWidget("| a |", 0, data, undefined, resolveB)
+
+    expect(first.eq(same)).toBe(true)
+    expect(first.eq(second)).toBe(false)
+  })
 })

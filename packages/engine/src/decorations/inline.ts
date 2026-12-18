@@ -6,7 +6,10 @@ import { EntityWidget, EmojiWidget } from "./widgets"
 import { InlineMathWidget } from "./widgets/math"
 import { imageResolver, ImageWidget } from "./widgets/image"
 import { isEffectiveHeading } from "../semantic/heading"
+import { parseSafeHtmlImgTag } from "../semantic/htmlImg"
 import { imageParts } from "../semantic/image"
+import { linkParts } from "../semantic/link"
+import { labelRange } from "../semantic/inlineText"
 import { editorReferenceContext } from "../semantic/references"
 import { escapeParts, hardBreakParts } from "../semantic/breaks"
 import { decodeHtmlEntity } from "../parse/entities"
@@ -74,42 +77,95 @@ function foldPair(node: SyntaxNodeRef, out: DecoSpec[], markName: string, markCl
   out.push({ from: node.from, to: node.to, tag: `mark:${markClass}`, deco: markDeco(markClass) })
 }
 
-// 展开/折叠的粒度必须是**语法节点整体**，绝不能逐子节点判定：光标在链接文字里时
-// 在 LinkMark span 内但不在 URL span 内，逐子判定会产出 `[text](` 半展开残缺态。
-// 链接 URL/图片 src/行内公式/脚注 id 的源码没有其它编辑入口，展开是刻意的；
-// 粒度对齐 Typora/Obsidian：光标进入 span 才展开，落在同一行的其它文本上不展开
-//（行级展开会让软换行段落里任意点击把整段链接裸奔成 [text](url)，即点击闪烁）。
+// Reveal/fold granularity is the whole syntax node, never per child: when the caret sits
+// inside the link text it overlaps LinkMark's span but not URL's span, so per-child checks
+// would produce a half-unfolded `[text](` state. Only destination URL/LinkTitle nodes at or
+// after `afterLabel` are folded so any URL-shaped node inside a label remains visible.
 function foldLink(node: SyntaxNodeRef, state: EditorState, out: DecoSpec[]) {
+  const parts = linkParts(node.node, editorReferenceContext(state))
+  if (!parts) {
+    // Unresolved shortcut/reference brackets (`[WIP]`, `array[0]`, `[x][missing]`) stay
+    // literal prose; track the span so a later `[wip]: url` definition folds it live.
+    out.push({
+      from: node.from,
+      to: node.to,
+      tag: "mark:omd-unresolved-ref",
+      deco: markDeco("omd-unresolved-ref"),
+    })
+    return
+  }
   const active = cursorInside(state, node.from, node.to)
   if (!active) {
     for (const m of childMarks(node, "LinkMark"))
       out.push({ from: m.from, to: m.to, tag: "replace:LinkMark", deco: DECO_REPLACE_EMPTY })
-    const c = node.node.cursor()
-    if (c.firstChild()) do {
-      if (node.name !== "Link") continue
-      if (c.name === "URL")
-        out.push({ from: c.from, to: c.to, tag: "replace:URL", deco: DECO_REPLACE_EMPTY })
-      // 标题（含引号）与其前的 URL 之间的分隔空白是裸文本，需一并吞掉，否则漏出到预览。
-      if (c.name === "LinkTitle") {
-        const line = state.doc.lineAt(c.from)
-        let from = c.from
-        while (from > line.from && /[ \t]/.test(state.doc.sliceString(from - 1, from))) from--
-        out.push({ from, to: c.to, tag: "replace:LinkTitle", deco: DECO_REPLACE_EMPTY })
+    if (node.name === "Link") {
+      const afterLabel = labelRange(node.node, state.doc)?.to ?? node.from
+      let openParenTo = -1
+      let closeParenFrom = -1
+      let sawTailChild = false
+      const c = node.node.cursor()
+      if (c.firstChild()) do {
+        if (c.from < afterLabel) continue
+        if (c.name === "LinkMark") {
+          const mark = state.doc.sliceString(c.from, c.to)
+          if (mark === "(" && openParenTo < 0) openParenTo = c.to
+          else if (mark === ")") closeParenFrom = c.from
+        }
+        if (c.name === "LinkLabel") {
+          sawTailChild = true
+          let from = c.from
+          while (from > afterLabel + 1 && /[ \t]/.test(state.doc.sliceString(from - 1, from))) from--
+          out.push({ from, to: c.to, tag: "replace:LinkLabel", deco: DECO_REPLACE_EMPTY })
+        }
+        if (c.name === "URL") {
+          sawTailChild = true
+          out.push({ from: c.from, to: c.to, tag: "replace:URL", deco: DECO_REPLACE_EMPTY })
+        }
+        // Swallow the separator whitespace between URL and LinkTitle along with the quoted title.
+        if (c.name === "LinkTitle") {
+          sawTailChild = true
+          const line = state.doc.lineAt(c.from)
+          let from = c.from
+          while (from > line.from && /[ \t]/.test(state.doc.sliceString(from - 1, from))) from--
+          out.push({ from, to: c.to, tag: "replace:LinkTitle", deco: DECO_REPLACE_EMPTY })
+        }
+      } while (c.nextSibling())
+      if (!sawTailChild && openParenTo >= 0 && closeParenFrom > openParenTo) {
+        out.push({ from: openParenTo, to: closeParenFrom, tag: "replace:URL", deco: DECO_REPLACE_EMPTY })
       }
-    } while (c.nextSibling())
+    }
   }
   out.push({ from: node.from, to: node.to, tag: "mark:omd-link", deco: markDeco("omd-link") })
 }
 
-function isAnchorTag(state: EditorState, node: SyntaxNodeRef): boolean {
-  if (node.name !== "HTMLTag") return false
-  const raw = state.doc.sliceString(node.from, node.to)
+function isAnchorTagRaw(raw: string): boolean {
   return /^<a\b[^>]*\bid\s*=\s*(['"])[^'"]+\1[^>]*>$/i.test(raw) || /^<\/a\s*>$/i.test(raw)
 }
 
 export function inlineRules(node: SyntaxNodeRef, state: EditorState, out: DecoSpec[]) {
-  if (isAnchorTag(state, node) && !cursorInside(state, node.from, node.to)) {
-    out.push({ from: node.from, to: node.to, tag: "replace:HTMLTag", deco: DECO_REPLACE_EMPTY })
+  if (node.name === "HTMLTag") {
+    if (cursorInside(state, node.from, node.to)) return
+    const raw = state.doc.sliceString(node.from, node.to)
+    if (isAnchorTagRaw(raw)) {
+      out.push({ from: node.from, to: node.to, tag: "replace:HTMLTag", deco: DECO_REPLACE_EMPTY })
+      return
+    }
+    const img = parseSafeHtmlImgTag(raw)
+    if (!img) return
+    out.push({
+      from: node.from,
+      to: node.to,
+      tag: "widget:image",
+      deco: Decoration.replace({
+        widget: new ImageWidget(
+          img.src,
+          img.alt,
+          state.facet(imageResolver)(img.src),
+          img.title,
+          img.size,
+        ),
+      }),
+    })
     return
   }
 
@@ -189,10 +245,19 @@ export function inlineRules(node: SyntaxNodeRef, state: EditorState, out: DecoSp
     case "Autolink":       return foldLink(node, state, out)
     case "Image": {
       if (cursorInside(state, node.from, node.to)) return
-      // 语义走 imageParts：inline 与引用式图片、格式化/实体 alt、title 同一个 accessor 给出。
-      // 未解析的引用（没有定义）没有可用目标 —— 保留源码可见，绝不渲染空 widget。
+      // Shared semantics via `imageParts`; unresolved references or empty inline
+      // destinations (`![alt]()`) keep raw source visible instead of mounting an empty widget.
       const parts = imageParts(node.node, editorReferenceContext(state))
-      if (!parts) return
+      if (!parts) {
+        out.push({
+          from: node.from,
+          to: node.to,
+          tag: "mark:omd-unresolved-ref",
+          deco: markDeco("omd-unresolved-ref"),
+        })
+        return
+      }
+      if (!parts.src) return
       out.push({
         from: node.from, to: node.to, tag: "widget:image",
         deco: Decoration.replace({

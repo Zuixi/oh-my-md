@@ -9,12 +9,15 @@ import {
 import { decodeHtmlEntity } from "../../parse/entities"
 import { resolveEmoji } from "../../parse/emoji"
 import { escapeParts } from "../../semantic/breaks"
+import { parseSafeHtmlImgTag } from "../../semantic/htmlImg"
 import { imageParts } from "../../semantic/image"
+import { labelRange } from "../../semantic/inlineText"
 import { linkParts } from "../../semantic/link"
 import {
   stringReferenceContext,
   type MarkdownReferenceContext,
 } from "../../semantic/references"
+import { applySafeHtmlImgSize } from "./image"
 import type { ResolveSrc } from "./tableCell"
 
 /**
@@ -101,15 +104,34 @@ function markedInner(node: SyntaxNode, source: string, markName: string): { from
   return { from: node.from, to: node.to, text: source.slice(node.from, node.to) }
 }
 
+function isResolvedRevealNode(node: SyntaxNode, references: MarkdownReferenceContext): boolean {
+  if (node.name === "Link" || node.name === "Autolink") return linkParts(node, references) !== null
+  if (node.name === "Image") return imageParts(node, references) !== null
+  return true
+}
+
 /**
  * Collect sorted, merged spans of permanently zero-width `*Mark` nodes inside an
  * editable cell (emphasis marks and inline code backticks, excluding marks inside
- * `REVEAL_WHOLE` constructs like `InlineMath` which unfold to source when entered).
+ * resolved `REVEAL_WHOLE` constructs like `InlineMath` which unfold when entered).
  */
-export function hiddenCellMarkSpans(source: string): readonly (readonly [number, number])[] {
+export function hiddenCellMarkSpans(
+  source: string,
+  options?: EditableCellOptions,
+): readonly (readonly [number, number])[] {
   const raw: [number, number][] = []
+  const references = referenceContext(source, options)
   const visit = (node: SyntaxNode): void => {
-    if (REVEAL_WHOLE.has(node.name)) return
+    if (node.name === "LinkReference") return
+    if (REVEAL_WHOLE.has(node.name)) {
+      if (isResolvedRevealNode(node, references)) return
+      const label = labelRange(node, references)
+      if (!label) return
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        if (child.from >= label.from && child.to <= label.to) visit(child)
+      }
+      return
+    }
     if (CELL_HIDDEN_NODES.has(node.name)) {
       if (node.to > node.from) raw.push([node.from, node.to])
       return
@@ -315,14 +337,37 @@ function renderChildren(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx, e
   if (pos < end) appendText(parent, ctx.source.slice(pos, end), pos, end)
 }
 
+function renderUnresolvedBrackets(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {
+  const label = labelRange(node, ctx.references)
+  if (!label) {
+    appendText(parent, ctx.source.slice(node.from, node.to), node.from, node.to)
+    return
+  }
+  if (label.from > node.from) appendText(parent, ctx.source.slice(node.from, label.from), node.from, label.from)
+  renderRange(parent, node, ctx, label.from, label.to)
+  if (node.to > label.to) appendText(parent, ctx.source.slice(label.to, node.to), label.to, node.to)
+}
+
 function renderNode(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {
   if (CELL_HIDDEN_NODES.has(node.name)) return
+  if (node.name === "LinkReference") {
+    appendText(parent, ctx.source.slice(node.from, node.to), node.from, node.to)
+    return
+  }
   if (node.name === "InlineCode") {
     renderInlineCode(parent, node, ctx)
     return
   }
-  if (REVEAL_WHOLE.has(node.name) && caretInside(node, ctx.caret)) {
-    appendText(parent, ctx.source.slice(node.from, node.to), node.from, node.to)
+  if (REVEAL_WHOLE.has(node.name)) {
+    if (!isResolvedRevealNode(node, ctx.references)) {
+      renderUnresolvedBrackets(parent, node, ctx)
+      return
+    }
+    if (caretInside(node, ctx.caret)) {
+      appendText(parent, ctx.source.slice(node.from, node.to), node.from, node.to)
+      return
+    }
+    renderFolded(parent, node, ctx)
     return
   }
   const tag = EMPHASIS_TAG[node.name]
@@ -332,16 +377,12 @@ function renderNode(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void
     parent.appendChild(el)
     return
   }
-  if (REVEAL_WHOLE.has(node.name)) {
-    renderFolded(parent, node, ctx)
-    return
-  }
   // Keep `<br>`/`<hr>` rendered as elements while typing on either side (including boundary
   // offsets `caret === node.from` and `caret === node.to`), and reveal the raw tag only
   // when the caret steps strictly inside `(node.from, node.to)`.
-  if (node.name === "HTMLTag") {
+  if (node.name === "HTMLTag" || node.name === "HTMLBlock") {
     const raw = ctx.source.slice(node.from, node.to)
-    const tag = cellHtmlBreakTag(raw)
+    const tag = cellHtmlBreakTag(raw.trim())
     if (tag) {
       if (ctx.caret > node.from && ctx.caret < node.to) {
         appendText(parent, raw, node.from, node.to)
@@ -351,6 +392,24 @@ function renderNode(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void
       element.dataset.from = String(node.from)
       element.dataset.to = String(node.to)
       parent.appendChild(element)
+      return
+    }
+    const htmlImg = parseSafeHtmlImgTag(raw)
+    if (htmlImg) {
+      if (caretInside(node, ctx.caret)) {
+        appendText(parent, raw, node.from, node.to)
+        return
+      }
+      const img = document.createElement("img")
+      img.className = "omd-image"
+      img.alt = htmlImg.alt
+      applySafeHtmlImgSize(img, htmlImg.size)
+      img.src = ctx.options?.resolveSrc ? ctx.options.resolveSrc(htmlImg.src) : htmlImg.src
+      img.dataset.omdSrc = htmlImg.src
+      img.dataset.from = String(node.from)
+      img.dataset.to = String(node.to)
+      if (htmlImg.title !== null) img.title = htmlImg.title
+      parent.appendChild(img)
       return
     }
   }

@@ -4,6 +4,7 @@ import { BoundedLru } from "../../cache/boundedLru"
 import { CELL_HIDDEN_NODES, cellHtmlBreakTag, cellLanguage, type CellParseOptions } from "../../parse/cell"
 import { decodeHtmlEntity } from "../../parse/entities"
 import { escapeParts } from "../../semantic/breaks"
+import { parseSafeHtmlImgTag } from "../../semantic/htmlImg"
 import { imageParts } from "../../semantic/image"
 import { linkParts } from "../../semantic/link"
 import { stringReferenceContext, type MarkdownReferenceContext } from "../../semantic/references"
@@ -190,7 +191,32 @@ function unspellableSpans(
   // The cell parser owns what counts as an entity/shortcode; never re-detect the syntax here.
   cellLanguage().parser.parse(source).iterate({
     enter: node => {
-      if (CELL_HIDDEN_NODES.has(node.name) || node.name === "Emoji") {
+      if (node.name === "LinkReference") return false
+      if (node.name === "Autolink") {
+        const parts = linkParts(node.node, references)
+        if (parts) {
+          if (parts.labelFrom > node.from) spans.push([node.from, parts.labelFrom])
+          if (node.to > parts.labelTo) spans.push([parts.labelTo, node.to])
+        }
+        return false
+      }
+      if (node.name === "Link") {
+        const parts = linkParts(node.node, references)
+        if (parts) {
+          spans.push([node.from, parts.labelFrom], [parts.labelTo, node.to])
+        }
+        // Descend so inner inline marks (e.g. `[**bold**](url)` or `[WIP *em*]`) are
+        // still collected, while direct `LinkMark` children of unresolved links stay visible.
+        return
+      }
+      if (node.name === "Image") {
+        if (imageParts(node.node, references)) {
+          spans.push([node.from, node.to])
+          return false
+        }
+        return
+      }
+      if (node.name !== "LinkMark" && (CELL_HIDDEN_NODES.has(node.name) || node.name === "Emoji")) {
         spans.push([node.from, node.to])
         return
       }
@@ -204,19 +230,11 @@ function unspellableSpans(
         if (parts) spans.push([parts.markerFrom, parts.markerTo])
         return
       }
-      if (node.name === "Link") {
-        const parts = linkParts(node.node, references)
-        if (parts && parts.kind !== "autolink") {
-          spans.push([node.from, parts.labelFrom], [parts.labelTo, node.to])
+      if (node.name === "HTMLTag" || node.name === "HTMLBlock") {
+        const raw = source.slice(node.from, node.to)
+        if (cellHtmlBreakTag(raw.trim()) !== null || parseSafeHtmlImgTag(raw) !== null) {
+          spans.push([node.from, node.to])
         }
-        return
-      }
-      if (node.name === "Image" && imageParts(node.node, references)) {
-        spans.push([node.from, node.to])
-        return
-      }
-      if (node.name === "HTMLTag" && cellHtmlBreakTag(source.slice(node.from, node.to)) !== null) {
-        spans.push([node.from, node.to])
       }
     },
   })
