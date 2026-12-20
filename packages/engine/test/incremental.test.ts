@@ -32,15 +32,28 @@ function specKeys(state: EditorState) {
     .sort()
 }
 
-// Decoration keys from a full rebuild on the same state — the ground truth the
-// incremental field should match after an update. Complete the post-edit tree
-// before building the reference so parallel Vitest CPU load cannot truncate the
-// reference tree mid-document.
-function freshKeys(state: EditorState) {
-  while (!syntaxTreeAvailable(state, state.doc.length)) {
-    ensureSyntaxTree(state, state.doc.length, 10_000)
+// Complete the syntax tree on a detached EditorState and publish it into
+// `LanguageState.tree` (what `syntaxTree(state)` reads). `ensureSyntaxTree()`
+// only mutates the underlying `ParseContext`; without a follow-up `state.update()`,
+// `syntaxTree(state)` keeps returning whatever partial tree survived the 20ms
+// `Work.Apply` budget, which flakes under parallel Vitest CPU load.
+function completeSyntaxTree(state: EditorState): EditorState {
+  let current = state
+  while (
+    !syntaxTreeAvailable(current, current.doc.length) ||
+    syntaxTree(current).length < current.doc.length
+  ) {
+    ensureSyntaxTree(current, current.doc.length, 10_000)
+    current = current.update().state
   }
-  return buildLiveDecorations(state).specs
+  return current
+}
+
+// Decoration keys from a full rebuild on the same state — the ground truth the
+// incremental field should match after an update.
+function freshKeys(state: EditorState) {
+  const parsed = completeSyntaxTree(state)
+  return buildLiveDecorations(parsed).specs
     .map(spec => `${spec.tag}:${spec.from}:${spec.to}`)
     .sort()
 }
@@ -139,7 +152,7 @@ describe("incremental live decorations", () => {
     const state = liveState(doc)
     const editAt = doc.indexOf("line 1501") + "line 1501".length
     const tr = state.update({ changes: { from: editAt, insert: " edited" } })
-    const next = tr.state
+    const next = completeSyntaxTree(tr.state)
     expect(specKeys(next)).toEqual(freshKeys(next))
     expect(changedSpecCount(state, next, tr.changes)).toBeLessThan(specKeys(state).length / 10)
   })
