@@ -7,10 +7,16 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Weekly Monday keepalive refreshes the `release` Rust cache on main so
+  # GitHub's 7-day cache eviction never drops precompiled release deps between tags.
+  schedule:
+    - cron: "17 3 * * 1"
 
-# A new push to the same PR/branch cancels the superseded in-progress run.
+# A new push to the same PR/branch cancels the superseded in-progress run;
+# include `event_name` so the weekly schedule can never cancel a real main push.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: true
 
 permissions:
@@ -19,6 +25,7 @@ permissions:
 jobs:
   quality:
     name: Quality (module size + gate tests)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -41,6 +48,7 @@ jobs:
 
   changes:
     name: Detect changed domains
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -51,7 +59,10 @@ jobs:
       desktop: ${{ steps.filter.outputs.desktop }}
       contracts: ${{ steps.filter.outputs.contracts }}
       rust: ${{ steps.filter.outputs.rust }}
+      rust_deps: ${{ steps.filter.outputs.rust_deps }}
       shared: ${{ steps.filter.outputs.shared }}
+      rust_os: ${{ steps.rust_matrix.outputs.os }}
+      rust_tiered: ${{ steps.rust_matrix.outputs.tiered }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,6 +83,7 @@ jobs:
               - "apps/desktop/src/**"
               - "apps/desktop/test/**"
               - "apps/desktop/e2e/**"
+              - "apps/desktop/scripts/**"
               # top-level files only (package.json, tsconfig, vite.config, index.html,
               # playwright.config.ts)
               - "apps/desktop/*"
@@ -83,11 +95,19 @@ jobs:
               - ".github/workflows/withdraw-update.yml"
               - ".github/workflows/winget.yml"
               - ".github/workflows/export-smoke-manual.yml"
+              - ".github/workflows/cache-cleanup.yml"
               - ".github/dependabot.yml"
               - "apps/desktop/src-tauri/Cargo.toml"
               - "apps/desktop/src-tauri/Cargo.lock"
             rust:
               - "apps/desktop/src-tauri/**"
+            # Narrow trigger for warming `--release` Cargo caches on main without
+            # firing expensive macOS builds on JS-only lockfile or script commits.
+            rust_deps:
+              - "apps/desktop/src-tauri/Cargo.toml"
+              - "apps/desktop/src-tauri/Cargo.lock"
+              - ".github/actions/setup-rust/**"
+              - ".github/workflows/release.yml"
             # Workflow/dependency/script changes re-run everything.
             shared:
               - ".github/workflows/ci.yml"
@@ -95,6 +115,30 @@ jobs:
               - "package.json"
               - "pnpm-lock.yaml"
               - "scripts/**"
+      # Draft PRs run only the fast Linux Rust leg (~4 min) so iterative pushes
+      # avoid 13-min macOS loops. Marking the PR ready for review fires
+      # `ready_for_review` and runs the full 3-OS matrix; `ci-result` stays red
+      # while tiered so a draft check can never satisfy branch protection.
+      - name: Select Rust runner matrix
+        id: rust_matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          RUST_CHANGED: ${{ steps.filter.outputs.rust }}
+          SHARED_CHANGED: ${{ steps.filter.outputs.shared }}
+        shell: bash
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ]; then
+            echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+            if [ "$RUST_CHANGED" = "true" ] || [ "$SHARED_CHANGED" = "true" ]; then
+              echo 'tiered=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'tiered=false' >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo 'os=["macos-15-intel","ubuntu-latest","windows-2022"]' >> "$GITHUB_OUTPUT"
+            echo 'tiered=false' >> "$GITHUB_OUTPUT"
+          fi
 
   engine:
     name: Engine (tsc + Vitest)
@@ -124,32 +168,49 @@ jobs:
       - run: pnpm check:perf
 
   desktop:
-    name: Desktop (tsc + Vitest + build)
+    name: Desktop (shard ${{ matrix.shard }}/2)
     needs: changes
     if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.contracts == 'true' || needs.changes.outputs.shared == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-pnpm
-      - run: pnpm test:desktop
-      - run: pnpm build:web
+      - name: Typecheck desktop tests
+        if: matrix.shard == 1
+        run: pnpm --filter @omd/desktop exec tsc -p tsconfig.test.json
+      - name: Run desktop Vitest shard
+        run: pnpm --filter @omd/desktop exec vitest run --shard=${{ matrix.shard }}/2
+      - name: Build desktop web bundle
+        if: matrix.shard == 2
+        run: pnpm build:web
 
   # Real-browser layout invariants (Playwright + Chromium). The visual class of
   # regressions this catches (zero-height rows, container seams, collapsed blank
   # lines) is invisible to happy-dom, which has no layout engine. Assertions are
   # relative geometry (ratios/gaps), not pixel snapshots, so runner fonts don't matter.
+  # Sharded 3 ways on native ubuntu-latest (workers=1 inside each shard): host
+  # `playwright install chromium --with-deps` takes ~17s, far faster than pulling
+  # and tearing down the official Docker container (~91s overhead + missing git).
   e2e:
-    name: E2E layout (Playwright)
+    name: E2E layout (Playwright ${{ matrix.shard }}/3)
     needs: changes
     if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.shared == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-pnpm
       - run: pnpm --filter @omd/desktop exec playwright install chromium --with-deps
-      - run: pnpm --filter @omd/desktop test:e2e
+      - run: pnpm --filter @omd/desktop test:e2e --shard=${{ matrix.shard }}/3
 
   # Advisories are reported, not enforced (TOOL-01): a freshly published advisory
   # has no fix on the day it lands, so blocking every PR would only teach people
@@ -168,11 +229,13 @@ jobs:
       - name: Audit JavaScript production dependencies
         continue-on-error: true
         run: pnpm audit --prod --audit-level high
+      - name: Install prebuilt cargo-audit
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-audit
       - name: Audit Rust dependencies
         continue-on-error: true
-        run: |
-          cargo install cargo-audit --locked
-          cargo audit --manifest-path apps/desktop/src-tauri/Cargo.toml
+        run: cargo audit --manifest-path apps/desktop/src-tauri/Cargo.toml
 
   # Merged former `rust` and `link` jobs: they shared the same setup (toolchain,
   # Linux system deps, rust cache, pnpm install, frontend build), and cargo test
@@ -188,8 +251,9 @@ jobs:
         # `macos-latest` runners experience capacity starvation and 15m
         # acquisition timeouts). WebView2 152 on windows-2025 has an upstream
         # runtime regression; windows-2022 keeps a working evergreen runtime
-        # for the export smoke.
-        os: [macos-15-intel, ubuntu-latest, windows-2022]
+        # for the export smoke. Actual matrix comes from `changes.outputs.rust_os`:
+        # full 3-OS on ready PRs/main, Linux-only on draft PRs.
+        os: ${{ fromJSON(needs.changes.outputs.rust_os || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -200,18 +264,16 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt, clippy
-      - uses: ./.github/actions/setup-pnpm
-      # `tauri::generate_context!` embeds `frontendDist`; build it so cargo test compiles.
-      - run: pnpm --filter @omd/desktop build
+          shared-key: ci-rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
       # Warnings are defects in a release branch: `-D warnings` keeps clippy a gate
       # instead of a suggestion. Runs on every matrix OS (cfg-specific lints differ).
       - run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
-      # cargo test (test profile) never links the app binary; the build mode is
-      # the link gate that catches stale-target/toolchain link failures. Same
-      # command on all three matrix OSes — no Git Bash dependency.
-      - run: node scripts/task.mjs build
+      - run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib --bins --tests
+      # cargo test (test profile) never links the app binary; `build rust` runs the
+      # link gate without rebuilding the web frontend on all three matrix OSes.
+      - run: node scripts/task.mjs build rust
       # Runtime proof, not just compilation: the real WebView must produce a
       # 1600x1200 PNG for 800 CSS px at 2x on every platform.
       - name: Install Xvfb
@@ -239,12 +301,122 @@ jobs:
   bench:
     name: Bench (advisory)
     needs: changes
-    if: ${{ needs.changes.outputs.engine == 'true' || needs.changes.outputs.shared == 'true' }}
+    # PRs are guarded by the calibrated 28s blocking `perf` job (PERF-01/PERF-03);
+    # the 7-minute Tinybench suite runs post-merge on main so PRs do not wait on it.
+    if: ${{ github.event_name == 'push' && (needs.changes.outputs.engine == 'true' || needs.changes.outputs.shared == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-pnpm
-      # Spec 05: advisory only — runner 抖动大，基准回归不阻断；>50% 回归读日志人工判断。
+      # Spec 05: advisory only — runner jitter is high, so bench regressions do not block.
       - run: pnpm --filter @omd/engine bench
+
+  # GitHub Actions scopes tag caches (`refs/tags/vX.Y.Z`) so one tag can never read
+  # another tag's cache — tags only inherit caches from `refs/heads/main`. Warming
+  # the `release` cache namespace on main whenever Cargo manifests or toolchain pins
+  # change ensures tag releases hit precompiled `--release` dependencies instead of
+  # cold-compiling 400+ crates across architectures.
+  release-cache:
+    name: Warm release Rust cache ${{ matrix.os }}
+    needs: changes
+    if: >-
+      !cancelled() && (
+        github.event_name == 'schedule' ||
+        (github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.rust_deps == 'true')
+      )
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            targets: aarch64-apple-darwin, x86_64-apple-darwin
+            bundle-args: --target universal-apple-darwin --no-bundle
+          - os: ubuntu-22.04
+            targets: ""
+            bundle-args: --no-bundle
+          - os: windows-2022
+            targets: ""
+            bundle-args: --no-bundle
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      # Match release.yml's RUSTFLAGS so Swatinem/rust-cache's compiler-env hash matches.
+      RUSTFLAGS: -D warnings
+    steps:
+      - name: Enable long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.targets }}
+          shared-key: release
+          save-if: "true"
+      - uses: ./.github/actions/setup-pnpm
+      # Release embeds `frontendDist`; stage a minimal document. Only our own
+      # crates see it, and `Swatinem/rust-cache` never caches workspace crates.
+      - name: Stage minimal frontendDist stub for Tauri release compile context
+        shell: bash
+        run: |
+          mkdir -p apps/desktop/dist
+          printf '<!doctype html><meta charset="utf-8"><title>oh-my-md</title>\n' > apps/desktop/dist/index.html
+      # Same action as release.yml builders: a plain `cargo build` misses the
+      # MACOSX_DEPLOYMENT_TARGET / TAURI_ENV_* / TAURI_CONFIG that `tauri build`
+      # injects, so cached dependency fingerprints would never match on tags.
+      # `--no-bundle` stops before bundling/updater signing (no secrets needed).
+      - name: Compile release dependency graph
+        uses: ./.github/actions/tauri-compile
+        with:
+          args: ${{ matrix.bundle-args }}
+
+  # Single stable required status check for `main` ruleset / branch protection.
+  # Path-filtered jobs legitimately report `skipped`, which breaks static
+  # per-job required checks; this gate requires `quality` and `changes` to
+  # succeed, every domain gate (`engine`, `perf`, `desktop`, `e2e`, `rust`) to
+  # be `success` or `skipped` (never `failure` or `cancelled`), and fails
+  # closed when a draft PR ran only the tiered Linux Rust leg so stale draft
+  # checks can never race-satisfy branch protection.
+  ci-result:
+    name: CI result
+    needs: [quality, changes, engine, perf, desktop, e2e, rust]
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate blocking CI gates
+        env:
+          QUALITY: ${{ needs.quality.result }}
+          CHANGES: ${{ needs.changes.result }}
+          ENGINE: ${{ needs.engine.result }}
+          PERF: ${{ needs.perf.result }}
+          DESKTOP: ${{ needs.desktop.result }}
+          E2E: ${{ needs.e2e.result }}
+          RUST: ${{ needs.rust.result }}
+          RUST_TIERED: ${{ needs.changes.outputs.rust_tiered }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in "quality:$QUALITY" "changes:$CHANGES"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            if [ "$result" != "success" ]; then
+              echo "::error::Required job '$name' did not succeed (result: $result)"
+              failed=1
+            fi
+          done
+          for pair in "engine:$ENGINE" "perf:$PERF" "desktop:$DESKTOP" "e2e:$E2E" "rust:$RUST"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "::error::Blocking job '$name' failed (result: $result)"
+              failed=1
+            fi
+          done
+          if [ "$RUST_TIERED" = "true" ]; then
+            echo "::error::Draft PR ran Linux-only Rust fast check; mark Ready for review to run macOS and Windows before merging."
+            failed=1
+          fi
+          exit "$failed"

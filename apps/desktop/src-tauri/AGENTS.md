@@ -51,7 +51,11 @@ The per-window `auth_scope` contract in *Subsystem Contracts* below is the curre
 ```sh
 cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
 cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib --bins --tests
 ```
+
+- **Doctests are not a gate.** CI, `scripts/task.mjs`, and the pre-commit hook pass `--lib --bins --tests`, which skips rustdoc examples. Put behavior examples in `#[test]` functions; a fenced Rust block in a doc comment is documentation only.
+- **Desktop-only crate.** `omd_lib` is built as `crate-type = ["rlib"]`; mobile (`staticlib`/`cdylib`) targets are intentionally unsupported. Re-adding mobile requires restoring those crate types and a CI target for them.
+- **Debug builds do not need a frontend bundle.** `build.rs` creates an empty `../dist` for `PROFILE=debug` (Tauri loads `devUrl`) and tracks `../dist` only for release builds, which require real assets.
 
 - IPC changes also require desktop contract tests; payload changes need serialized-JSON casing assertions. Run `pnpm verify` for the binary link gate, especially before multi-domain merges.

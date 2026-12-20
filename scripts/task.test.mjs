@@ -28,7 +28,7 @@ test("a suite step delegates to the package script instead of restating it", () 
   ])
 })
 
-test("build app keeps the Rust link gate, build web stays fast", () => {
+test("build app keeps the Rust link gate, build web stays fast, build rust skips duplicate web build", () => {
   assert.deepEqual(
     plan("build").map((step) => step.key),
     ["web-build", "rust-link"],
@@ -36,6 +36,10 @@ test("build app keeps the Rust link gate, build web stays fast", () => {
   assert.deepEqual(
     plan("build", "web").map((step) => step.key),
     ["web-build"],
+  )
+  assert.deepEqual(
+    plan("build", "rust").map((step) => step.key),
+    ["rust-link"],
   )
 })
 

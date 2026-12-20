@@ -79,7 +79,7 @@ const STEPS = {
     commands: [
       cargo("fmt", "--all", "--manifest-path", CARGO_MANIFEST, "--", "--check"),
       cargo("clippy", "--manifest-path", CARGO_MANIFEST, "--all-targets", "--", "-D", "warnings"),
-      cargo("test", "--manifest-path", CARGO_MANIFEST),
+      cargo("test", "--manifest-path", CARGO_MANIFEST, "--lib", "--bins", "--tests"),
     ],
   },
   "web-build": {
@@ -117,7 +117,7 @@ export const MODES = {
   build: {
     description: "production frontend build, optionally with the Rust link gate",
     defaultTarget: "app",
-    targets: { app: ["web-build", "rust-link"], web: ["web-build"] },
+    targets: { app: ["web-build", "rust-link"], web: ["web-build"], rust: ["rust-link"] },
   },
   test: {
     description: "run test suites, fail fast",

@@ -20,6 +20,7 @@ class PrecommitDispatchTests(unittest.TestCase):
     def test_every_classified_check_has_commands(self) -> None:
         sample = needed_checks(
             [
+                "scripts/task.mjs",
                 "packages/engine/src/index.ts",
                 "apps/desktop/src/App.tsx",
                 "apps/desktop/src-tauri/src/lib.rs",

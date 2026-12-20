@@ -1,0 +1,21 @@
+name: Tauri release compile
+description: >-
+  Single owner of the release `tauri build` invocation. Release builders and the
+  main-branch release cache warmer (ci.yml `release-cache`) both call this
+  action so Tauri injects identical environment (MACOSX_DEPLOYMENT_TARGET,
+  TAURI_ENV_*, TAURI_CONFIG) and Cargo fingerprints of cached dependencies match.
+  The frontend bundle must already be staged in apps/desktop/dist.
+inputs:
+  args:
+    description: >-
+      Platform `tauri build` arguments, e.g. `--target universal-apple-darwin
+      --bundles app,dmg` for packaging or `--no-bundle` for cache warming.
+    required: true
+runs:
+  using: composite
+  steps:
+    # `beforeBuildCommand` is disabled because the verified frontend bundle is
+    # staged by the caller (release `frontend-dist` artifact or a warm-up stub).
+    - name: Compile with tauri build
+      shell: bash
+      run: pnpm --filter @omd/desktop tauri build ${{ inputs.args }} --config '{"build":{"beforeBuildCommand":""}}'

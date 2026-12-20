@@ -1,6 +1,32 @@
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
+    let is_debug = std::env::var("PROFILE").as_deref() == Ok("debug");
+    // In debug/test builds (`cargo test`, `clippy`, `rust-analyzer`, `tauri dev`),
+    // Tauri loads from `devUrl` rather than embedding `../dist`, yet
+    // `tauri::generate_context!()` still requires the directory to exist on disk.
+    // Creating an empty placeholder on fresh clones/worktrees and skipping
+    // `rerun-if-changed=../dist` in debug avoids blocking Rust checks on
+    // `pnpm build:web` and prevents `vite build` from invalidating `omd_lib`
+    // during `pnpm verify`. Production (`release`) builds still strictly require
+    // real frontend assets and track `../dist` for `OMD_BUILD_DATE`.
+    if is_debug {
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
+            .expect("cargo sets CARGO_MANIFEST_DIR for build scripts");
+        let dist = PathBuf::from(manifest_dir).join("..").join("dist");
+        if !dist.exists() {
+            std::fs::create_dir_all(&dist).unwrap_or_else(|error| {
+                panic!(
+                    "create placeholder {} for debug builds: {error}",
+                    dist.display()
+                )
+            });
+        }
+    } else {
+        println!("cargo::rerun-if-changed=../dist");
+    }
+
     // tauri-build embeds icons/icon.icns on macOS dev but does not emit
     // rerun-if-changed for it, so `tauri dev` keeps the previous icon.
     println!("cargo::rerun-if-changed=icons/icon.icns");
@@ -14,7 +40,6 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=tauri.conf.json");
     println!("cargo::rerun-if-changed=capabilities");
-    println!("cargo::rerun-if-changed=../dist");
     println!("cargo::rerun-if-env-changed=SOURCE_DATE_EPOCH");
 
     println!("cargo::rustc-env=OMD_BUILD_DATE={}", build_date());

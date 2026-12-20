@@ -9,6 +9,18 @@ inputs:
     description: Extra components to install (e.g. rustfmt)
     required: false
     default: ""
+  targets:
+    description: Extra compilation targets installed before rust-cache computes its key
+    required: false
+    default: ""
+  shared-key:
+    description: Shared Swatinem/rust-cache key namespace across jobs/workflows
+    required: false
+    default: ""
+  save-if:
+    description: Whether Swatinem/rust-cache saves at post-run (disable on PRs and tag refs)
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
@@ -18,6 +30,7 @@ runs:
       with:
         toolchain: ${{ inputs.toolchain }}
         components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
     - name: Install Tauri Linux system dependencies
       if: ${{ runner.os == 'Linux' }}
       shell: bash
@@ -27,3 +40,5 @@ runs:
     - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       with:
         workspaces: apps/desktop/src-tauri
+        shared-key: ${{ inputs.shared-key }}
+        save-if: ${{ inputs.save-if }}

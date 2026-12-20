@@ -14,9 +14,10 @@ function main() {
   const { values } = parseArgs({
     options: { staged: { type: "boolean" }, base: { type: "string", default: "HEAD" } },
   })
-  const root = git(process.cwd(), ["rev-parse", "--show-toplevel"]).trim()
   const baseRef = values.base && !/^0+$/.test(values.base) ? values.base : "HEAD"
-  const base = git(root, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`]).trim()
+  const [root, base] = git(process.cwd(), [
+    "rev-parse", "--show-toplevel", "--verify", "--end-of-options", `${baseRef}^{commit}`,
+  ]).trim().split(/\r?\n/)
   const basePaths = paths(git(root, ["ls-tree", "-r", "--name-only", "-z", base]))
   const currentPaths = paths(git(root, [
     "ls-files", "-z", "--cached", ...(values.staged ? [] : ["--others", "--exclude-standard"]),
