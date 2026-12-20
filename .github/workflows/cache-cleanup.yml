@@ -1,0 +1,56 @@
+name: Cleanup PR caches
+
+# GitHub Actions gives every repository a 10 GB cache cap with LRU eviction.
+# Even though PR jobs skip saving Rust caches, pnpm/Node caches still accrue
+# per PR ref and can evict main's warmed `release` Rust caches. Deleting caches
+# scoped to closed PR refs keeps cache storage headroom for main and tags.
+on:
+  pull_request:
+    types:
+      - closed
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    name: Delete PR branch caches
+    # External fork PR closures run with a read-only token; only same-repo PRs
+    # hold `actions: write`.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete caches scoped to this pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          refs=("refs/pull/${PR_NUMBER}/merge")
+          if [ -n "$HEAD_REF" ] && [ "$HEAD_REF" != "$DEFAULT_BRANCH" ]; then
+            refs+=("refs/heads/${HEAD_REF}")
+          fi
+          for ref in "${refs[@]}"; do
+            echo "Checking caches for $ref"
+            ids=$(gh api -X GET \
+              -H "Accept: application/vnd.github+json" \
+              "/repos/${REPO}/actions/caches" \
+              -f ref="$ref" \
+              -f per_page=100 \
+              --paginate --jq '.actions_caches[].id')
+            for id in $ids; do
+              echo "Deleting cache $id ($ref)"
+              gh api -X DELETE \
+                -H "Accept: application/vnd.github+json" \
+                "/repos/${REPO}/actions/caches/${id}" || true
+            done
+          done

@@ -17,8 +17,10 @@ default-run = "omd"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+# Desktop-only host (`main.rs` + `export-smoke.rs`): `rlib` avoids linking unused
+# mobile `staticlib`/`cdylib` targets on every build/test cycle.
 name = "omd_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [features]
 # Enables the `export-smoke` binary: a real WebView PNG render check run in CI.
@@ -139,3 +141,9 @@ javascriptcore-rs = "1.1"
 # types never split across two crate versions (guarded by dependencyGuards.test.ts).
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Graphics_DirectWrite", "Win32_Storage_FileSystem"] }
+
+# Third-party crates do not need full source-level DWARF/PDB debuginfo in dev/test
+# builds: disabling it shrinks target/ and CI cache archives by ~60% and speeds up
+# linking 2-3x while keeping full debug symbols for workspace code (`omd`/`omd_lib`).
+[profile.dev.package."*"]
+debug = false

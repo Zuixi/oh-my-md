@@ -14,6 +14,8 @@ from classify import needed_checks
 COMMANDS = {
     "modules": [
         ["pnpm", "check:modules", "--staged"],
+    ],
+    "quality": [
         ["pnpm", "test:quality"],
     ],
     "engine": [["pnpm", "test:engine"]],
@@ -33,6 +35,9 @@ COMMANDS = {
             "test",
             "--manifest-path",
             "apps/desktop/src-tauri/Cargo.toml",
+            "--lib",
+            "--bins",
+            "--tests",
         ],
     ],
 }

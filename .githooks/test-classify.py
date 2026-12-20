@@ -78,21 +78,27 @@ class NeededChecksTests(unittest.TestCase):
         )
 
     def test_gate_policy_and_code_changes_run_quality_checks(self) -> None:
-        for path in [
-            "scripts/check-module-size.mjs",
-            "scripts/module-size-baseline.json",
-            ".githooks/precommit.py",
-            "package.json",
+        for path, expected in [
+            ("scripts/check-module-size.mjs", ("modules", "quality")),
+            ("scripts/module-size-baseline.json", ("modules", "quality")),
+            (".githooks/precommit.py", ("modules", "quality")),
+            ("package.json", ("quality",)),
+            (".github/workflows/ci.yml", ("quality", "desktop")),
+            (".github/workflows/winget.yml", ("quality", "desktop")),
         ]:
             with self.subTest(path=path):
-                self.assertEqual(needed_checks([path]), ("modules",))
+                self.assertEqual(needed_checks([path]), expected)
 
     def test_workflow_and_dependabot_changes_run_desktop_contract_tests(self) -> None:
         for path in [
             ".github/dependabot.yml",
             ".github/workflows/release.yml",
+            ".github/workflows/promote-update.yml",
+            ".github/workflows/withdraw-update.yml",
             ".github/workflows/export-smoke-manual.yml",
+            ".github/workflows/cache-cleanup.yml",
             ".github/actions/setup-rust/action.yml",
+            ".github/actions/tauri-compile/action.yml",
         ]:
             with self.subTest(path=path):
                 self.assertEqual(needed_checks([path]), ("desktop",))

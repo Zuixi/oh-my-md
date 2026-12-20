@@ -29,12 +29,24 @@ updates:
         update-types:
           - minor
           - patch
+      # Isolated from npm-minor-and-patch because `@playwright/test` must stay
+      # aligned with the `mcr.microsoft.com/playwright` container tag in ci.yml
+      # (enforced by ciWorkflow.test.ts).
+      playwright:
+        patterns:
+          - "@playwright/test"
+          - "playwright"
+        update-types:
+          - minor
+          - patch
       npm-minor-and-patch:
         patterns:
           - "*"
         exclude-patterns:
           - "@codemirror/*"
           - "@lezer/*"
+          - "@playwright/test"
+          - "playwright"
         update-types:
           - minor
           - patch

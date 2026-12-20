@@ -10,6 +10,10 @@ const SETUP_RUST_ACTION = readFileSync(
   resolve(process.cwd(), "..", "..", ".github", "actions", "setup-rust", "action.yml"),
   "utf8",
 ).replace(/\r\n/g, "\n")
+const TAURI_COMPILE_ACTION = readFileSync(
+  resolve(process.cwd(), "..", "..", ".github", "actions", "tauri-compile", "action.yml"),
+  "utf8",
+).replace(/\r\n/g, "\n")
 const DEPENDABOT = readFileSync(
   resolve(process.cwd(), "..", "..", ".github", "dependabot.yml"),
   "utf8",
@@ -79,8 +83,9 @@ describe("release workflow", () => {
     const promote = jobBlock("promote", "winget")
     const winget = jobBlock("winget")
 
-    expect(publish).toContain("needs: [verify, macos, windows, linux]")
+    expect(publish).toContain("needs: [verify, verify-rust, macos, windows, linux]")
     expect(publish).toContain("actions/download-artifact@")
+    expect(publish).toContain('pattern: "*-package*"')
     for (const pattern of ["*.dmg", "*-setup.exe", "*.deb", "*.AppImage"]) {
       expect(publish).toContain(pattern)
     }
@@ -107,23 +112,38 @@ describe("release workflow", () => {
     expect(WORKFLOW.match(/softprops\/action-gh-release@/g)).toHaveLength(1)
   })
 
-  it("gates every platform builder and the draft on pre-release verification", () => {
-    const verify = jobBlock("verify", "macos")
-    expect(verify).toContain("pnpm check:quality")
-    expect(verify).toContain("pnpm test:engine")
-    expect(verify).toContain("pnpm test:desktop")
-    expect(verify).toContain("pnpm build:web")
-    expect(verify).toContain("cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml")
+  it("gates every platform builder and publish on parallel JS and Rust pre-release verification", () => {
+    const verifyJs = jobBlock("verify", "verify-rust")
+    const verifyRust = jobBlock("verify-rust", "macos")
+    expect(verifyJs).toContain("pnpm check:quality")
+    expect(verifyJs).toContain("pnpm test:engine")
+    expect(verifyJs).toContain("pnpm test:desktop")
+    expect(verifyJs).toContain("pnpm build:web")
+    expect(verifyJs).toContain("name: frontend-dist")
+    expect(verifyJs).toContain("retention-days: 7")
 
-    // The gate is only useful if the builders wait for it.
+    expect(verifyRust).toContain("shared-key: ci-rust")
+    expect(verifyRust).toContain("save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}")
+    expect(verifyRust).toContain("cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml")
+
+    // Builders wait for both parallel verification jobs, reuse the verified
+    // frontend bundle, compile via the shared tauri-compile action, and inherit
+    // main's release Rust cache without writing unreachable tag-scoped archives.
     for (const [name, next] of [
       ["macos", "windows"],
       ["windows", "linux"],
       ["linux", "publish"],
     ] as const) {
-      expect(jobBlock(name, next)).toContain("needs: verify")
+      const block = jobBlock(name, next)
+      expect(block).toContain("needs: [verify, verify-rust]")
+      expect(block).toContain("name: frontend-dist")
+      expect(block).toContain("shared-key: release")
+      expect(block).toContain("save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}")
+      expect(block).toContain("uses: ./.github/actions/tauri-compile")
+      expect(block).not.toContain("run: pnpm --filter @omd/desktop tauri build")
     }
-    expect(jobBlock("publish", "promote")).toContain("verify")
+    expect(TAURI_COMPILE_ACTION).toContain('{"build":{"beforeBuildCommand":""}}')
+    expect(jobBlock("publish", "promote")).toContain("needs: [verify, verify-rust, macos, windows, linux]")
   })
 
   it("keeps the published release notes version-agnostic", () => {
@@ -187,7 +207,9 @@ describe("release workflow", () => {
 
     const npm = dependabotUpdates("npm")
     expect(npm).toContain("codemirror-lezer:")
+    expect(npm).toContain("playwright:")
     expect(npm).toContain("exclude-patterns:")
+    expect(npm).toContain('"@playwright/test"')
     expect(npm).toContain('dependency-name: "happy-dom"')
     expect(npm).toContain('dependency-name: "@tauri-apps/*"')
 
