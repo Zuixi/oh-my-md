@@ -13,22 +13,6 @@ const WORKFLOW = readRepo(".github/workflows/ci.yml")
 const TAURI_COMPILE_ACTION = readRepo(".github/actions/tauri-compile/action.yml")
 const CACHE_CLEANUP_WORKFLOW = readRepo(".github/workflows/cache-cleanup.yml")
 
-function parseLockedVersions(lockfile: string, pkgName: string): string[] {
-  const versions = new Set<string>()
-  let inPackages = false
-  for (const line of lockfile.split("\n")) {
-    if (line === "packages:") {
-      inPackages = true
-      continue
-    }
-    if (inPackages && line.length > 0 && !line.startsWith(" ")) break
-    if (!inPackages) continue
-    const match = /^ {2}'?(@?[^@':\s]+)@([^':\s(]+)'?:$/.exec(line)
-    if (match && match[1] === pkgName) versions.add(match[2]!)
-  }
-  return [...versions].sort()
-}
-
 function jobBlock(name: string, nextName?: string): string {
   // Anchor on the newline: `  rust:` also occurs inside the indented
   // paths-filter YAML of the `changes` job.
@@ -62,19 +46,18 @@ describe("CI workflow", () => {
     expect(audit.match(/continue-on-error:\s*true/g)?.length ?? 0).toBeGreaterThanOrEqual(2)
   })
 
-  it("runs the real-browser suite in the pinned Playwright container matching pnpm-lock.yaml", () => {
+  it("shards desktop and real-browser E2E suites without dropping tsc, build, or Playwright checks", () => {
+    const desktop = jobBlock("desktop", "e2e")
+    expect(desktop).toContain("shard: [1, 2]")
+    expect(desktop).toContain("tsc -p tsconfig.test.json")
+    expect(desktop).toContain("vitest run --shard=${{ matrix.shard }}/2")
+    expect(desktop).toContain("pnpm build:web")
+
     const e2e = jobBlock("e2e", "audit")
-    const imageMatch = /image:\s*mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-noble/.exec(e2e)
-    expect(imageMatch, "e2e must use the pinned official Playwright container image").not.toBeNull()
-
-    const locked = parseLockedVersions(readRepo("pnpm-lock.yaml"), "@playwright/test")
-    expect(locked).toHaveLength(1)
-    expect(imageMatch![1]).toBe(locked[0])
-
-    expect(e2e).toContain("options: --init --ipc=host")
-    expect(e2e).toContain("pnpm_config_store_dir: /home/runner/setup-pnpm/node_modules/.bin/store")
-    expect(e2e).not.toContain("playwright install chromium")
-    expect(e2e).toContain("test:e2e")
+    expect(e2e).toContain("shard: [1, 2, 3]")
+    expect(e2e).toContain("playwright install chromium --with-deps")
+    expect(e2e).toContain("test:e2e --shard=${{ matrix.shard }}/3")
+    expect(e2e).not.toContain("container:")
   })
 
   it("pins fixed macOS and Windows runners on the Rust matrix and tiers draft PRs with a fail-closed CI gate", () => {

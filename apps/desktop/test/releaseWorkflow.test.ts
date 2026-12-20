@@ -207,9 +207,7 @@ describe("release workflow", () => {
 
     const npm = dependabotUpdates("npm")
     expect(npm).toContain("codemirror-lezer:")
-    expect(npm).toContain("playwright:")
     expect(npm).toContain("exclude-patterns:")
-    expect(npm).toContain('"@playwright/test"')
     expect(npm).toContain('dependency-name: "happy-dom"')
     expect(npm).toContain('dependency-name: "@tauri-apps/*"')
 
