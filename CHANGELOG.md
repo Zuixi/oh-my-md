@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented here, generated from conventional commits.
 
+## v0.1.12 - 2026-12-20
+
+### Security & Local Assets
+
+- **Tokenized `omdasset` protocol & Windows path hardening**: Disabled Tauri's global `assetProtocol` and replaced it with a per-window 128-bit CSPRNG tokenized `omdasset?src=` custom protocol with WebView binding, app-origin CORS, bounded concurrency (16-permit semaphore), strict raster magic-byte and SVG safety validation, workspace root-relative `/assets/` resolution, and atomic LRU token-expiry recovery (`x-omd-token-status: expired`). Added pre-canonicalize Windows symlink/junction and UNC reparse checks (preserving OneDrive cloud placeholders) and unified normalized `display_path_string` across Rust IPC (#118).
+
+### Bug Fixes & Improvements
+
+- **Guarded document link navigation**: Added Rust `resolve_document_link` with localized native confirmation dialogs for out-of-workspace Markdown files and safe local attachments, executable/dotfile blocking, and post-dialog TOCTOU/UNC re-verification. Moved desktop link activation (`Ctrl/⌘+Click`) to capture-phase `mousedown` with Widget + AST hit-testing, modifier hover feedback, cross-document `#anchor` scrolling after tab reveal, and zero accidental unfolding of raw link syntax (#115).
+- **Markdown links, references & HTML `<img>` projection**: Mounted GFM Table/TaskList/Strikethrough individually so URL-labeled links (`[https://...](https://...)`) are no longer double-nested by GFM Autolink, folded resolved reference link labels while preserving unresolved brackets (e.g. `[WIP]`) literally, added closed-whitelist HTML `<img>` live-preview projection and hot-swappable `setImageResolver`, aligned table-cell image validation, and tightened `#anchor` heading slug matching (#114).
+- **Adaptive editor column & table word wrapping**: Sized the editor reading column adaptively from canvas width and font size with recalibrated table height estimates, and prevented English words and CJK table headers from splitting mid-word when wrapping (#123).
+- **Product website & CI/Release pipeline acceleration**: Launched the bilingual product site at `oh-my-md.app` (`apps/web`) with an interactive playground, Markdown tools, and automated Cloudflare Pages deployment (#116, #117); accelerated CI and release builds (~3× faster) via draft-PR Rust tiering with a fail-closed `CI result` gate, sharded desktop/Playwright jobs, aligned `tauri-compile` release cache warming, automatic closed-PR cache cleanup, and a syntax-tree publishing fix in `incremental.test.ts` (#124).
+
+---
+
+### 安全与本地资源协议 (Security & Local Assets)
+
+- **Token 化 `omdasset` 协议与 Windows 路径加固**：关闭 Tauri 全局 `assetProtocol`，改用按窗口发放 128-bit CSPRNG 令牌的 `omdasset?src=` 自定义协议，支持 WebView 绑定、同源 CORS、16 并发信号量限制、严格光栅魔数与 SVG 安全校验、工作区根相对路径 `/assets/` 解析以及原子 LRU 令牌过期恢复（`x-omd-token-status: expired`）；新增 Windows symlink/junction 与 UNC 重解析点预校验（兼容 OneDrive 云端占位符），并跨 Rust IPC 统一规范化 `display_path_string` (#118)。
+
+### 问题修复与体验改进 (Bug Fixes & Improvements)
+
+- **受守卫的文档内链接导航**：Rust 侧新增 `resolve_document_link`，对工作区外 Markdown 文件及安全本地附件弹出原生语言确认框，拦截可执行文件与点文件，并在确认后重验 TOCTOU 与 UNC 重解析点；前端将 `Ctrl/⌘+Click` 链接跳转迁至 capture 阶段 `mousedown`（Widget + AST 联合命中测试），支持悬停修饰键提示、跨文档展开后定位 `#anchor` 锚点，且不再误展开源标签中的链接语法 (#115)。
+- **Markdown 链接、引用与 HTML `<img>` 实时预览**：单独挂载 GFM Table/TaskList/Strikethrough，解决 `[https://...](https://...)` URL 标签链接被 GFM Autolink 重复嵌套的问题；已解析引用标签正确折叠而未解析方括号（如 `[WIP]`）保持原样；新增白名单 HTML `<img>` 实时预览投影与 `setImageResolver` 热切换，对齐表格单元格图片校验并收紧 `#anchor` 标题匹配 (#114)。
+- **自适应编辑列宽与表格换行排版**：编辑器内容列宽改为依据画布宽度与字号自适应并重校准表格高度估算，修复表格折行时英文单词被拆断与中文/CJK 表头异常换行的问题 (#123)。
+- **产品官网与 CI/发版流水线提速**：上线 `oh-my-md.app` 中英双语产品官网（含在线演练场、Markdown 工具集与 Cloudflare Pages 自动部署，#116、#117）；通过草稿 PR 分层与 fail-closed `CI result` 汇总门禁、Desktop/Playwright 并行分片、对齐 `tauri-compile` 的 release 缓存预热、关闭 PR 自动清缓存及修复 `incremental.test.ts` 语法树发布问题，将 CI 与三平台发版效率整体提升约 3 倍 (#124)。
+
 ## v0.1.11 - 2026-12-17
 
 ### Features
