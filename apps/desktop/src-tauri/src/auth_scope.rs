@@ -19,6 +19,7 @@ use std::sync::{LazyLock, Mutex};
 mod path_eval;
 mod persisted;
 mod reparse_guard;
+mod requested;
 #[cfg(test)]
 use path_eval::absolute_path;
 use path_eval::{
@@ -42,6 +43,7 @@ pub use persisted::{
 #[cfg(test)]
 pub(crate) use reparse_guard::is_allowed_standalone_relative_with_home;
 pub(crate) use reparse_guard::{is_allowed_standalone_relative, reject_untrusted_reparse_to_unc};
+pub use requested::{authorize_requested_workspace_dir, WorkspaceDirOutcome};
 
 /// Scope for call sites with no window; never means "anything is allowed".
 const INTERNAL_SCOPE: &str = "test";
@@ -49,7 +51,6 @@ const MAX_DESTROYED_WINDOW_TOMBSTONES: usize = 1024;
 const WINDOW_DESTROYED: &str = "window has been destroyed";
 
 const FILE_UNAUTHORIZED: &str = "path is outside the authorized workspace";
-const WORKSPACE_UNAUTHORIZED: &str = "workspace directory was not authorized by user selection";
 const CSS_UNAUTHORIZED: &str = "custom CSS path is outside authorized scope";
 const EXPORT_UNAUTHORIZED: &str = "export path is outside authorized scope";
 const SESSION_UNAUTHORIZED: &str = "session state contains unauthorized path";
@@ -332,6 +333,16 @@ pub fn revoke_window(window_label: &str) {
 /// fresh window label.
 pub(crate) fn revive_window(window_label: &str) {
     scopes().revive(window_label);
+}
+
+/// Drops a live window's transient grants after its webview reloads without
+/// tombstoning the label so the reloaded renderer can re-establish them.
+pub(crate) fn reset_window_grants(window_label: &str) {
+    let mut store = scopes();
+    if store.destroyed.contains(window_label) {
+        return;
+    }
+    store.scopes.remove(window_label);
 }
 
 /// Rejects empty, auxiliary (`omd-export-*`), or tombstoned window labels.
@@ -679,41 +690,6 @@ pub fn authorized_watch_path(window_label: &str, path: &Path) -> Option<PathBuf>
     } else {
         None
     }
-}
-
-/// Validates a webview-requested workspace grant. Only two requests are
-/// legitimate: a folder a trusted Rust origin already granted (native picker,
-/// restored session), or — for the first standalone file of an empty window —
-/// that file's own parent folder, which is how the sidebar reveals a lone
-/// document. The filesystem root and `$HOME` are never promoted implicitly, so a
-/// compromised webview cannot turn the user profile into a workspace. The second
-/// value says whether to widen the asset scope recursively.
-pub fn authorize_requested_workspace_dir(
-    window_label: &str,
-    path: &Path,
-) -> Result<(PathBuf, bool), String> {
-    let directory = workspace_directory(path)?;
-    let lexical = PathBuf::from(display_path_string(path));
-    let mut store = scopes();
-    let auth = store.auth_mut(window_label)?;
-    if auth.roots.contains(&directory) {
-        push_unique(&mut auth.lexical_roots, lexical);
-        return Ok((directory, true));
-    }
-    let home = dirs::home_dir().and_then(|home| std::fs::canonicalize(home).ok());
-    let standalone_parent = auth.roots.is_empty()
-        && directory.parent().is_some()
-        && home.as_deref() != Some(directory.as_path())
-        && auth
-            .files
-            .iter()
-            .any(|file| file.parent() == Some(directory.as_path()));
-    if !standalone_parent {
-        return Err(WORKSPACE_UNAUTHORIZED.into());
-    }
-    auth.roots.push(directory.clone());
-    push_unique(&mut auth.lexical_roots, lexical);
-    Ok((directory, true))
 }
 
 /// Whether `document_path` lives in a workspace root; standalone answers false.

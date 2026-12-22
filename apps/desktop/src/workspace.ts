@@ -377,12 +377,6 @@ export function openFolder(workspace: Workspace, folder: string): Workspace {
   return { ...workspace, folder }
 }
 
-export function ensureFolder(workspace: Workspace, path: string): Workspace {
-  if (workspace.folder) return workspace
-  const folder = parentDir(path)
-  return folder ? openFolder(workspace, folder) : workspace
-}
-
 export function findTabByPath(workspace: Workspace, path: string): EditorSession | undefined {
   return workspace.tabs.find(tab => {
     const openPath = sessionPath(tab)

@@ -64,7 +64,9 @@ export interface TabLifecycle {
   readonly loadLazyTab: (lazy: EditorSession) => Promise<void>
   readonly loadDraftTarget: (path: string) => Promise<void>
   readonly mountNewTab: (tabId: number) => void
-  readonly newTab: (contents?: string) => void
+  readonly newTab: () => void
+  /** Opens a tab preloaded with document contents (snapshot restore). */
+  readonly newTabWithContents: (contents: string) => void
   readonly closeTabInternal: (
     id: number,
     options: { confirm: boolean; allowReplaceLast: boolean },
@@ -249,13 +251,17 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     deps.commitSaveState({ ...store.getSaveStateByTab(), [tabId]: initialSaveState() })
   }
 
-  function newTab(contents = ""): void {
+  function newTabWithContents(contents: string): void {
     registry.saveScrollTop(store.getActiveSession().id)
     const tab = createSession(store.getWorkspace().nextId)
     store.setTabDoc(tab.id, contents)
     mountNewTab(tab.id)
     deps.commitWorkspace(addTab(store.getWorkspace(), tab))
     views.syncDoc(contents, tab.id)
+  }
+
+  function newTab(): void {
+    newTabWithContents("")
   }
 
   function closeTabInternal(
@@ -356,6 +362,7 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     loadDraftTarget,
     mountNewTab,
     newTab,
+    newTabWithContents,
     closeTabInternal,
     requestCloseTab,
   }

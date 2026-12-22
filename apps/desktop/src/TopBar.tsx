@@ -143,7 +143,7 @@ export function TopBar(props: {
           className="tab-new"
           aria-label={t("topbar.aria.newTab")}
           title={t("topbar.title.newTab")}
-          onClick={props.onNewTab}
+          onClick={() => props.onNewTab()}
         >
           <Plus size={14} aria-hidden="true" />
         </button>

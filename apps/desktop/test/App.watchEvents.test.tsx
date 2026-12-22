@@ -77,11 +77,11 @@ describe("native workspace-change events", () => {
     const order: string[] = []
     const pendingReleases: Array<() => void> = []
     harness.services.allowWorkspaceDir = vi.fn(
-      () => new Promise<void>(resolve => {
+      () => new Promise<{ kind: "granted"; folder: string }>(resolve => {
         order.push("allow:start")
         pendingReleases.push(() => {
           order.push("allow:done")
-          resolve()
+          resolve({ kind: "granted", folder: "/notes" })
         })
       }),
     )
@@ -130,15 +130,11 @@ describe("native workspace-change events", () => {
     expect(listDir).toHaveBeenCalled()
   })
 
-  it("retries a rejected folder authorization on the next workspace change", async () => {
+  it("does not commit or list a folder when reveal authorization is rejected", async () => {
     const { harness, getChangeHandler, listDir } = folderHarness()
-    // Start without a restored folder, then reveal `/notes` by opening a file
-    // while directory authorization rejects so watcher retries remain covered
-    // without relying on a duplicate startup folder scan.
     harness.services.getSessionState = vi.fn(async () => null)
-    let denyGrants = true
     const allowWorkspaceDir = vi.fn(async () => {
-      if (denyGrants) throw new Error("directory not authorized")
+      throw new Error("directory not authorized")
     })
     harness.services.allowWorkspaceDir = allowWorkspaceDir
     harness.renderApp()
@@ -150,22 +146,14 @@ describe("native workspace-change events", () => {
         `${t("error.folderListingFailed")}: directory not authorized`,
       )
     })
+    expect(allowWorkspaceDir).toHaveBeenCalledWith("/notes")
 
-    // Unauthorized: the listing must never be issued for the folder.
+    // The rejected reveal must not commit a folder, so no listing is issued.
     listDir.mockClear()
-    await act(async () => { await Promise.resolve() })
-    expect(listDir).not.toHaveBeenCalled()
-
-    // The failure is not cached, so the next refresh re-authorizes and lists.
-    denyGrants = false
-    const grantsBefore = allowWorkspaceDir.mock.calls.length
     await act(async () => {
       getChangeHandler()!(["/notes/watched.md"])
     })
-    await waitFor(() => {
-      expect(listDir).toHaveBeenCalledWith("/notes")
-    })
-    expect(allowWorkspaceDir.mock.calls.length).toBeGreaterThan(grantsBefore)
-    expect(allowWorkspaceDir).toHaveBeenLastCalledWith("/notes")
+    await act(async () => { await Promise.resolve() })
+    expect(listDir).not.toHaveBeenCalled()
   })
 })

@@ -20,13 +20,14 @@ import { createAutosaveScheduler } from "./autosaveScheduler"
 import type { EditorSession } from "./session"
 import { createRecoveryAdopter } from "./recoveryAdoption"
 import type { RecoveryWriter } from "./recoveryWriter"
-import { activeSession, ensureFolder, type Workspace } from "./workspace"
+import { activeSession, openFolder, parentDir, type Workspace } from "./workspace"
 import type { DocumentOpen } from "./documentOpen"
 import type { TabSaveQueues } from "./documentSaveCoordinator"
 import type { NormalizationByTab } from "./normalizationState"
 import type { SaveStateByTab } from "./documentSaveState"
 import type { UpdateCoordinator } from "./updateCoordinator"
-import type { DesktopServices } from "./desktopServices"
+import { errorMessage, type DesktopServices } from "./desktopServices"
+import { t } from "./i18n"
 import { reportSaveStateTransitions } from "./saveDiagnostics"
 import { rememberPath } from "./recents"
 import { emptyFileTree, setChildren, type FileTreeModel, type TreeEntry } from "./fileTreeState"
@@ -199,9 +200,22 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
   }
 
   function revealFolder(path: string): void {
-    const next = ensureFolder(store.getWorkspace(), path)
-    if (next.folder === store.getWorkspace().folder) return
-    commitWorkspace(next)
+    if (store.getWorkspace().folder) return
+    const candidate = parentDir(path)
+    if (!candidate) return
+    const allow = services.allowWorkspaceDir
+    if (!allow) return
+    void allow(candidate).then(
+      outcome => {
+        if (outcome.kind !== "granted") return
+        const current = store.getWorkspace()
+        if (current.folder) return
+        commitWorkspace(openFolder(current, outcome.folder))
+      },
+      error => {
+        reportUserError(errorMessage(t("error.folderListingFailed"), error))
+      },
+    )
   }
 
   function isActiveSafeMode(): boolean {
