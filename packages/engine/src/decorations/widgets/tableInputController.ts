@@ -10,6 +10,7 @@ import {
 } from "../../tables/directEdit"
 import { escapeTableCellValue } from "../../tables/edit"
 import { tableAt, type TableContext } from "../../tables/navigate"
+import { isTableShownAsSource } from "../../tables/sourceReveal"
 import { tableCellDataRows, tableCellElements } from "./tableCell"
 import {
   focusEditableCell,
@@ -248,6 +249,7 @@ export function activateTableCellInput(
   options?: OpenTableCellOptions,
 ): TableInputController | null {
   if (view.state.readOnly) return null
+  if (isTableShownAsSource(view.state, table.from, table.to)) return null
   const cell = tableCellDataRows(table.data)[row]?.[column]
   const cellEl = tableCellElements(host)[row]?.[column]
   if (!cell || !cellEl) return null

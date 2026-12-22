@@ -70,6 +70,9 @@ const BLANK_CELL = "  "
 const MARKER_PIPED = " --- "
 /** Pipeless alignment marker attached directly to the pipe (` |---`). */
 const MARKER_NO_PIPE = "---"
+/** Minimal pipe insertions used when a row needs an outer pipe added. */
+const LEADING_PIPE_INSERT = "| "
+const TRAILING_PIPE_INSERT = " |"
 
 export function escapeTableCellValue(value: string): string {
   let escaped = ""
@@ -193,7 +196,7 @@ export function insertTableRow(
     table.rows.length > 0
       ? table.rows[Math.min(afterRow, table.rows.length - 1)]
       : table.delimiter
-  const body = `${neighbor.leadingPipe ? "|" : ""}${Array.from({ length: cols }, () => BLANK_CELL).join("|")}${neighbor.trailingPipe ? "|" : ""}`
+  const body = `|${Array.from({ length: cols }, () => BLANK_CELL).join("|")}|`
   const rowLine = `${neighbor.prefix}${body}`
 
   const hasFollowingRow = table.rows.length > 0 && afterRow < table.rows.length
@@ -203,8 +206,9 @@ export function insertTableRow(
       ? table.rows[table.rows.length - 1].lineTo
       : table.delimiter.lineTo
 
-  // 插在既有行之前时终止换行在新行之后；追加到表尾时换行在新行之前。
-  // 都恰好引入一个换行符，表格不会与下一个块粘连。
+  // When inserting before an existing row, terminate with the newline after the new row;
+  // when appending at the table end, the newline precedes it. Both introduce exactly one
+  // newline so the table never merges with the following block.
   const insert = hasFollowingRow ? `${rowLine}\n` : `\n${rowLine}`
   return [{ from: insertAt, to: insertAt, insert }]
 }
@@ -239,7 +243,7 @@ export function insertTableColumn(
   if (!tableSourceMatches(source, table)) return null
 
   const changes: TableSourceChange[] = []
-  const insertAfter = (row: TableRowData, fill: string): boolean => {
+  const insertAfter = (row: TableRowData, fill: string, emptySlot: boolean): boolean => {
     const cells = row.cells
     const present = cells.reduce((count, cell) => count + (cell === null ? 0 : 1), 0)
     if (present === 0) return false
@@ -247,32 +251,35 @@ export function insertTableColumn(
     const anchor = cells[anchorIndex]
     if (!anchor) return false
 
-    // 中间锚点：新单元格插进既有分隔符 ` | ` 中 —— 把该分隔符替换成
-    // ` |<fill>| `，两侧各保留一个空格，新槽内容恰为 fill。
+    // Middle anchor: split the existing ` | ` separator into ` |<fill>| ` so the new
+    // slot contains exactly `fill` with one padding space on each side.
     if (anchorIndex < present - 1) {
       const next = cells[anchorIndex + 1]!
       changes.push({ from: anchor.to, to: next.from, insert: ` |${fill}| ` })
       return true
     }
 
-    // 尾部锚点：行缺少插入列时先补齐到该列，再插入新槽；
-    // 缺失槽的个数 = afterColumn + 1 - present，至少会插入一个新槽。
+    // Tail anchor: pad the row up to the requested column first, then insert the new slot.
+    // Missing slots = afterColumn + 1 - present, so at least one new slot is always inserted.
     const fillers = Math.max(0, afterColumn - present + 1)
     const slots = fillers + 1
     const pack = ` |${Array.from({ length: slots }, () => fill).join("|")}`
     if (row.trailingPipe) {
-      // 有外层管道：吞掉锚点后的 ` |`，换成一个完整的新分隔符 + 槽 + 收尾管道。
+      // Existing outer pipe: replace the anchor's ` |` suffix with a new separator + slot + closing pipe.
       changes.push({ from: anchor.to, to: row.to, insert: `${pack}|` })
+    } else if (emptySlot) {
+      // Empty new last cell: GFM needs a closing pipe to recognize this cell.
+      changes.push({ from: anchor.to, to: anchor.to, insert: `${pack}|` })
     } else {
-      // 无外层管道：零宽插入 ` |<fill>…`，不新增收尾管道。
+      // No outer pipe and the new slot is non-empty (delimiter marker): insert ` |<fill>…` without a closing pipe.
       changes.push({ from: anchor.to, to: anchor.to, insert: pack })
     }
     return true
   }
 
-  if (!insertAfter(table.header, BLANK_CELL)) return null
-  if (!insertAfter(table.delimiter, table.delimiter.trailingPipe ? MARKER_PIPED : MARKER_NO_PIPE)) return null
-  for (const row of table.rows) if (!insertAfter(row, BLANK_CELL)) return null
+  if (!insertAfter(table.header, BLANK_CELL, true)) return null
+  if (!insertAfter(table.delimiter, table.delimiter.trailingPipe ? MARKER_PIPED : MARKER_NO_PIPE, false)) return null
+  for (const row of table.rows) if (!insertAfter(row, BLANK_CELL, true)) return null
   return changes.sort((a, b) => a.from - b.from)
 }
 
@@ -320,38 +327,84 @@ export function deleteTableColumn(
   if (!tableSourceMatches(source, table)) return null
 
   const changes: TableSourceChange[] = []
-  const dropFrom = (row: TableRowData) => {
+  const singleColumn = cols - 1 === 1
+  const dropRow = (row: TableRowData) => {
     const cells = row.cells
     const present = cells.reduce((count, cell) => count + (cell === null ? 0 : 1), 0)
-    if (column >= present) return // 缺失的 ragged 尾部：该行无需改动
-    const last = present - 1
-    if (column < last) {
-      // 取右侧分隔符：单元格起点到下一单元格起点（含中间分隔符）
-      const next = cells[column + 1]!
-      changes.push({
-        from: cells[column]!.from,
-        to: next.from,
-        insert: "",
-      })
-    } else if (column > 0) {
-      // 最后一列取左侧分隔符：上一单元格结束到本单元格结束
-      changes.push({
-        from: cells[column - 1]!.to,
-        to: cells[column]!.to,
-        insert: "",
-      })
-    } else {
-      // 单单元格行：只移除内容，保留外层管道
-      changes.push({
-        from: cells[0]!.from,
-        to: cells[column]!.to,
-        insert: "",
-      })
+    let raw: TableSourceChange | null = null
+    if (column < present) {
+      const last = present - 1
+      if (column < last) {
+        // Take the right delimiter: from this cell start to the next cell start (includes the separator).
+        const next = cells[column + 1]!
+        raw = {
+          from: cells[column]!.from,
+          to: next.from,
+          insert: "",
+        }
+      } else if (column > 0) {
+        // Last column takes the left delimiter: from the previous cell end to this cell end.
+        raw = {
+          from: cells[column - 1]!.to,
+          to: cells[column]!.to,
+          insert: "",
+        }
+      } else {
+        // Single-cell row: remove only the content and keep the outer pipes.
+        raw = {
+          from: cells[0]!.from,
+          to: cells[column]!.to,
+          insert: "",
+        }
+      }
     }
+    const remaining: (string | null)[] = []
+    for (let index = 0; index < cells.length; index++) {
+      if (index === column) continue
+      const cell = cells[index]
+      remaining.push(cell ? cell.source : null)
+    }
+    changes.push(...frameRowChange(row, raw, remaining, singleColumn))
   }
 
-  dropFrom(table.header)
-  dropFrom(table.delimiter)
-  for (const row of table.rows) dropFrom(row)
+  dropRow(table.header)
+  dropRow(table.delimiter)
+  for (const row of table.rows) dropRow(row)
   return changes.sort((a, b) => a.from - b.from)
+}
+
+/**
+ * Enforce the GFM row framing invariant on one structural edit: a row whose first cell is
+ * empty needs a leading `|`, a row whose last cell is empty needs a trailing `|`, and a
+ * single-column row needs a trailing `|` (`| ---` alone is not a valid separator). Missing
+ * pipes are folded into an adjacent edit range when possible, otherwise added as minimal
+ * zero-width insertions; untouched pipes keep the table's existing style.
+ */
+function frameRowChange(
+  row: TableRowData,
+  raw: TableSourceChange | null,
+  resultingCells: readonly (string | null)[],
+  singleColumn: boolean,
+): TableSourceChange[] {
+  const present = resultingCells.filter((cell): cell is string => cell !== null)
+  const first = present[0]
+  const last = present[present.length - 1]
+  const emptyFirst = first !== undefined && first.trim() === ""
+  const emptyLast = last !== undefined && last.trim() === ""
+  let needsLeading = emptyFirst && !row.leadingPipe
+  let needsTrailing = !row.trailingPipe && (emptyLast || singleColumn)
+  let change = raw
+  if (change && needsLeading && change.from === row.from) {
+    change = { from: change.from, to: change.to, insert: `${LEADING_PIPE_INSERT}${change.insert}` }
+    needsLeading = false
+  }
+  if (change && needsTrailing && change.to === row.to) {
+    change = { from: change.from, to: change.to, insert: `${change.insert}${TRAILING_PIPE_INSERT}` }
+    needsTrailing = false
+  }
+  const changes: TableSourceChange[] = []
+  if (needsLeading) changes.push({ from: row.from, to: row.from, insert: LEADING_PIPE_INSERT })
+  if (change) changes.push(change)
+  if (needsTrailing) changes.push({ from: row.to, to: row.to, insert: TRAILING_PIPE_INSERT })
+  return changes
 }

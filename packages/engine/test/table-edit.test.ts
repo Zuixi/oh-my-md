@@ -224,31 +224,31 @@ describe("table row transforms", () => {
     expect((out.match(/\n/g) ?? []).length).toBe((src.match(/\n/g) ?? []).length + 1)
   })
 
-  it("matches the one-sided outer-pipe style of the neighbor row", () => {
+  it("inserts a framed blank row even beside one-sided outer-pipe rows", () => {
     const oneSided = `| A | B
 | --- | ---
 | 1 | 2`
     const { data, text } = tableRecord(oneSided)
     const changes = insertTableRow(text, data, 1)
-    expect(changes).toEqual([{ from: 27, to: 27, insert: "\n|  |  " }])
+    expect(changes).toEqual([{ from: 27, to: 27, insert: "\n|  |  |" }])
     expect(applyChanges(text, changes!)).toBe(`| A | B
 | --- | ---
 | 1 | 2
-|  |  `)
+|  |  |`)
   })
 
-  it("inserts a fully-pipeless row and reparses cleanly", () => {
+  it("inserts a framed blank row into a pipeless table and reparses cleanly", () => {
     const noOuter = `A | B
 --- | ---
 1 | 2`
     const { data, text } = tableRecord(noOuter)
     const changes = insertTableRow(text, data, 1)
-    expect(changes).toEqual([{ from: 21, to: 21, insert: "\n  |  " }])
+    expect(changes).toEqual([{ from: 21, to: 21, insert: "\n|  |  |" }])
     const out = applyChanges(text, changes!)
     expect(out).toBe(`A | B
 --- | ---
 1 | 2
-  |  `)
+|  |  |`)
     const model = tableRecord(out).data
     expect(model.rows).toHaveLength(2)
     expect(model.rows[0].cells).toHaveLength(2)
@@ -313,20 +313,20 @@ describe("table row transforms", () => {
 })
 
 describe("table column transforms", () => {
-  it("inserts a column into a pipeless table without adding outer pipes", () => {
+  it("inserts a column into a pipeless table adding only the pipes required by empty new cells", () => {
     const noOuter = `A | B
 --- | ---
 1 | 2`
     const { data, text } = tableRecord(noOuter)
     const changes = insertTableColumn(text, data, 1)
     expect(changes).toEqual([
-      { from: 5, to: 5, insert: " |  " },
+      { from: 5, to: 5, insert: " |  |" },
       { from: 15, to: 15, insert: " |---" },
-      { from: 21, to: 21, insert: " |  " },
+      { from: 21, to: 21, insert: " |  |" },
     ])
     expectSortedNonOverlapping(changes!)
-    // 新增列的内容是 `  `（两空格），落在一行末尾；用拼接避免源文件行尾空白。
-    expect(applyChanges(text, changes!)).toBe(`A | B |` + `  \n--- | --- |---\n1 | 2 |` + `  `)
+    // New empty last cells need a trailing pipe; the delimiter marker is non-empty.
+    expect(applyChanges(text, changes!)).toBe(`A | B |  |\n--- | --- |---\n1 | 2 |  |`)
   })
 
   it("inserts a middle column into a pipeless table without adding outer pipes", () => {

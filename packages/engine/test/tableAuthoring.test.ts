@@ -1,0 +1,149 @@
+import { defaultKeymap } from "@codemirror/commands"
+import { forceParsing, syntaxTree } from "@codemirror/language"
+import { EditorState } from "@codemirror/state"
+import { EditorView, keymap } from "@codemirror/view"
+import { describe, expect, it } from "vitest"
+import { editorExtensions } from "../src"
+import { drainPendingLiveBuild, livePreviewField } from "../src/decorations/build"
+import { getTableEditSession } from "../src/tables/directEdit"
+
+const TYPED = "head1|head2-|\n|---|-"
+const PREFIX = "intro\n\n"
+
+function mountLive(doc = "", options?: Parameters<typeof editorExtensions>[0]) {
+  const parent = document.createElement("div")
+  document.body.appendChild(parent)
+  const errors: unknown[] = []
+  const view = new EditorView({
+    state: EditorState.create({
+      doc,
+      selection: { anchor: doc.length },
+      extensions: [
+        keymap.of(defaultKeymap),
+        editorExtensions({ experimentalTableDirectEdit: true, ...options }),
+        EditorView.exceptionSink.of(err => errors.push(err)),
+      ],
+    }),
+    parent,
+  })
+  forceParsing(view, view.state.doc.length, 10_000)
+  drainPendingLiveBuild(view)
+  return {
+    view,
+    errors,
+    cleanup: () => {
+      view.destroy()
+      parent.remove()
+    },
+  }
+}
+
+function typeChars(view: EditorView, text: string) {
+  for (const ch of text) {
+    const head = view.state.selection.main.head
+    view.dispatch({
+      changes: { from: head, insert: ch },
+      selection: { anchor: head + ch.length },
+      userEvent: "input.type",
+    })
+  }
+  forceParsing(view, view.state.doc.length, 10_000)
+  drainPendingLiveBuild(view)
+}
+
+async function nextFrames(count = 4) {
+  for (let i = 0; i < count; i++) {
+    await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
+  }
+}
+
+function pressEnter(view: EditorView) {
+  const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+  view.contentDOM.dispatchEvent(event)
+  forceParsing(view, view.state.doc.length, 10_000)
+  drainPendingLiveBuild(view)
+  return event
+}
+
+async function waitForTable(view: EditorView, timeout = 1000): Promise<HTMLElement | null> {
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    const table = view.dom.querySelector<HTMLElement>(".omd-table")
+    if (table) return table
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  return null
+}
+
+describe("authoring a GFM table in live preview", () => {
+  it("keeps typed table lines as source until the caret leaves, then renders the completed table", async () => {
+    const { view, errors, cleanup } = mountLive()
+    try {
+      typeChars(view, TYPED)
+      expect(view.state.doc.toString()).toBe(TYPED)
+      expect(syntaxTree(view.state).resolveInner(TYPED.length, -1).name).not.toBe("Document")
+      expect(view.dom.querySelector(".omd-table")).toBeNull()
+      expect(
+        view.state.field(livePreviewField).specs.some(spec => spec.tag === "widget:block:table"),
+      ).toBe(false)
+
+      await nextFrames()
+      expect(view.dom.querySelector(".omd-table-cell-input")).toBeNull()
+      expect(getTableEditSession(view.state)).toBeNull()
+
+      pressEnter(view)
+      expect(view.state.doc.toString()).toBe(`${TYPED}\n`)
+
+      typeChars(view, "a|b")
+      expect(view.state.doc.toString()).toBe(`${TYPED}\na|b`)
+      expect(view.dom.querySelector(".omd-table")).toBeNull()
+      expect(view.dom.querySelector(".omd-table-cell-input")).toBeNull()
+      expect(
+        view.state.field(livePreviewField).specs.some(spec => spec.tag === "widget:block:table"),
+      ).toBe(false)
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it("renders the completed table with the exact typed header once the caret leaves", async () => {
+    const { view, errors, cleanup } = mountLive(PREFIX)
+    try {
+      typeChars(view, TYPED)
+      pressEnter(view)
+      typeChars(view, "a|b")
+      expect(view.state.doc.toString()).toBe(`${PREFIX}${TYPED}\na|b`)
+      expect(view.dom.querySelector(".omd-table")).toBeNull()
+
+      view.dispatch({ selection: { anchor: 0 } })
+      drainPendingLiveBuild(view)
+
+      const table = await waitForTable(view)
+      expect(table).toBeTruthy()
+      const header = [...table!.querySelectorAll(".omd-table thead th")].map(th => th.textContent)
+      expect(header).toEqual(["head1", "head2-"])
+      const rows = [...table!.querySelectorAll(".omd-table tbody tr")]
+      expect(rows).toHaveLength(1)
+      const cells = [...rows[0].querySelectorAll("td")].map(td => td.textContent)
+      expect(cells).toEqual(["a", "b"])
+      expect(view.state.doc.toString()).toBe(`${PREFIX}${TYPED}\na|b`)
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it("renders a pre-existing header-only table as a widget when opened", () => {
+    const { view, errors, cleanup } = mountLive(TYPED)
+    try {
+      const specs = view.state.field(livePreviewField).specs
+      expect(specs.some(spec => spec.tag === "widget:block:table")).toBe(true)
+      expect(specs.some(spec => spec.tag === "line:omd-table-src")).toBe(false)
+      expect(view.dom.querySelector(".omd-table")).toBeTruthy()
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
+})

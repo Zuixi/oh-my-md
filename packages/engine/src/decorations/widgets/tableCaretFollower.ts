@@ -48,6 +48,8 @@ export function openRenderedTableCell(
   cellCaret?: number,
   options?: OpenTableCellOptions,
 ): boolean {
+  // Source-revealed tables have no rendered widget and must never get a cell input.
+  if (isTableShownAsSource(view.state, table.from, table.to)) return false
   const host = renderedTableBody(view, table.from)
   if (!host || !renderedTableCellOpener) return false
   return Boolean(

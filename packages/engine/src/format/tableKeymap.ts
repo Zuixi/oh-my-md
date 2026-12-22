@@ -10,6 +10,7 @@ import {
   type TableContext,
 } from "../tables/navigate"
 import { insertTableRow } from "../tables/edit"
+import { isTableShownAsSource } from "../tables/sourceReveal"
 
 function dispatchSpec(spec: (state: EditorState) => TransactionSpec | null): Command {
   return target => {
@@ -101,6 +102,9 @@ export function tableNextRowSpec(state: EditorState): TransactionSpec | null {
   const pos = state.selection.main.head
   const hit = cellAt(state, pos)
   if (!hit) return null
+  // A source-revealed table (explicit `</>` or authored by typing) keeps plain Enter as a
+  // normal newline so raw rows can be typed; rendered tables keep cell navigation/exit.
+  if (isTableShownAsSource(state, hit.table.from, hit.table.to)) return null
   const below = cellBelowFromHit(hit, 1)
   return below ? caret(contentStart(state, below)) : exitTableForTable(state, hit.table)
 }
