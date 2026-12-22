@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { editorExtensions } from "../src/index"
 import { livePreviewField } from "../src/decorations/build"
-import { isTableSourceRevealed, revealTableSource } from "../src/tables/sourceReveal"
+import { isRevealedTableRange, isTableSourceRevealed, revealTableSource } from "../src/tables/sourceReveal"
 import { makeState } from "./helpers"
 
 const DOC = ["| A | B |", "| --- | --- |", "| a | b |", "", "after"].join("\n")
@@ -152,6 +152,23 @@ describe("table source mode", () => {
     expect(isTableSourceRevealed(typed)).toBe(true)
     expect(specs.some(s => s.tag === "widget:block:table")).toBe(false)
     expect(specs.some(s => s.tag === "line:omd-table-src")).toBe(true)
+  })
+
+  it("re-anchors the revealed range when the live table node range changes", () => {
+    const anchor = DOC.indexOf("a")
+    const revealed = makeState(DOC, [editorExtensions()], { anchor: 0 }).update({
+      selection: { anchor },
+      effects: revealTableSource.of(null),
+    }).state
+    const tableFrom = DOC.indexOf("| A")
+    const tableTo = DOC.indexOf("\n\nafter")
+    // Inserting a newline at the table end maps the old range past the Table node;
+    // the field must re-anchor to the live node instead of losing source projection.
+    const grown = revealed.update({ changes: { from: tableTo, insert: "\n" } }).state
+    expect(isRevealedTableRange(grown, tableFrom, tableTo)).toBe(true)
+    expect(isTableSourceRevealed(grown)).toBe(true)
+    expect(grown.field(livePreviewField).specs.some(s => s.tag === "widget:block:table")).toBe(false)
+    expect(grown.field(livePreviewField).specs.some(s => s.tag === "line:omd-table-src")).toBe(true)
   })
 
   it("keeps the reveal flag false when the caret is not inside a table", () => {
