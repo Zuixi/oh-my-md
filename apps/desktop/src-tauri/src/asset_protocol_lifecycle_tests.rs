@@ -356,6 +356,60 @@ fn deduplicates_per_window_dir_enforces_256_lru_and_revokes_on_window_or_scope_d
 }
 
 #[test]
+fn workspace_switch_keeps_open_document_assets_and_revokes_them_on_close() {
+    let outer = tempfile::tempdir().unwrap();
+    let root_a = outer.path().join("ws-a");
+    let root_b = outer.path().join("ws-b");
+    for dir in [&root_a, &root_b] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let open_doc = root_a.join("open.md");
+    let sibling = root_a.join("sibling.md");
+    fs::write(&open_doc, "# open").unwrap();
+    fs::write(&sibling, "# sibling").unwrap();
+    fs::write(root_a.join("pic.png"), TINY_PNG).unwrap();
+
+    let label = unique_label("switch-assets");
+    crate::auth_scope::authorize_workspace_root(&label, &root_a).unwrap();
+    let open_str = crate::auth_scope::display_path_string(&open_doc);
+    crate::documents::authorize_opened_document(&label, &open_str, &open_str);
+    let registry = AssetTokenRegistry::default();
+    let token = allow_document_assets_for_window(&registry, &label, &open_doc).unwrap();
+
+    crate::auth_scope::replace_workspace_root(&label, &root_b).unwrap();
+    registry.prune_unscoped_for_window(&label);
+
+    assert_eq!(
+        handle_request_for_caller(
+            &registry,
+            &label,
+            &req(Method::GET, &format!("/{token}?src=pic.png"))
+        )
+        .status(),
+        StatusCode::OK
+    );
+    assert!(
+        crate::auth_scope::assert_file_or_workspace_authorized(Some(&label), &sibling).is_err()
+    );
+
+    revoke_document_assets_for_window(&registry, &label, &open_doc, &[]);
+    assert!(
+        crate::auth_scope::assert_file_or_workspace_authorized(Some(&label), &open_doc).is_err()
+    );
+    assert!(registry.resolve(&token).is_none());
+    assert_eq!(
+        handle_request_for_caller(
+            &registry,
+            &label,
+            &req(Method::GET, &format!("/{token}?src=pic.png"))
+        )
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    crate::auth_scope::revoke_window(&label);
+}
+
+#[test]
 fn concurrent_grants_reads_and_revocations_are_race_free() {
     let dir = tempfile::tempdir().unwrap();
     let doc = dir.path().join("shared.md");

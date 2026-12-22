@@ -603,6 +603,39 @@ fn replace_workspace_root_drops_prior_roots_while_preserving_standalone_and_css_
     std::fs::remove_dir_all(solo_dir).ok();
 }
 
+#[test]
+fn switching_workspace_root_preserves_still_open_documents_from_the_previous_root() {
+    let root_a = tmp("switch-open-a");
+    let root_b = tmp("switch-open-b");
+    let open_doc = root_a.join("open.md");
+    let sibling = root_a.join("sibling.md");
+    for file in [&open_doc, &sibling] {
+        write(file);
+    }
+
+    authorize_workspace_root("switch-open", &root_a).unwrap();
+    let open_path = display_path_string(&resolve_canonical_with_missing_tail(&open_doc).unwrap());
+    crate::documents::authorize_opened_document("switch-open", &open_path, &open_path);
+    assert!(assert_file_or_workspace_authorized(Some("switch-open"), &open_doc).is_ok());
+
+    replace_workspace_root("switch-open", &root_b).unwrap();
+
+    // The still-open tab keeps a file-level read/write grant while an unopened
+    // sibling loses access together with the outgoing workspace root.
+    assert!(assert_file_or_workspace_authorized(Some("switch-open"), &open_doc).is_ok());
+    assert!(assert_file_writable(Some("switch-open"), &open_doc).is_ok());
+    assert!(assert_file_or_workspace_authorized(Some("switch-open"), &sibling).is_err());
+    assert!(assert_dir_authorized(Some("switch-open"), &root_a).is_err());
+
+    // Closing the tab through `revoke_document_assets` revokes the preserved grant.
+    revoke_document_file_if_inactive("switch-open", &open_doc, &[]);
+    assert!(assert_file_or_workspace_authorized(Some("switch-open"), &open_doc).is_err());
+
+    revoke_window("switch-open");
+    std::fs::remove_dir_all(root_a).ok();
+    std::fs::remove_dir_all(root_b).ok();
+}
+
 #[cfg(unix)]
 #[test]
 fn the_mutation_gate_refuses_symbolic_links() {
