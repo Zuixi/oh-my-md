@@ -667,6 +667,7 @@ pub fn run() {
             dialogs::pick_export_path,
             recents::get_recent_files,
             recents::save_recent_files,
+            recents::authorize_recent_file,
             mermaid_cache::mermaid_cache_get,
             mermaid_cache::mermaid_cache_put,
             mermaid_cache::mermaid_cache_dimensions,

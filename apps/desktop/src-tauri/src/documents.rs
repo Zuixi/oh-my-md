@@ -386,6 +386,10 @@ pub(crate) fn authorize_opened_document(window_label: &str, requested: &str, res
             log::warn!("document authorization failed: {error}");
         }
     }
+    if let Err(error) = crate::auth_scope::record_opened_document(window_label, Path::new(resolved))
+    {
+        log::warn!("document open tracking failed: {error}");
+    }
 }
 
 /// Authorization gate every document command runs before touching the disk.

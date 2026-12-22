@@ -70,6 +70,10 @@ struct WindowAuth {
     /// pure-memory lexical pre-checks before `canonicalize`, e.g. macOS `/var`).
     lexical_roots: Vec<PathBuf>,
     files: Vec<PathBuf>,
+    /// Canonical paths of documents this window currently has open, recorded
+    /// from successful host reads/saves. Promoted to file-level grants when the
+    /// workspace root is replaced, and removed by `revoke_document_file_if_inactive`.
+    opened_documents: Vec<PathBuf>,
     css_files: Vec<PathBuf>,
     export_targets: Vec<PathBuf>,
     /// Documents the host opened read-only (huge tier). Lives and dies with the
@@ -215,15 +219,26 @@ pub fn authorize_workspace_root(window_label: &str, dir: &Path) -> Result<PathBu
 
 /// Replaces `window_label`'s workspace roots with `dir` (canonicalized) when switching
 /// folders, dropping prior roots while preserving standalone `files` and `css_files`.
+/// Still-open documents covered by an outgoing root become file-level grants so
+/// their tabs keep working; every other file under the old roots loses access.
 pub fn replace_workspace_root(window_label: &str, dir: &Path) -> Result<PathBuf, String> {
     let root = canonical_directory(dir)?;
     let lexical = PathBuf::from(display_path_string(dir));
     let mut store = scopes();
     let auth = store.auth_mut(window_label)?;
+    let preserved: Vec<PathBuf> = auth
+        .opened_documents
+        .iter()
+        .filter(|doc| auth.roots.iter().any(|old| root_grants(old, doc)))
+        .cloned()
+        .collect();
     auth.roots.clear();
     auth.roots.push(root.clone());
     auth.lexical_roots.clear();
     push_unique(&mut auth.lexical_roots, lexical);
+    for doc in preserved {
+        push_unique(&mut auth.files, doc);
+    }
     Ok(root)
 }
 
@@ -254,6 +269,16 @@ pub fn authorize_standalone_document_file(
     Ok(resolved)
 }
 
+/// Records a document this window has open (from a successful host read/save,
+/// never a renderer path list) so replacing the workspace root can preserve it.
+pub(crate) fn record_opened_document(window_label: &str, file: &Path) -> Result<PathBuf, String> {
+    let resolved = resolve_canonical_with_missing_tail(file)?;
+    let mut store = scopes();
+    let auth = store.auth_mut(window_label)?;
+    push_unique(&mut auth.opened_documents, resolved.clone());
+    Ok(resolved)
+}
+
 /// Removes `document_path` from `SCOPES[window_label].files` when it is absent
 /// from `active_paths` (leaving `roots` and `css_files` untouched), and returns
 /// its canonical parent directory when potentially eligible for asset-token
@@ -280,6 +305,8 @@ pub(crate) fn revoke_document_file_if_inactive(
         if let Some(auth) = store.scopes.get_mut(window_label) {
             auth.files
                 .retain(|entry| active_keys.contains(entry) || !doc_keys.contains(entry));
+            auth.opened_documents
+                .retain(|entry| !doc_keys.contains(entry));
         }
     }
     document_directory_for_assets(document_path)
@@ -732,6 +759,9 @@ pub fn authorize_recovered_paths<'a>(window_label: &str, paths: impl IntoIterato
     }
 }
 
+#[cfg(test)]
+#[path = "auth_scope_lifecycle_tests.rs"]
+mod lifecycle_tests;
 #[cfg(test)]
 #[path = "auth_scope_tests.rs"]
 mod tests;

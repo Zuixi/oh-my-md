@@ -184,6 +184,26 @@ fn load_for_window(window_label: &str) -> Vec<String> {
     paths
 }
 
+/// Re-authorizes one persisted recent entry for the asking window at the
+/// moment it is opened. Covers closing a tab, switching folders, and opening
+/// in a second window without trusting a renderer-supplied path list.
+fn authorize_recent_file_for_window(window_label: &str, path: &str) -> Result<(), String> {
+    if !valid_recent_path(path) {
+        return Err("recent path is invalid".into());
+    }
+    let requested = crate::auth_scope::simplify_path_str(path);
+    let persisted = {
+        let mut cache = lock();
+        cached_persisted(&mut cache)
+    };
+    let Some(entry) = persisted.iter().find(|entry| **entry == requested) else {
+        return Err("path is not a recent file".into());
+    };
+    crate::auth_scope::authorize_standalone_document_file(window_label, Path::new(entry))
+        .map(|_| ())
+        .map_err(|error| format!("recent file authorization failed: {error}"))
+}
+
 pub async fn set_recent_files(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -222,6 +242,18 @@ pub async fn set_recent_files(
 pub async fn get_recent_files(window: tauri::WebviewWindow) -> Result<Vec<String>, String> {
     let label = window.label().to_string();
     crate::blocked("recent files", move || Ok(load_for_window(&label))).await
+}
+
+#[tauri::command]
+pub async fn authorize_recent_file(
+    window: tauri::WebviewWindow,
+    path: String,
+) -> Result<(), String> {
+    let label = window.label().to_string();
+    crate::blocked("recent file authorization", move || {
+        authorize_recent_file_for_window(&label, &path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -403,6 +435,53 @@ mod tests {
 
         cleanup(&notes_a, &config_a);
         cleanup(&notes_b, &config_b);
+    }
+
+    #[test]
+    fn reopening_a_closed_recent_reauthorizes_only_persisted_entries() {
+        let _guard = config_env_guard();
+        let (notes, config) = isolated("reopen");
+        let recent = notes.join("recent.md");
+        let other = notes.join("other.md");
+        std::fs::write(&recent, "x").unwrap();
+        std::fs::write(&other, "y").unwrap();
+        let paths = vec![path_string(&recent)];
+        write_persisted(&paths).unwrap();
+
+        let label = "recent-reopen-w";
+        load_for_window(label);
+        assert!(
+            crate::auth_scope::assert_file_or_workspace_authorized(Some(label), &recent).is_ok()
+        );
+        crate::auth_scope::revoke_document_file_if_inactive(label, &recent, &[]);
+        assert!(
+            crate::auth_scope::assert_file_or_workspace_authorized(Some(label), &recent).is_err()
+        );
+
+        authorize_recent_file_for_window(label, &path_string(&recent)).unwrap();
+        assert!(
+            crate::auth_scope::assert_file_or_workspace_authorized(Some(label), &recent).is_ok()
+        );
+
+        // A second window or a post-switch window re-authorizes from the same list.
+        let other_root = notes.join("other-root");
+        std::fs::create_dir_all(&other_root).unwrap();
+        crate::auth_scope::replace_workspace_root(label, &other_root).unwrap();
+        authorize_recent_file_for_window("recent-second-w", &path_string(&recent)).unwrap();
+        assert!(crate::auth_scope::assert_file_or_workspace_authorized(
+            Some("recent-second-w"),
+            &recent
+        )
+        .is_ok());
+
+        let error = authorize_recent_file_for_window(label, &path_string(&other)).unwrap_err();
+        assert!(error.contains("not a recent file"), "{error}");
+        assert!(
+            crate::auth_scope::assert_file_or_workspace_authorized(Some(label), &other).is_err()
+        );
+        crate::auth_scope::revoke_window(label);
+        crate::auth_scope::revoke_window("recent-second-w");
+        cleanup(&notes, &config);
     }
 
     #[test]
