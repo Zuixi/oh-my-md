@@ -263,6 +263,8 @@ export interface DesktopServices {
   loadRecents?: () => string[] | Promise<string[]>
   saveRecents?: (paths: string[]) => void | Promise<void>
   setRecentMenu?: (paths: string[]) => Promise<void>
+  /** Re-authorizes one persisted recent entry for this window (Rust `authorize_recent_file`). */
+  authorizeRecentFile?: (path: string) => Promise<void>
   setViewMenuState?: (state: ViewMenuState) => Promise<void>
   exportDiagnostics?: () => Promise<void>
   /** Reveals the resolved log directory (Rust `open_log_dir`). Rejects when no
@@ -493,6 +495,9 @@ export const defaultServices: DesktopServices = {
   },
   setRecentMenu: async paths => {
     await invoke("set_recent_files", { paths })
+  },
+  authorizeRecentFile: async path => {
+    await invoke("authorize_recent_file", { path })
   },
   setViewMenuState: async state => {
     await invoke("set_view_menu_state", { state })

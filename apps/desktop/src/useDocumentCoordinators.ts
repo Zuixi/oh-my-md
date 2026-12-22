@@ -371,7 +371,11 @@ export function useDocumentCoordinators(
   )
 
   const openRecent = useCallback(
-    (path: string) => openCoordinator.runOpen(async () => path),
+    (path: string) =>
+      openCoordinator.runOpen(async () => {
+        await hostRef.current.services.authorizeRecentFile?.(path)
+        return path
+      }),
     [openCoordinator],
   )
   const openFile = useCallback(
