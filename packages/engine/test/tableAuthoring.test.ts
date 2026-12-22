@@ -1,11 +1,12 @@
 import { defaultKeymap } from "@codemirror/commands"
-import { forceParsing, syntaxTree } from "@codemirror/language"
+import { ensureSyntaxTree, forceParsing, syntaxTree } from "@codemirror/language"
 import { EditorState } from "@codemirror/state"
 import { EditorView, keymap } from "@codemirror/view"
 import { describe, expect, it } from "vitest"
 import { editorExtensions } from "../src"
 import { drainPendingLiveBuild, livePreviewField } from "../src/decorations/build"
 import { getTableEditSession } from "../src/tables/directEdit"
+import { isTableSourceRevealed, tableSourceRevealed } from "../src/tables/sourceReveal"
 
 const TYPED = "head1|head2-|\n|---|-"
 const PREFIX = "intro\n\n"
@@ -145,5 +146,32 @@ describe("authoring a GFM table in live preview", () => {
     } finally {
       cleanup()
     }
+  })
+
+  it("keeps an authored table in source when the parser catches up asynchronously", () => {
+    // A document too large for CodeMirror's synchronous parse budget leaves the edited
+    // region outside the tree; the Table node only appears in a later parse-completion
+    // transaction that has no document change of its own.
+    const prefix = "intro\n\n" + "a\n".repeat(4000)
+    let state = EditorState.create({
+      doc: prefix,
+      selection: { anchor: prefix.length },
+      extensions: [editorExtensions({ experimentalTableDirectEdit: true })],
+    })
+    for (const ch of TYPED) {
+      const head = state.selection.main.head
+      state = state.update({
+        changes: { from: head, insert: ch },
+        selection: { anchor: head + 1 },
+        userEvent: "input.type",
+      }).state
+    }
+    expect(isTableSourceRevealed(state)).toBe(false)
+    expect(ensureSyntaxTree(state, state.doc.length, 10_000)).toBeTruthy()
+    const completed = state.update({}).state
+    expect(isTableSourceRevealed(completed)).toBe(true)
+    const range = completed.field(tableSourceRevealed)
+    expect(range).not.toBeNull()
+    expect(completed.doc.sliceString(range!.from, range!.to)).toBe(TYPED)
   })
 })

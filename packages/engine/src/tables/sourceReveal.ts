@@ -1,5 +1,6 @@
 import { syntaxTreeAvailable } from "@codemirror/language"
 import { StateEffect, StateField, type EditorState, type Transaction } from "@codemirror/state"
+import type { SyntaxNode } from "@lezer/common"
 import { blockSelected } from "../decorations/blockSelection"
 import { getTableEditSession } from "./directEdit"
 import { tableNodeAt } from "./navigate"
@@ -16,6 +17,31 @@ interface RevealedTable {
 
 export const revealTableSource = StateEffect.define<null>()
 
+/**
+ * Caret head of a user input/delete transaction that may be creating a table while the
+ * incremental parser has not yet covered the edited region. CodeMirror parses asynchronously
+ * in the background; when the edit transaction cannot synchronously parse the new text, the
+ * `Table` node only appears in a later parse-completion transaction. Remembering the authored
+ * caret lets `tableSourceRevealed` resolve the reveal when that tree arrives, without treating
+ * a table that was merely opened from disk as authored.
+ */
+export const pendingAuthoredTable: StateField<number | null> = StateField.define<number | null>({
+  create: () => null,
+  update(value, tr) {
+    if (tr.effects.some(effect => effect.is(revealTableSource))) return null
+    if (tr.docChanged) {
+      if (!isUserAuthoredEdit(tr)) return null
+      if (getTableEditSession(tr.startState) || getTableEditSession(tr.state)) return null
+      const head = clampPos(tr.newSelection.main.head, tr.state.doc.length)
+      if (oldHeadInsideTable(tr, head)) return null
+      if (syntaxTreeAvailable(tr.state, Math.min(head + 1, tr.state.doc.length))) return null
+      return head
+    }
+    if (value == null) return null
+    return syntaxTreeAvailable(tr.state, Math.min(value + 1, tr.state.doc.length)) ? null : value
+  },
+})
+
 export const tableSourceRevealed: StateField<RevealedTable | null> = StateField.define<RevealedTable | null>({
   create() {
     return null
@@ -26,6 +52,8 @@ export const tableSourceRevealed: StateField<RevealedTable | null> = StateField.
     }
     const authored = authoredTableRange(tr)
     if (authored) return authored
+    const parsed = pendingTableRange(tr)
+    if (parsed) return parsed
     if (!value) return null
     const mapped = mapRevealedTable(value, tr)
     if (!mapped) return null
@@ -80,22 +108,52 @@ function revealedTableAtHead(state: EditorState): RevealedTable | null {
  */
 function authoredTableRange(tr: Transaction): RevealedTable | null {
   if (!tr.docChanged) return null
-  if (!tr.isUserEvent("input") && !tr.isUserEvent("delete")) return null
+  if (!isUserAuthoredEdit(tr)) return null
   if (getTableEditSession(tr.startState) || getTableEditSession(tr.state)) return null
-  const head = tr.newSelection.main.head
-  const state = tr.state
-  const probe = Math.min(Math.max(head, 0), state.doc.length)
+  const head = clampPos(tr.newSelection.main.head, tr.state.doc.length)
+  const node = tableNodeAtAvailable(tr.state, head)
+  if (!node) return null
+  if (oldHeadInsideTable(tr, head)) return null
+  return { from: node.from, to: node.to }
+}
+
+/** Resolve a pending authored caret once the asynchronous parser produces the table. */
+function pendingTableRange(tr: Transaction): RevealedTable | null {
+  if (tr.docChanged) return null
+  const pendingHead = tr.startState.field(pendingAuthoredTable, false) ?? null
+  if (pendingHead == null) return null
+  const node = tableNodeAtAvailable(tr.state, pendingHead)
+  if (!node) return null
+  const range = { from: node.from, to: node.to }
+  const selection = tr.newSelection.main
+  return selectionIntersects(selection.from, selection.to, range) ? range : null
+}
+
+function isUserAuthoredEdit(tr: Transaction): boolean {
+  return tr.isUserEvent("input") || tr.isUserEvent("delete")
+}
+
+/** Whether the mapped old caret already lived inside a parsed table (an existing table edit). */
+function oldHeadInsideTable(tr: Transaction, head: number): boolean {
+  const oldState = tr.startState
+  const oldLength = oldState.doc.length
+  const oldHead = mapNewToOld(tr, head)
+  if (!syntaxTreeAvailable(oldState, Math.min(oldHead + 1, oldLength))) return false
+  const oldNode = tableNodeAt(oldState, clampPos(oldHead, oldLength))
+  return Boolean(oldNode && oldHead >= oldNode.from && oldHead <= oldNode.to)
+}
+
+/** The live `Table` node at `pos`, or `null` when the parser has not reached `pos` yet. */
+function tableNodeAtAvailable(state: EditorState, pos: number): SyntaxNode | null {
+  const probe = clampPos(pos, state.doc.length)
   if (!syntaxTreeAvailable(state, Math.min(probe + 1, state.doc.length))) return null
   const node = tableNodeAt(state, probe)
   if (!node || probe < node.from || probe > node.to) return null
-  const oldHead = mapNewToOld(tr, head)
-  const oldState = tr.startState
-  const oldLength = oldState.doc.length
-  if (syntaxTreeAvailable(oldState, Math.min(oldHead + 1, oldLength))) {
-    const oldNode = tableNodeAt(oldState, Math.min(Math.max(oldHead, 0), oldLength))
-    if (oldNode && oldHead >= oldNode.from && oldHead <= oldNode.to) return null
-  }
-  return { from: node.from, to: node.to }
+  return node
+}
+
+function clampPos(pos: number, length: number): number {
+  return Math.min(Math.max(pos, 0), length)
 }
 
 /** Map a position in the transaction's new document back to `tr.startState`'s document. */
