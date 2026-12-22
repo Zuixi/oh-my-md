@@ -219,6 +219,20 @@ impl AssetTokenRegistry {
         inner.record_destroyed(window_label);
     }
 
+    /// Clears a live window's tokens when its webview reloads, without
+    /// tombstoning the label. Destroyed windows keep their tombstone.
+    pub(crate) fn reset_window(&self, window_label: &str) {
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if inner.destroyed.contains(window_label) {
+            return;
+        }
+        if let Some(dirs) = inner.by_window.remove(window_label) {
+            for (_, entry) in dirs {
+                inner.by_token.remove(&entry.token);
+            }
+        }
+    }
+
     pub(crate) fn revive_window(&self, window_label: &str) {
         let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if inner.destroyed.remove(window_label) {
@@ -272,6 +286,14 @@ fn is_valid_token(token: &str) -> bool {
 /// Revokes all asset tokens belonging to `window_label` and tombstones the label.
 pub(crate) fn drop_window_tokens<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window_label: &str) {
     app.state::<AssetTokenRegistry>().drop_window(window_label);
+}
+
+/// Drops a live window's asset tokens on webview reload without tombstoning it.
+pub(crate) fn reset_window_tokens<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window_label: &str,
+) {
+    app.state::<AssetTokenRegistry>().reset_window(window_label);
 }
 
 /// Mints or reuses the directory token for an already-authorized opened/saved

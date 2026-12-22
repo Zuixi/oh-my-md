@@ -454,3 +454,20 @@ describe("errorMessage", () => {
     expect(errorMessage("Save failed", "")).toBe("Save failed")
   })
 })
+
+describe("allowWorkspaceDir", () => {
+  it("invokes allow_workspace_dir and returns the typed Rust outcome", async () => {
+    invoke.mockClear()
+    invoke.mockResolvedValueOnce({ kind: "granted", folder: "/notes" })
+    await expect(defaultServices.allowWorkspaceDir?.("/notes")).resolves.toEqual({
+      kind: "granted",
+      folder: "/notes",
+    })
+    expect(invoke).toHaveBeenCalledWith("allow_workspace_dir", { path: "/notes" })
+
+    invoke.mockResolvedValueOnce({ kind: "notPromotable" })
+    await expect(defaultServices.allowWorkspaceDir?.("/home/user")).resolves.toEqual({
+      kind: "notPromotable",
+    })
+  })
+})

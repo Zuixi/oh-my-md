@@ -9,7 +9,6 @@ import {
   createWorkspace,
   findTabByPath,
   focusTab,
-  ensureFolder,
   openFolder,
   formatOmdAssetQuery,
   isPassthroughAssetUrl,
@@ -127,13 +126,10 @@ describe("workspace tabs", () => {
     expect(openFolder(createWorkspace(), "/notes").folder).toBe("/notes")
   })
 
-  it("derives a folder root from a document path only when none is set", () => {
+  it("derives a document's parent directory", () => {
     expect(parentDir("/Users/wqz/Documents/test.md")).toBe("/Users/wqz/Documents")
     expect(parentDir("/test.md")).toBe("/")
     expect(parentDir("/")).toBeNull()
-    const inferred = ensureFolder(createWorkspace(), "/notes/doc.md")
-    expect(inferred.folder).toBe("/notes")
-    expect(ensureFolder(inferred, "/other/file.md").folder).toBe("/notes")
   })
 
   it("normalizes markdown hrefs against the document directory", () => {

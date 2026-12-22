@@ -25,7 +25,7 @@ function deferred<T>() {
 describe("useWorkspaceWatcher watchPaths deduplication", () => {
   it("does not rebuild OS watches when tabs array identity changes without changing watched paths", async () => {
     const watchPaths = vi.fn(async (_paths: string[]) => undefined)
-    const allowWorkspaceDir = vi.fn(async (_dir: string) => undefined)
+    const allowWorkspaceDir = vi.fn(async (dir: string) => ({ kind: "granted" as const, folder: dir }))
     const listDir = vi.fn(async (_dir: string) => [] as TreeEntry[])
     const services: DesktopServices = {
       ...defaultServices,
@@ -87,7 +87,7 @@ describe("useWorkspaceWatcher watchPaths deduplication", () => {
   })
 
   it("re-authorizes and re-lists the same folder when services changes, clearing cached auth and primed handoff", async () => {
-    const allowA = vi.fn(async (_dir: string) => undefined)
+    const allowA = vi.fn(async (dir: string) => ({ kind: "granted" as const, folder: dir }))
     const listA = vi.fn(async (_dir: string) => [{ name: "a.md", path: "/notes/a.md", is_dir: false }])
     const watchA = vi.fn(async (_paths: string[]) => undefined)
     const servicesA: DesktopServices = {
@@ -98,7 +98,7 @@ describe("useWorkspaceWatcher watchPaths deduplication", () => {
       listenWorkspaceChange: undefined,
     }
 
-    const allowB = vi.fn(async (_dir: string) => undefined)
+    const allowB = vi.fn(async (dir: string) => ({ kind: "granted" as const, folder: dir }))
     const listB = vi.fn(async (_dir: string) => [{ name: "b.md", path: "/notes/b.md", is_dir: false }])
     const watchB = vi.fn(async (_paths: string[]) => undefined)
     const servicesB: DesktopServices = {
@@ -152,6 +152,94 @@ describe("useWorkspaceWatcher watchPaths deduplication", () => {
     expect(allowB).toHaveBeenCalledWith("/notes")
     expect(watchB).toHaveBeenCalledWith(["/notes"])
     expect(primed).toBeNull()
+  })
+})
+
+describe("useWorkspaceWatcher folder authorization outcome", () => {
+  it("fails closed when allowWorkspaceDir answers notPromotable", async () => {
+    const allowWorkspaceDir = vi.fn(async () => ({ kind: "notPromotable" as const }))
+    const listDir = vi.fn(async (_dir: string) => [] as TreeEntry[])
+    const watchPaths = vi.fn(async (_paths: string[]) => undefined)
+    const reportTreeError = vi.fn()
+    const services: DesktopServices = {
+      ...defaultServices,
+      allowWorkspaceDir,
+      listDir,
+      watchPaths,
+      listenWorkspaceChange: undefined,
+    }
+    const treeActions: WorkspaceTreeActions = {
+      refreshTree: async () => {},
+      clearTreeError: () => {},
+      reportTreeError,
+    }
+
+    function Harness() {
+      useWorkspaceWatcher({
+        services,
+        watchMs: 0,
+        folder: "/notes",
+        tabs: [],
+        searchOpen: false,
+        treeActions,
+        commitTree: () => {},
+        pollFileTabs: async () => {},
+      })
+      return null
+    }
+
+    render(createElement(Harness))
+    await waitFor(() => expect(reportTreeError).toHaveBeenCalledWith("/notes", expect.any(Error)))
+    expect(listDir).not.toHaveBeenCalled()
+    expect(watchPaths).not.toHaveBeenCalledWith(["/notes"])
+  })
+
+  it("retries a rejected folder authorization on the next workspace change and succeeds", async () => {
+    let deny = true
+    const allowWorkspaceDir = vi.fn(async (dir: string) => {
+      if (deny) throw new Error("directory not authorized")
+      return { kind: "granted" as const, folder: dir }
+    })
+    const listDir = vi.fn(async (_dir: string) => [] as TreeEntry[])
+    const reportTreeError = vi.fn()
+    let changeHandler: ((paths: string[]) => void) | undefined
+    const services: DesktopServices = {
+      ...defaultServices,
+      allowWorkspaceDir,
+      listDir,
+      listenWorkspaceChange: next => {
+        changeHandler = next
+        return () => { changeHandler = undefined }
+      },
+    }
+    const treeActions: WorkspaceTreeActions = {
+      refreshTree: async list => { await list("/notes") },
+      clearTreeError: () => {},
+      reportTreeError,
+    }
+
+    function Harness() {
+      useWorkspaceWatcher({
+        services,
+        watchMs: 0,
+        folder: "/notes",
+        tabs: [],
+        searchOpen: false,
+        treeActions,
+        commitTree: () => {},
+        pollFileTabs: async () => {},
+      })
+      return null
+    }
+
+    render(createElement(Harness))
+    await waitFor(() => expect(reportTreeError).toHaveBeenCalledWith("/notes", expect.any(Error)))
+    expect(listDir).not.toHaveBeenCalled()
+
+    deny = false
+    await act(async () => { changeHandler!(["/notes/a.md"]) })
+    await waitFor(() => expect(listDir).toHaveBeenCalledWith("/notes"))
+    expect(allowWorkspaceDir.mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 })
 

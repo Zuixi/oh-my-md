@@ -413,7 +413,7 @@ function harnessServices(context: HarnessContext): HarnessServices {
     }),
     allowDocumentAssets: vi.fn(async () => undefined),
     revokeDocumentAssets: vi.fn(async () => undefined),
-    allowWorkspaceDir: vi.fn(async () => undefined),
+    allowWorkspaceDir: vi.fn(async (path: string) => ({ kind: "granted" as const, folder: path })),
     createMarkdown: vi.fn(async (dir: string, name: string) => `${dir.replace(/\/$/, "")}/${name}`),
     createDir: vi.fn(async (dir: string, name: string) => `${dir.replace(/\/$/, "")}/${name}`),
     renamePath: vi.fn(async (from: string, toName: string) => {
