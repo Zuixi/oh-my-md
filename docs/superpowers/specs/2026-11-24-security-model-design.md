@@ -289,7 +289,9 @@ status }`.
   grants or the already-persisted payload. The renderer cannot launder a path
   through config.
 - Recents are Rust-owned; a renderer call may only reorder/remove entries, not
-  introduce an arbitrary path.
+  introduce an arbitrary path. Opening a recent re-authorizes only the matching
+  persisted entry for the asking window, so it still works after tab close,
+  workspace switch, or from another window.
 
 ## 6. Assets
 
