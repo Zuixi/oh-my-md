@@ -78,7 +78,13 @@ export function useWorkspaceWatcher(host: WorkspaceWatcherHost): void {
       // error and block every retry until this window is destroyed. Evict only
       // this attempt, so a newer folder's grant survives.
       ready: Promise.resolve(services.allowWorkspaceDir?.(targetFolder)).then(
-        () => undefined,
+        outcome => {
+          if (outcome?.kind !== "granted") {
+            if (folderAuthRef.current === entry) folderAuthRef.current = null
+            throw new Error("workspace directory was not authorized by user selection")
+          }
+          return undefined
+        },
         error => {
           if (folderAuthRef.current === entry) folderAuthRef.current = null
           throw error

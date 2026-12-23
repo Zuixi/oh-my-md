@@ -15,6 +15,7 @@ mod menu;
 mod mermaid_cache;
 mod mermaid_svg_safety;
 mod opener;
+mod page_load;
 mod paste_assets;
 mod recents;
 mod scoped_io;
@@ -403,12 +404,15 @@ async fn save_session_state(
 }
 
 #[tauri::command]
-async fn allow_workspace_dir(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
+async fn allow_workspace_dir(
+    window: tauri::WebviewWindow,
+    path: String,
+) -> Result<auth_scope::WorkspaceDirOutcome, String> {
     let label = window.label().to_string();
     blocked("allow workspace dir", move || {
         // The path must already be a granted root (or a lone document's own folder):
         // a webview asking for `/` or `~/.ssh` gets nothing.
-        auth_scope::authorize_requested_workspace_dir(&label, Path::new(&path)).map(|_| ())
+        auth_scope::authorize_requested_workspace_dir(&label, Path::new(&path))
     })
     .await
 }
@@ -557,6 +561,7 @@ pub fn run() {
                     // A destroyed window's filesystem grants and asset tokens must
                     // not outlive it (SEC-04), nor its queued opens, watches, or View state.
                     auth_scope::revoke_window(window.label());
+                    page_load::forget_window(window.label());
                     asset_protocol::drop_window_tokens(app, window.label());
                     // Unpasted bytes of a closed window never become a document.
                     let paste_state = app.state::<paste_assets::PasteAssetState>();
@@ -591,6 +596,7 @@ pub fn run() {
                 _ => {}
             }
         })
+        .on_page_load(page_load::on_page_load)
         .invoke_handler(tauri::generate_handler![
             documents::read_document,
             documents::read_document_version,
@@ -661,6 +667,7 @@ pub fn run() {
             dialogs::pick_export_path,
             recents::get_recent_files,
             recents::save_recent_files,
+            recents::authorize_recent_file,
             mermaid_cache::mermaid_cache_get,
             mermaid_cache::mermaid_cache_put,
             mermaid_cache::mermaid_cache_dimensions,

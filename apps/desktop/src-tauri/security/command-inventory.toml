@@ -75,6 +75,7 @@
 "paste_assets::write_paste_assets" = "scoped_io"
 "read_recovery" = "internal"
 "read_snapshot" = "scoped_io"
+"recents::authorize_recent_file" = "scoped_io"
 "recents::get_recent_files" = "internal"
 "recents::save_recent_files" = "scoped_io"
 "rename_path" = "scoped_io"

@@ -5,17 +5,17 @@
 
 use super::*;
 
-fn tmp(name: &str) -> PathBuf {
+pub(super) fn tmp(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("omd-auth-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
     path
 }
 
-fn write(path: &Path) {
+pub(super) fn write(path: &Path) {
     std::fs::write(path, "x").unwrap();
 }
 
-fn canonical(path: &Path) -> PathBuf {
+pub(super) fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap()
 }
 
@@ -158,26 +158,176 @@ fn a_requested_workspace_dir_must_have_been_granted() {
     let doc = root.join("note.md");
     write(&doc);
 
-    assert!(authorize_requested_workspace_dir("req-w", &root).is_err());
+    assert_eq!(
+        authorize_requested_workspace_dir("req-w", &root).unwrap(),
+        WorkspaceDirOutcome::NotPromotable
+    );
 
     // A standalone file promotes its own folder once, which is how the tree
     // reveals a lone document.
     authorize_document_file("req-w", &doc).unwrap();
+    let granted = authorize_requested_workspace_dir("req-w", &root).unwrap();
     assert_eq!(
-        authorize_requested_workspace_dir("req-w", &root).unwrap().0,
-        canonical(&root)
-    );
-    // One-way and root-scoped: a sibling folder and `/` are both refused.
-    let sibling = tmp("requested-sibling");
-    assert!(authorize_requested_workspace_dir("req-w", &sibling).is_err());
-    assert!(authorize_requested_workspace_dir("req-w", Path::new("/")).is_err());
-    if let Some(home) = dirs::home_dir() {
-        if authorize_document_file("req-home", &home.join("omd-auth-probe.md")).is_ok() {
-            assert!(authorize_requested_workspace_dir("req-home", &home).is_err());
+        granted,
+        WorkspaceDirOutcome::Granted {
+            folder: display_path_string(&canonical(&root))
         }
-    }
+    );
+    // One-way and root-scoped: a sibling folder and the filesystem root are both refused.
+    let sibling = tmp("requested-sibling");
+    assert_eq!(
+        authorize_requested_workspace_dir("req-w", &sibling).unwrap(),
+        WorkspaceDirOutcome::NotPromotable
+    );
+    let filesystem_root = if cfg!(windows) {
+        PathBuf::from("C:\\")
+    } else {
+        PathBuf::from("/")
+    };
+    assert_eq!(
+        authorize_requested_workspace_dir("req-w", &filesystem_root).unwrap(),
+        WorkspaceDirOutcome::NotPromotable
+    );
+    revoke_window("req-w");
     std::fs::remove_dir_all(root).ok();
     std::fs::remove_dir_all(sibling).ok();
+}
+
+#[test]
+fn home_parent_is_not_promotable_even_for_a_standalone_document() {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let label = "req-home-parent";
+    authorize_document_file(label, &home.join("omd-auth-probe.md")).unwrap();
+    assert_eq!(
+        authorize_requested_workspace_dir(label, &home).unwrap(),
+        WorkspaceDirOutcome::NotPromotable
+    );
+    assert!(scopes().get(label).is_none_or(|auth| auth.roots.is_empty()));
+    assert!(assert_dir_authorized(Some(label), &home).is_err());
+    revoke_window(label);
+}
+
+#[test]
+fn filesystem_root_is_not_promotable_even_for_a_standalone_document() {
+    let root = if cfg!(windows) {
+        PathBuf::from("C:\\")
+    } else {
+        PathBuf::from("/")
+    };
+    let label = "req-fs-root";
+    authorize_document_file(label, &root.join("omd-auth-probe.md")).unwrap();
+    assert_eq!(
+        authorize_requested_workspace_dir(label, &root).unwrap(),
+        WorkspaceDirOutcome::NotPromotable
+    );
+    assert!(scopes().get(label).is_none_or(|auth| auth.roots.is_empty()));
+    revoke_window(label);
+}
+
+#[test]
+fn descendant_of_authorized_root_returns_existing_root_without_adding_one() {
+    let root = tmp("requested-descendant");
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    authorize_workspace_root("req-desc", &root).unwrap();
+
+    assert_eq!(
+        authorize_requested_workspace_dir("req-desc", &sub).unwrap(),
+        WorkspaceDirOutcome::Granted {
+            folder: display_path_string(&canonical(&root))
+        }
+    );
+    // The existing root is kept; the descendant never becomes a second root.
+    assert_eq!(
+        scopes().get("req-desc").unwrap().roots,
+        vec![canonical(&root)]
+    );
+    assert!(assert_dir_authorized(Some("req-desc"), &sub).is_ok());
+    revoke_window("req-desc");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn reset_window_grants_clears_transient_grants_without_tombstoning() {
+    let root = tmp("reset-window");
+    let doc = root.join("note.md");
+    write(&doc);
+    authorize_workspace_root("reset-w", &root).unwrap();
+    authorize_document_file("reset-w", &doc).unwrap();
+    assert!(assert_dir_authorized(Some("reset-w"), &root).is_ok());
+
+    reset_window_grants("reset-w");
+
+    // Stale pre-reload roots no longer authorize anything, even descendants.
+    assert!(assert_dir_authorized(Some("reset-w"), &root).is_err());
+    assert!(assert_file_or_workspace_authorized(Some("reset-w"), &doc).is_err());
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert_eq!(
+        authorize_requested_workspace_dir("reset-w", &sub).unwrap(),
+        WorkspaceDirOutcome::NotPromotable
+    );
+    // The label is alive: the reloaded renderer can re-establish grants.
+    assert!(assert_window_alive("reset-w").is_ok());
+    authorize_workspace_root("reset-w", &root).unwrap();
+    assert!(assert_dir_authorized(Some("reset-w"), &root).is_ok());
+    revoke_window("reset-w");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn session_restore_after_reset_reauthorizes_folder_and_standalone_files() {
+    let dir = tmp("restore-after-reset");
+    let folder = dir.join("ws");
+    let solo_dir = dir.join("solo");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&solo_dir).unwrap();
+    let doc = folder.join("note.md");
+    let solo = solo_dir.join("solo.md");
+    write(&doc);
+    write(&solo);
+
+    authorize_workspace_root("restore-w", &folder).unwrap();
+    authorize_document_file("restore-w", &solo).unwrap();
+    reset_window_grants("restore-w");
+    assert!(assert_dir_authorized(Some("restore-w"), &folder).is_err());
+    assert!(assert_file_or_workspace_authorized(Some("restore-w"), &solo).is_err());
+
+    let payload = serde_json::json!({
+        "folder": display_path_string(&folder),
+        "openPaths": [display_path_string(&doc), display_path_string(&solo)],
+    })
+    .to_string();
+    authorize_from_session_json("restore-w", &payload);
+
+    assert_eq!(
+        authorize_requested_workspace_dir("restore-w", &folder).unwrap(),
+        WorkspaceDirOutcome::Granted {
+            folder: display_path_string(&canonical(&folder))
+        }
+    );
+    assert!(assert_dir_authorized(Some("restore-w"), &folder).is_ok());
+    assert!(assert_file_or_workspace_authorized(Some("restore-w"), &doc).is_ok());
+    assert!(assert_file_or_workspace_authorized(Some("restore-w"), &solo).is_ok());
+    revoke_window("restore-w");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn workspace_dir_outcome_serializes_camel_case_kind_and_folder() {
+    let granted = WorkspaceDirOutcome::Granted {
+        folder: "/notes".into(),
+    };
+    assert_eq!(
+        serde_json::to_string(&granted).unwrap(),
+        r#"{"kind":"granted","folder":"/notes"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&WorkspaceDirOutcome::NotPromotable).unwrap(),
+        r#"{"kind":"notPromotable"}"#
+    );
 }
 
 #[test]
@@ -551,56 +701,6 @@ fn standalone_grant_skips_workspace_files_and_settings_simplifies_custom_css_pat
 
     revoke_window("split-win");
     std::fs::remove_dir_all(ws).ok();
-}
-
-#[test]
-fn replace_workspace_root_drops_prior_roots_while_preserving_standalone_and_css_grants() {
-    let ws_old = tmp("replace-ws-old");
-    let ws_new = tmp("replace-ws-new");
-    let solo_dir = tmp("replace-ws-solo");
-    let old_doc = ws_old.join("old.md");
-    let new_doc = ws_new.join("new.md");
-    let solo_doc = solo_dir.join("solo.md");
-    let css = solo_dir.join("theme.css");
-    for file in [&old_doc, &new_doc, &solo_doc, &css] {
-        write(file);
-    }
-
-    authorize_workspace_root("switch-win", &ws_old).unwrap();
-    authorize_standalone_document_file("switch-win", &old_doc).unwrap();
-    authorize_standalone_document_file("switch-win", &solo_doc).unwrap();
-    authorize_custom_css("switch-win", &css).unwrap();
-
-    assert!(assert_dir_authorized(Some("switch-win"), &ws_old).is_ok());
-    assert!(assert_file_or_workspace_authorized(Some("switch-win"), &old_doc).is_ok());
-
-    let canonical_new = replace_workspace_root("switch-win", &ws_new).unwrap();
-    assert_eq!(canonical_new, canonical(&ws_new));
-
-    // Old workspace root and its documents are immediately de-authorized.
-    assert!(assert_dir_authorized(Some("switch-win"), &ws_old).is_err());
-    assert!(assert_file_or_workspace_authorized(Some("switch-win"), &old_doc).is_err());
-    assert!(live_asset_dir_scope("switch-win", &canonical(&ws_old)).is_none());
-
-    // New workspace root, standalone file, and custom CSS remain authorized.
-    assert!(assert_dir_authorized(Some("switch-win"), &ws_new).is_ok());
-    assert!(assert_file_or_workspace_authorized(Some("switch-win"), &new_doc).is_ok());
-    assert!(assert_file_or_workspace_authorized(Some("switch-win"), &solo_doc).is_ok());
-    assert!(assert_custom_css_authorized(Some("switch-win"), &css).is_ok());
-    assert_eq!(
-        matching_workspace_root("switch-win", &canonical(&ws_new)),
-        Some(canonical_new)
-    );
-
-    assert!(assert_window_alive("switch-win").is_ok());
-    assert!(assert_window_alive("omd-export-aux").is_err());
-    revoke_window("switch-win");
-    assert!(assert_window_alive("switch-win").is_err());
-    assert!(replace_workspace_root("switch-win", &ws_new).is_err());
-
-    std::fs::remove_dir_all(ws_old).ok();
-    std::fs::remove_dir_all(ws_new).ok();
-    std::fs::remove_dir_all(solo_dir).ok();
 }
 
 #[cfg(unix)]

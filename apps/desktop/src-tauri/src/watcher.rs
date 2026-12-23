@@ -67,6 +67,12 @@ impl PureWatchSets {
         true
     }
 
+    /// Remove a live window's set after its webview reloads, without recording
+    /// a destroyed tombstone: the reloaded page may install new watches.
+    pub fn clear_window(&mut self, window: &str) {
+        self.per_window.remove(window);
+    }
+
     /// Remove a destroyed window's set and record its tombstone so a racing
     /// `watch_paths` cannot re-insert watches for a dead window.
     pub fn drop_window(&mut self, window: &str) {
@@ -200,6 +206,22 @@ pub fn drop_window_watches(app: &AppHandle, label: &str) {
     let label = label.to_string();
     tauri::async_runtime::spawn_blocking(move || {
         reconcile_after_window_drop(&app, &label);
+    });
+}
+
+/// Removes a live window's watch set on webview reload and reconciles the OS
+/// watcher off the main thread, leaving the label usable for new watches.
+pub fn clear_window_watches(app: &AppHandle, label: &str) {
+    let state = app.state::<WatcherState>();
+    state
+        .sets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear_window(label);
+    let handle = app.clone();
+    let label = label.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        reconcile_after_window_drop(&handle, &label);
     });
 }
 
@@ -594,6 +616,17 @@ mod tests {
         // Other live windows are unaffected.
         assert!(state.set("main", vec![p("/c")]));
         assert_eq!(state.union(), vec![p("/c")]);
+    }
+
+    #[test]
+    fn clear_window_drops_watches_without_tombstoning_the_label() {
+        let mut state = PureWatchSets::default();
+        assert!(state.set("editor-2", vec![p("/a")]));
+        state.clear_window("editor-2");
+        assert!(state.union().is_empty());
+        // The reloaded window may install a fresh watch set under the same label.
+        assert!(state.set("editor-2", vec![p("/b")]));
+        assert_eq!(state.union(), vec![p("/b")]);
     }
 
     #[test]

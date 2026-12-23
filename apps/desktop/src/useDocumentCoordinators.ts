@@ -180,7 +180,7 @@ export function useDocumentCoordinators(
     services,
     store,
     t: host.t,
-    newTab: tabs.newTab,
+    newTab: tabs.newTabWithContents,
     restoreTabContents: (tabId, contents) => {
       const tab = hostRef.current.tabById(tabId)
       if (!tab) return false
@@ -371,7 +371,11 @@ export function useDocumentCoordinators(
   )
 
   const openRecent = useCallback(
-    (path: string) => openCoordinator.runOpen(async () => path),
+    (path: string) =>
+      openCoordinator.runOpen(async () => {
+        await hostRef.current.services.authorizeRecentFile?.(path)
+        return path
+      }),
     [openCoordinator],
   )
   const openFile = useCallback(
@@ -380,10 +384,20 @@ export function useDocumentCoordinators(
   )
   const chooseFolder = useCallback(async (): Promise<void> => {
     const current = hostRef.current
-    const folder = await current.services.pickFolder?.()
-    if (!folder) return
-    await current.services.allowWorkspaceDir?.(folder)
-    current.commitWorkspace(openFolder(store.getWorkspace(), folder))
+    try {
+      const folder = await current.services.pickFolder?.()
+      if (!folder) return
+      const outcome = await current.services.allowWorkspaceDir?.(folder)
+      if (outcome?.kind !== "granted") {
+        current.services.reportError(current.t("error.folderListingFailed"))
+        return
+      }
+      current.commitWorkspace(openFolder(store.getWorkspace(), outcome.folder))
+    } catch (error) {
+      current.services.reportError(
+        errorMessage(current.t("error.folderListingFailed"), error),
+      )
+    }
   }, [store])
 
   const stableSearch = useMemo(() => refProxy(searchRef), [])

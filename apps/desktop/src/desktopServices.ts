@@ -212,6 +212,11 @@ export interface ExportWarning {
   detail?: string | null
 }
 
+/** Rust's typed answer to `allow_workspace_dir`. */
+export type WorkspaceDirAuthOutcome =
+  | { readonly kind: "granted"; readonly folder: string }
+  | { readonly kind: "notPromotable" }
+
 export interface DesktopServices {
   pickOpenPath: () => Promise<string | null>
   pickSavePath: () => Promise<string | null>
@@ -263,6 +268,8 @@ export interface DesktopServices {
   loadRecents?: () => string[] | Promise<string[]>
   saveRecents?: (paths: string[]) => void | Promise<void>
   setRecentMenu?: (paths: string[]) => Promise<void>
+  /** Re-authorizes one persisted recent entry for this window (Rust `authorize_recent_file`). */
+  authorizeRecentFile?: (path: string) => Promise<void>
   setViewMenuState?: (state: ViewMenuState) => Promise<void>
   exportDiagnostics?: () => Promise<void>
   /** Reveals the resolved log directory (Rust `open_log_dir`). Rejects when no
@@ -284,7 +291,7 @@ export interface DesktopServices {
   createNewWindow?: (initialPaths?: string[]) => Promise<void>
   allowDocumentAssets: (path: string) => Promise<string | void>
   revokeDocumentAssets?: (documentPath: string, activePaths: readonly string[]) => Promise<void>
-  allowWorkspaceDir?: (path: string) => Promise<void>
+  allowWorkspaceDir?: (path: string) => Promise<WorkspaceDirAuthOutcome>
   listDir?: (path: string) => Promise<TreeEntry[]>
   searchMarkdown?: (root: string, query: string, caseSensitive?: boolean) => Promise<SearchResponse>
   listMarkdownFiles?: (root: string) => Promise<QuickOpenResponse>
@@ -494,6 +501,9 @@ export const defaultServices: DesktopServices = {
   setRecentMenu: async paths => {
     await invoke("set_recent_files", { paths })
   },
+  authorizeRecentFile: async path => {
+    await invoke("authorize_recent_file", { path })
+  },
   setViewMenuState: async state => {
     await invoke("set_view_menu_state", { state })
   },
@@ -555,9 +565,8 @@ export const defaultServices: DesktopServices = {
   revokeDocumentAssets: async (documentPath, activePaths) => {
     await invoke("revoke_document_assets", { documentPath, activePaths })
   },
-  allowWorkspaceDir: async (path) => {
-    await invoke("allow_workspace_dir", { path })
-  },
+  allowWorkspaceDir: (path) =>
+    invoke<WorkspaceDirAuthOutcome>("allow_workspace_dir", { path }),
   listDir: (path) => invoke<TreeEntry[]>("list_dir", { path }),
   searchMarkdown: (root, query, caseSensitive = false) =>
     invoke<SearchResponse>("search_markdown", { root, query, caseSensitive }),

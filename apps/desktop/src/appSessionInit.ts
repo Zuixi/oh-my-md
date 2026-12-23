@@ -132,18 +132,25 @@ export async function restoreSavedSession(
       // 失效会话整体丢弃并提示一次——绝不带着死路径进入工作区，让后续每次
       // 交互都重复报同一个错。
       let rootEntries: TreeEntry[] = []
+      let folder = state.folder
       try {
         // Authorization MUST precede the listing: `list_dir` only serves
         // directories this window was granted, so a fire-and-forget grant
         // would make every restored workspace look missing.
-        await services.allowWorkspaceDir?.(state.folder)
-        rootEntries = (await services.listDir?.(state.folder)) ?? []
+        if (services.allowWorkspaceDir) {
+          const outcome = await services.allowWorkspaceDir(folder)
+          if (outcome.kind !== "granted") {
+            throw new Error("workspace directory was not authorized by user selection")
+          }
+          folder = outcome.folder
+        }
+        rootEntries = (await services.listDir?.(folder)) ?? []
       } catch {
         services.reportError(t("error.workspaceFolderMissing"))
         return claimedRecoveryKeys
       }
-      host.commitRestoredFolder?.(state.folder, rootEntries)
-      host.commitWorkspace(openFolder(host.getWorkspace(), state.folder))
+      host.commitRestoredFolder?.(folder, rootEntries)
+      host.commitWorkspace(openFolder(host.getWorkspace(), folder))
     }
 
     if (hotExitTabs.length > 0) {

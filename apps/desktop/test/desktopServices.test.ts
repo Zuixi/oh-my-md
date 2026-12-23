@@ -364,6 +364,12 @@ describe("recent files", () => {
     await defaultServices.saveRecents?.(["/etc/passwd"])
     expect(localStorage.getItem(LEGACY_KEY)).toBe(JSON.stringify(["/etc/passwd"]))
   })
+
+  it("re-authorizes one recent file through Rust", async () => {
+    invoke.mockResolvedValueOnce(undefined)
+    await defaultServices.authorizeRecentFile?.("/notes/a.md")
+    expect(invoke).toHaveBeenCalledWith("authorize_recent_file", { path: "/notes/a.md" })
+  })
 })
 
 describe("toast notifications", () => {
@@ -452,5 +458,22 @@ describe("errorMessage", () => {
 
   it("omits the separator when there is no detail", () => {
     expect(errorMessage("Save failed", "")).toBe("Save failed")
+  })
+})
+
+describe("allowWorkspaceDir", () => {
+  it("invokes allow_workspace_dir and returns the typed Rust outcome", async () => {
+    invoke.mockClear()
+    invoke.mockResolvedValueOnce({ kind: "granted", folder: "/notes" })
+    await expect(defaultServices.allowWorkspaceDir?.("/notes")).resolves.toEqual({
+      kind: "granted",
+      folder: "/notes",
+    })
+    expect(invoke).toHaveBeenCalledWith("allow_workspace_dir", { path: "/notes" })
+
+    invoke.mockResolvedValueOnce({ kind: "notPromotable" })
+    await expect(defaultServices.allowWorkspaceDir?.("/home/user")).resolves.toEqual({
+      kind: "notPromotable",
+    })
   })
 })

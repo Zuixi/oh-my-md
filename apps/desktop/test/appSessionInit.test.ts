@@ -11,6 +11,7 @@ import type { TreeEntry } from "../src/fileTreeState"
 import { createSession, sessionContentLoaded, sessionPath } from "../src/session"
 import type { SavedSessionState } from "../src/sessionRestore"
 import { DEFAULT_SETTINGS, type UserSettings } from "../src/settings"
+import { t } from "../src/i18n"
 import { createWorkspace, type Workspace } from "../src/workspace"
 
 function deferred<T>() {
@@ -126,7 +127,7 @@ describe("restoreSavedSession", () => {
       { name: "a.md", path: "/notes/a.md", is_dir: false },
       { name: "sub", path: "/notes/sub", is_dir: true },
     ]
-    const allowWorkspaceDir = vi.fn(async () => undefined)
+    const allowWorkspaceDir = vi.fn(async () => ({ kind: "granted" as const, folder: "/notes" }))
     const listDir = vi.fn(async () => entries)
     const { host, commitRestoredFolder, getWorkspace } = makeHost({
       getSessionState: vi.fn(async (): Promise<SavedSessionState> => ({
@@ -147,6 +148,28 @@ describe("restoreSavedSession", () => {
     expect(commitRestoredFolder).toHaveBeenCalledTimes(1)
     expect(commitRestoredFolder).toHaveBeenCalledWith("/notes", entries)
     expect(getWorkspace().folder).toBe("/notes")
+  })
+
+  it("refuses a restored folder Rust will not re-authorize and keeps the workspace empty", async () => {
+    const allowWorkspaceDir = vi.fn(async () => ({ kind: "notPromotable" as const }))
+    const listDir = vi.fn(async () => [] as TreeEntry[])
+    const { host, commitRestoredFolder, getWorkspace } = makeHost({
+      getSessionState: vi.fn(async (): Promise<SavedSessionState> => ({
+        folder: "/notes",
+        openPaths: [],
+        activePath: null,
+      })),
+      allowWorkspaceDir,
+      listDir,
+    })
+
+    await restoreSavedSession(host)
+
+    expect(allowWorkspaceDir).toHaveBeenCalledWith("/notes")
+    expect(host.services.reportError).toHaveBeenCalledWith(t("error.workspaceFolderMissing"))
+    expect(listDir).not.toHaveBeenCalled()
+    expect(commitRestoredFolder).not.toHaveBeenCalled()
+    expect(getWorkspace().folder).toBeNull()
   })
 
   it("batches legacy openPaths lazy-tab additions into a single commitWorkspace call", async () => {

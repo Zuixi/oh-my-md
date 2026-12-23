@@ -714,3 +714,28 @@ fn prune_unscoped_for_window_evicts_replaced_workspace_tokens_and_keeps_standalo
 
     crate::auth_scope::revoke_window(&label);
 }
+
+#[test]
+fn reset_window_drops_tokens_without_tombstoning_the_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("note.md");
+    fs::write(&doc, "# doc").unwrap();
+    let label = unique_label("reload-reset");
+    crate::auth_scope::authorize_document_file(&label, &doc).unwrap();
+    let registry = AssetTokenRegistry::default();
+    let token = allow_document_assets_for_window(&registry, &label, &doc).unwrap();
+    assert!(registry.resolve(&token).is_some());
+
+    registry.reset_window(&label);
+    assert!(registry.resolve(&token).is_none());
+
+    // The reloaded webview label is still alive and can mint fresh tokens.
+    let fresh = allow_document_assets_for_window(&registry, &label, &doc).unwrap();
+    assert!(registry.resolve(&fresh).is_some());
+
+    // A destroyed window stays tombstoned: reset cannot revive it.
+    registry.drop_window(&label);
+    registry.reset_window(&label);
+    assert!(allow_document_assets_for_window(&registry, &label, &doc).is_err());
+    crate::auth_scope::revoke_window(&label);
+}
