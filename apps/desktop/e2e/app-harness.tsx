@@ -267,7 +267,7 @@ const services: DesktopServices = {
     memory.settings = next
     return true
   },
-  allowWorkspaceDir: async () => undefined,
+  allowWorkspaceDir: async path => ({ kind: "granted", folder: path }),
   allowDocumentAssets: async path => {
     allowAssetCalls.push(path)
     return scenarioAssetToken(path)
