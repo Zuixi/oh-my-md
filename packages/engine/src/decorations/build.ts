@@ -29,7 +29,7 @@ import {
   subtractRanges,
   type RebuildRange,
 } from "./ranges"
-import { isTableSourceRevealed, revealTableSource } from "../tables/sourceReveal"
+import { isTableSourceRevealed, revealTableSource, tableSourceRevealed } from "../tables/sourceReveal"
 import { editorReferenceContext } from "../semantic/references"
 import { collectOrderedListLabels } from "../lists/ordered"
 import { imageResolver, imageResolverReconfigure } from "./widgets/image"
@@ -240,6 +240,18 @@ function rebuildRanges(tr: Transaction) {
       to: tr.changes.mapPos(oldRange.to, 1),
     })
     ranges.push(expandRange(tr.state, newSelection.from, newSelection.to, selectionBlocks))
+  }
+
+  // The reveal field is the single trigger for its own projection: a reveal can end (or move)
+  // while neither selection endpoint touches the table, e.g. leaving an authored table from
+  // the blank line below it, so rebuild both the old (mapped) and the new revealed range.
+  const revealedBefore = tr.startState.field(tableSourceRevealed, false)
+  const revealedAfter = tr.state.field(tableSourceRevealed, false)
+  if (revealedBefore !== revealedAfter) {
+    if (revealedBefore) {
+      ranges.push(expandRange(tr.state, tr.changes.mapPos(revealedBefore.from, -1), tr.changes.mapPos(revealedBefore.to, 1)))
+    }
+    if (revealedAfter) ranges.push(expandRange(tr.state, revealedAfter.from, revealedAfter.to))
   }
 
   return mergeRanges(ranges)

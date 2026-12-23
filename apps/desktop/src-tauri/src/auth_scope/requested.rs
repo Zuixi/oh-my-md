@@ -56,7 +56,7 @@ pub fn authorize_requested_workspace_dir(
     if let Some(existing) = auth
         .roots
         .iter()
-        .filter(|root| directory.starts_with(root))
+        .filter(|root| super::strip_prefix_components(&directory, root).is_some())
         .max_by_key(|root| root.as_os_str().len())
         .cloned()
     {

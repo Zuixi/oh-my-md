@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest"
 import { editorExtensions } from "../src"
 import { drainPendingLiveBuild, livePreviewField } from "../src/decorations/build"
 import { getTableEditSession } from "../src/tables/directEdit"
-import { isTableSourceRevealed, tableSourceRevealed } from "../src/tables/sourceReveal"
+import { tableNextRowSpec } from "../src/format/tableKeymap"
+import { isTableSourceRevealed, revealTableSource, tableSourceRevealed } from "../src/tables/sourceReveal"
 
 const TYPED = "head1|head2-|\n|---|-"
 const PREFIX = "intro\n\n"
@@ -94,6 +95,7 @@ describe("authoring a GFM table in live preview", () => {
 
       pressEnter(view)
       expect(view.state.doc.toString()).toBe(`${TYPED}\n`)
+      expect(view.dom.querySelector(".omd-table")).toBeNull()
 
       typeChars(view, "a|b")
       expect(view.state.doc.toString()).toBe(`${TYPED}\na|b`)
@@ -129,6 +131,66 @@ describe("authoring a GFM table in live preview", () => {
       const cells = [...rows[0].querySelectorAll("td")].map(td => td.textContent)
       expect(cells).toEqual(["a", "b"])
       expect(view.state.doc.toString()).toBe(`${PREFIX}${TYPED}\na|b`)
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it("drops the source lines when the caret leaves from the blank line below the table", async () => {
+    const { view, errors, cleanup } = mountLive(PREFIX)
+    try {
+      typeChars(view, TYPED)
+      pressEnter(view)
+      // Caret sits on the blank line below the header-only table (still source).
+      expect(view.dom.querySelector(".omd-table-src-head")).not.toBeNull()
+      expect(view.dom.querySelector(".omd-table")).toBeNull()
+
+      // Selection-only jump away touches neither endpoint inside the table node.
+      view.dispatch({ selection: { anchor: 0 } })
+      drainPendingLiveBuild(view)
+
+      expect(view.state.field(tableSourceRevealed)).toBeNull()
+      expect(await waitForTable(view)).not.toBeNull()
+      expect(view.dom.querySelector(".omd-table-src-head")).toBeNull()
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it("mounts the widget immediately when a complete table is pasted or dropped", () => {
+    for (const userEvent of ["input.paste", "input.drop"] as const) {
+      const { view, errors, cleanup } = mountLive()
+      try {
+        view.dispatch({
+          changes: { from: 0, insert: TYPED },
+          selection: { anchor: TYPED.length },
+          userEvent,
+        })
+        forceParsing(view, view.state.doc.length, 10_000)
+        drainPendingLiveBuild(view)
+        expect(isTableSourceRevealed(view.state)).toBe(false)
+        expect(view.dom.querySelector(".omd-table")).not.toBeNull()
+        expect(errors).toEqual([])
+      } finally {
+        cleanup()
+      }
+    }
+  })
+
+  it("keeps Enter cell-below/exit behavior on an explicitly revealed table", () => {
+    const tableDoc = "| A | B |\n| --- | --- |\n| a | b |"
+    const { view, errors, cleanup } = mountLive(tableDoc)
+    try {
+      const inside = tableDoc.indexOf("| A") + 2
+      view.dispatch({
+        selection: { anchor: inside },
+        effects: revealTableSource.of(null),
+      })
+      drainPendingLiveBuild(view)
+      expect(view.state.field(tableSourceRevealed)?.reason).toBe("explicit")
+      expect(tableNextRowSpec(view.state)).not.toBeNull()
       expect(errors).toEqual([])
     } finally {
       cleanup()

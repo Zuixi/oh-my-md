@@ -13,6 +13,7 @@ import { tableNodeAt } from "./navigate"
 interface RevealedTable {
   readonly from: number
   readonly to: number
+  readonly reason: "explicit" | "authored"
 }
 
 export const revealTableSource = StateEffect.define<null>()
@@ -58,13 +59,17 @@ export const tableSourceRevealed: StateField<RevealedTable | null> = StateField.
     const mapped = mapRevealedTable(value, tr)
     if (!mapped) return null
     const selection = tr.newSelection.main
-    if (!selectionIntersects(selection.from, selection.to, mapped)) return null
+    if (!selectionIntersects(tr.state, selection.from, selection.to, mapped)) return null
     // Re-anchor to the live `Table` node every update: parser growth (a new row or column)
     // otherwise leaves the stale range behind and remounts the widget mid-edit.
     const anchored = currentTableRange(tr.state, mapped, selection.head)
     if (!anchored) return null
-    if (!selectionIntersects(selection.from, selection.to, anchored)) return null
-    if (anchored.from === value.from && anchored.to === value.to) return value
+    if (!selectionIntersects(tr.state, selection.from, selection.to, anchored)) return null
+    if (
+      anchored.from === value.from
+      && anchored.to === value.to
+      && anchored.reason === value.reason
+    ) return value
     return anchored
   },
 })
@@ -88,16 +93,26 @@ export function isRevealedTableRange(state: EditorState, from: number, to: numbe
  * Global Source mode has no widget; callers check it before asking.
  */
 export function isTableShownAsSource(state: EditorState, from: number, to: number): boolean {
-  if (!isRevealedTableRange(state, from, to)) return false
+  const range = state.field(tableSourceRevealed, false)
+  if (!range || range.from !== from || range.to !== to) return false
   const { anchor } = state.selection.main
-  return blockSelected(state, from, to) || (anchor >= from && anchor <= to)
+  return blockSelected(state, from, to) || (anchor >= from && anchor <= reachEnd(state, range))
+}
+
+/**
+ * Shown as source because the user is typing it: `Enter` is then a plain newline so data
+ * rows can be written below a header-only table, instead of the rendered "exit" contract.
+ */
+export function isTableAuthoredAsSource(state: EditorState, from: number, to: number): boolean {
+  return state.field(tableSourceRevealed, false)?.reason === "authored"
+    && isTableShownAsSource(state, from, to)
 }
 
 function revealedTableAtHead(state: EditorState): RevealedTable | null {
   const head = state.selection.main.head
   const node = tableNodeAt(state, head)
   if (!node || head < node.from || head > node.to) return null
-  return { from: node.from, to: node.to }
+  return { from: node.from, to: node.to, reason: "explicit" }
 }
 
 /**
@@ -114,7 +129,7 @@ function authoredTableRange(tr: Transaction): RevealedTable | null {
   const node = tableNodeAtAvailable(tr.state, head)
   if (!node) return null
   if (oldHeadInsideTable(tr, head)) return null
-  return { from: node.from, to: node.to }
+  return { from: node.from, to: node.to, reason: "authored" }
 }
 
 /** Resolve a pending authored caret once the asynchronous parser produces the table. */
@@ -124,12 +139,13 @@ function pendingTableRange(tr: Transaction): RevealedTable | null {
   if (pendingHead == null) return null
   const node = tableNodeAtAvailable(tr.state, pendingHead)
   if (!node) return null
-  const range = { from: node.from, to: node.to }
+  const range: RevealedTable = { from: node.from, to: node.to, reason: "authored" }
   const selection = tr.newSelection.main
-  return selectionIntersects(selection.from, selection.to, range) ? range : null
+  return selectionIntersects(tr.state, selection.from, selection.to, range) ? range : null
 }
 
 function isUserAuthoredEdit(tr: Transaction): boolean {
+  if (tr.isUserEvent("input.paste") || tr.isUserEvent("input.drop")) return false
   return tr.isUserEvent("input") || tr.isUserEvent("delete")
 }
 
@@ -193,18 +209,35 @@ function currentTableRange(
     if (!node) continue
     if (probe < node.from || probe > node.to) continue
     if (node.from > mapped.to || node.to < mapped.from) continue
-    return { from: node.from, to: node.to }
+    return { from: node.from, to: node.to, reason: mapped.reason }
   }
   return null
+}
+
+/**
+ * Last position the caret may occupy while the table stays source. An authored table also
+ * keeps the blank line right below it, where `Enter` puts the caret to type the next row.
+ */
+function reachEnd(state: EditorState, range: RevealedTable): number {
+  if (range.reason !== "authored" || range.to > state.doc.length) return range.to
+  const line = state.doc.lineAt(range.to)
+  if (line.number >= state.doc.lines) return range.to
+  const next = state.doc.line(line.number + 1)
+  return next.text.trim().length === 0 ? next.to : range.to
 }
 
 function mapRevealedTable(range: RevealedTable, tr: Transaction): RevealedTable | null {
   if (!tr.docChanged) return range
   const from = tr.changes.mapPos(range.from, -1)
   const to = tr.changes.mapPos(range.to, 1)
-  return from <= to ? { from, to } : null
+  return from <= to ? { from, to, reason: range.reason } : null
 }
 
-function selectionIntersects(from: number, to: number, range: RevealedTable): boolean {
-  return from <= range.to && to >= range.from
+function selectionIntersects(
+  state: EditorState,
+  from: number,
+  to: number,
+  range: RevealedTable,
+): boolean {
+  return from <= reachEnd(state, range) && to >= range.from
 }
