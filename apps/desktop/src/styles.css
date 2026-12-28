@@ -256,6 +256,8 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-footnote-def { font-size: 0.9em; color: var(--omd-quote); }
 .editor-host .omd-highlight { background: rgba(255, 229, 100, 0.55); }
 .editor-host .omd-u { text-decoration: underline; }
+.editor-host .omd-sub { font-size: 0.75em; vertical-align: sub; line-height: 0; }
+.editor-host .omd-sup { font-size: 0.75em; vertical-align: super; line-height: 0; }
 /* 固定 `<kbd>` 键帽：Live Preview 的 omd-kbd 标记（无元素的 span）与 cell 投影里的
    真实 <kbd> 元素共用同一套外观。只声明视觉，不改源。 */
 .editor-host .omd-kbd,
@@ -886,6 +888,12 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-block.omd-li,
 .editor-host .omd-block.omd-quote-in-li {
   padding-left: calc(var(--omd-bq-pad, 0px) + var(--omd-li-pad, 0px));
+}
+.editor-host .omd-block.omd-blockquote:not(.omd-code) {
+  padding-left: calc(var(--omd-bq-pad, 0px) + var(--omd-li-pad, 0px));
+}
+.editor-host .omd-code.omd-blockquote > .omd-code-body {
+  padding-left: var(--omd-bq-pad, 0px);
 }
 /* 代码块的 wrapper 独占那一次列表偏移（边框盒连同 header/body 一起位移），
    所以它里面的 header 不能再加一次。引用缩进仍留在 header 上 —— 不透明的 chrome
