@@ -83,6 +83,20 @@ describe("OutlineList current-section tracking", () => {
   })
 })
 
+describe("OutlineList heading depth contract", () => {
+  // Geometry is proven in e2e/outline-indent.spec.ts (happy-dom cannot resolve
+  // clamp() over a custom property); this pins the TS → CSS input for every
+  // Markdown heading level, with no per-level class left to fall out of sync.
+  it("hands every heading level from H1 to H6 to CSS as --omd-outline-level", () => {
+    const levels = [1, 2, 3, 4, 5, 6]
+    const items: OutlineItem[] = levels.map(level => ({ level, text: `H${level}`, from: level * 10 }))
+    render(<OutlineList items={items} current={-1} onJump={vi.fn()} />)
+    const rows = screen.getAllByRole("button")
+    expect(rows.map(row => row.style.getPropertyValue("--omd-outline-level"))).toEqual(levels.map(String))
+    expect(rows.every(row => !/\blevel-\d/.test(row.className))).toBe(true)
+  })
+})
+
 describe("OutlinePanel reveals the current item", () => {
   const MANY: OutlineItem[] = Array.from({ length: 40 }, (_, i) => ({
     level: 1,
