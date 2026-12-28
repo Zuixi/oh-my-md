@@ -2354,10 +2354,20 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   margin: 3px 6px;
   background: var(--omd-border);
 }
+/* Heading indent is derived from one semantic input (`--omd-outline-level`,
+   written by OutlinePanel) instead of one class per level: every level lands
+   on the ladder, and clamp() keeps any out-of-range value on H1..H6 rather
+   than falling back to the H1 inset (#130). */
 .outline-item {
+  --omd-outline-inset: 8px;
+  --omd-outline-step: 10px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 13px;
   line-height: 1.45;
+  padding-left: calc(
+    var(--omd-outline-inset)
+    + (clamp(1, var(--omd-outline-level, 1), 6) - 1) * var(--omd-outline-step)
+  );
 }
 .outline-item:hover {
   background: var(--omd-row-hover);
@@ -2377,9 +2387,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .filetree-chevron svg { transition: transform 0.14s ease; }
 .filetree-chevron svg.is-open { transform: rotate(90deg); }
-.outline-item.level-2 { padding-left: 18px; }
-.outline-item.level-3 { padding-left: 28px; }
-.outline-item.level-4 { padding-left: 38px; }
 .outline-error {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 10px; font-size: 12px; color: var(--omd-muted);
