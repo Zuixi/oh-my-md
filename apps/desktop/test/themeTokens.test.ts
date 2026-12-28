@@ -9,18 +9,11 @@ import {
   themeBlock,
 } from "./stylesCss"
 
-// A missing CSS custom property never throws: `var(--omd-x, fallback)` quietly
-// paints the fallback and `var(--omd-x)` resets the property, so a typo or a
-// token added to only one theme ships as a silent visual regression (the same
-// failure class as #130's unstyled outline levels). These gates make both
-// mistakes fail at test time.
 const DESKTOP_SOURCES = readSourceTree(resolve(process.cwd(), "src"))
 const ENGINE_SOURCES = readSourceTree(resolve(process.cwd(), "../../packages/engine/src"))
 
 describe("theme token parity", () => {
   it("declares the same --omd-* palette in the light and dark theme blocks", () => {
-    // Theme-independent tokens belong in the standalone :root block, so any
-    // name present in only one theme block is a missing theme value.
     const light = [...declaredCustomProperties(themeBlock("light"))].sort()
     const dark = [...declaredCustomProperties(themeBlock("dark"))].sort()
     expect(light.filter(name => !dark.includes(name)), "declared only in the light theme").toEqual([])
@@ -30,8 +23,6 @@ describe("theme token parity", () => {
 
 describe("custom property definitions", () => {
   it("resolves every var(--omd-*) read in styles.css and TS sources to a declaration or a runtime writer", () => {
-    // Runtime writers are derived from the code that sets them (settings,
-    // sidebar resizer, list depth, outline level), never from a hand-kept list.
     const known = new Set([
       ...declaredCustomProperties(STYLES_CSS),
       ...runtimeCustomProperties(DESKTOP_SOURCES),
@@ -45,13 +36,23 @@ describe("custom property definitions", () => {
     expect([...reads].filter(name => !known.has(name)).sort()).toEqual([])
   })
 
-  it("recognizes runtime writers without treating var() reads as writes", () => {
-    const source = [
+  it("ignores comments, reads, deletes, and readonly type keys when scanning custom properties", () => {
+    const css = "/* --omd-commented: #fff; var(--omd-dead) */ .a { --omd-live: 1px; color: var(--omd-live); }"
+    expect([...declaredCustomProperties(css)]).toEqual(["--omd-live"])
+    expect([...referencedCustomProperties(css)]).toEqual(["--omd-live"])
+
+    const ts = [
       'el.style.setProperty("--omd-written", "1")',
       'const style = { "--omd-keyed": 2 }',
       "const deco = `--omd-templated: ${depth}`",
-      'const color = "var(--omd-read-only)"',
+      'type Style = { readonly "--omd-type-only": number }',
+      'el.style.getPropertyValue("--omd-read")',
+      'el.style.removeProperty("--omd-removed")',
+      'const color = "var(--omd-css-read)"',
+      "// `--omd-comment-writer` var(--omd-comment-read)",
+      "/* `--omd-block-comment` var(--omd-block-read) */",
     ].join("\n")
-    expect([...runtimeCustomProperties(source)].sort()).toEqual(["--omd-keyed", "--omd-templated", "--omd-written"])
+    expect([...runtimeCustomProperties(ts)].sort()).toEqual(["--omd-keyed", "--omd-templated", "--omd-written"])
+    expect([...referencedCustomProperties(ts)]).toEqual(["--omd-css-read"])
   })
 })

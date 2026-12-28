@@ -55,12 +55,16 @@ export function AppSidebar(props: {
     return paths
   }, [tabs, dirtyIds])
 
+  const sidebarStyle: CSSProperties & { readonly "--omd-sidebar-width": string } = {
+    "--omd-sidebar-width": `${props.width}px`,
+  }
+
   return (
     <>
       <aside
         id="primary-sidebar"
         className={`sidebar-primary${props.open ? "" : " is-hidden"}`}
-        style={{ "--omd-sidebar-width": `${props.width}px` } as CSSProperties}
+        style={sidebarStyle}
         aria-hidden={!props.open}
         inert={!props.open}
       >

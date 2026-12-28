@@ -3,13 +3,7 @@
      wins cleanly in both light and dark themes. Text measure excludes the 2 × 24px
      inline padding; must match CONTENT_MEASURE in constants.ts. */
   --omd-content-width: clamp(54em, 76%, 76em);
-  /* Theme-independent tokens live here, never in a theme palette block, so
-     the light/dark parity gate (test/themeTokens.test.ts) stays exact. */
-  /* System UI sans-serif for app chrome (sidebar, tabs, status bar, dialogs),
-     kept decoupled from the user-configurable editor font (--omd-font-family). */
   --omd-ui-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
-  /* Shared size for icon tool buttons (sidebar toggle, outline toggle, panel
-     collapse/close) so panel chrome stays uniform. */
   --omd-tool-btn-size: 26px;
 }
 :root,
@@ -2358,19 +2352,16 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   margin: 3px 6px;
   background: var(--omd-border);
 }
-/* Heading indent is derived from one semantic input (`--omd-outline-level`,
-   written by OutlinePanel) instead of one class per level: every level lands
-   on the ladder, and clamp() keeps any out-of-range value on H1..H6 rather
-   than falling back to the H1 inset (#130). */
 .outline-item {
   --omd-outline-inset: 8px;
   --omd-outline-step: 10px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 13px;
   line-height: 1.45;
-  padding-left: calc(
-    var(--omd-outline-inset)
-    + (clamp(1, var(--omd-outline-level, 1), 6) - 1) * var(--omd-outline-step)
+  padding-left: clamp(
+    var(--omd-outline-inset),
+    calc(var(--omd-outline-inset) + (var(--omd-outline-level, 1) - 1) * var(--omd-outline-step)),
+    calc(var(--omd-outline-inset) + 5 * var(--omd-outline-step))
   );
 }
 .outline-item:hover {

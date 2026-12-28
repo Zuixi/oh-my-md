@@ -111,11 +111,6 @@ function OutlineListItems(props: {
   )
 }
 
-/**
- * Heading depth crosses into CSS as one semantic custom property; styles.css
- * owns the level → indent ladder (and its clamp), so no level needs its own
- * class and an unstyled level can never fall back to the H1 inset (#130).
- */
 type OutlineLevelStyle = CSSProperties & { readonly "--omd-outline-level": number }
 
 function outlineLevelStyle(level: number): OutlineLevelStyle {

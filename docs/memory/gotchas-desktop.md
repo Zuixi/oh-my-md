@@ -845,5 +845,5 @@ The same class of silent fallback showed up twice more while adding gates: `--om
 Rules:
 
 - Ordinal depth crosses into CSS as one semantic custom property (`--omd-outline-level`, `--omd-list-depth`); one `calc()` derives the indent and `clamp()` bounds closed ranges. Never add a class per value.
-- `test/themeTokens.test.ts` fails on a token declared in only one theme block and on a `var(--omd-*)` read with neither a declaration nor a runtime writer; runtime writers are derived from source string literals, never from a hand-kept allowlist.
+- `test/themeTokens.test.ts` fails on a token declared in only one theme block and on a `var(--omd-*)` read with neither a declaration nor a runtime writer; runtime writers are derived from source writes (`setProperty`, inline style objects/templates), never from comments or a hand-kept allowlist.
 - Test every value of a closed Markdown domain (H1–H6) on every surface that renders it, with real-browser geometry (`e2e/outline-indent.spec.ts`): happy-dom cannot resolve `clamp()` over a custom property.
