@@ -1,15 +1,10 @@
 :root {
-  /* Standalone :root (0,1,0) so user custom CSS overriding this token on :root
-     wins cleanly in both light and dark themes. Text measure excludes the 2 × 24px
-     inline padding; must match CONTENT_MEASURE in constants.ts. */
   --omd-content-width: clamp(54em, 76%, 76em);
   --omd-ui-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --omd-tool-btn-size: 26px;
 }
 :root,
 html[data-theme="light"] {
-  /* Native scrollbars and form controls follow color-scheme, not the
-     data-theme variables below — both must flip together. */
   color-scheme: light;
   --omd-bg: #ffffff;
   --omd-fg: #1a1a1a;
@@ -18,8 +13,6 @@ html[data-theme="light"] {
   --omd-link: #0969da;
   --omd-code-bg: rgba(0, 0, 0, 0.04);
   --omd-code-block-bg: #f8f8f8;
-  /* 真等宽（不跟随用户选择的编辑器字体 --omd-font-family）：表格源码网格要
-     靠等宽让管道符纵向对齐。 */
   --omd-font-family-mono: ui-monospace, Menlo, Monaco, "Cascadia Mono", Consolas, monospace;
   --omd-quote: #555555;
   --omd-bar: #d0d0d0;
@@ -28,7 +21,6 @@ html[data-theme="light"] {
   --omd-error-border: #f0c0c0;
   --omd-warning-border: #d97706;
   --omd-chrome: #f7f7f7;
-  /* 编辑态代码原生高亮（engine highlight/codeHighlight.ts，CSS 变量双主题） */
   --omd-syn-keyword: #cf222e;
   --omd-syn-string: #0a3069;
   --omd-syn-number: #0550ae;
@@ -40,15 +32,9 @@ html[data-theme="light"] {
   --omd-syn-attribute: #0550ae;
   --omd-syn-punctuation: #24292f;
   --omd-panel-bg: #ffffff;
-  /* Caret and selection tokens (consumed by the override rules below; CM's
-     own base colors #d7d4f0/#233 are never used). Selection colors are opaque
-     on purpose: translucent ones double-paint darker where bands overlap.
-     Contrast floors are guarded by test/selectionTheme.test.ts. */
   --omd-cursor: #1a1a1a;
   --omd-selection-bg: #d7d4f0;
   --omd-selection-bg-unfocused: #d9d9d9;
-  /* Full-screen media lightbox: a dark scrim in both themes, so both blocks
-     carry the same values; the tokens exist so no rule hardcodes them again. */
   --omd-lightbox-fg: #f3f4f6;
   --omd-lightbox-backdrop: rgba(10, 12, 16, 0.82);
   --omd-lightbox-bar-bg: rgba(20, 22, 28, 0.86);
@@ -58,9 +44,7 @@ html[data-theme="light"] {
   --omd-lightbox-hint-fg: rgba(243, 244, 246, 0.8);
   --omd-lightbox-hint-bg: rgba(20, 22, 28, 0.72);
   --omd-lightbox-focus: #60a5fa;
-  /* Primary action button foreground: white on the light-theme link blue. */
   --omd-btn-primary-fg: #ffffff;
-  /* Sidebar row states, tree indent guides, and search highlight tokens. */
   --omd-row-hover: rgba(0, 0, 0, 0.05);
   --omd-row-active: rgba(9, 105, 218, 0.10);
   --omd-indent-guide: rgba(0, 0, 0, 0.08);
@@ -98,14 +82,9 @@ html[data-theme="dark"] {
   --omd-syn-attribute: #79c0ff;
   --omd-syn-punctuation: #c9d1d9;
   --omd-panel-bg: #252526;
-  /* Same tokens as light (see its comment). Selection values follow the
-     VS Code Dark+ family (#264f78 focused / #3a3d41 inactive); CM's base
-     theme dark colors (#222/#233) would only apply if a theme extension
-     set {dark: true}, which nothing in the app does. */
   --omd-cursor: #ffffff;
   --omd-selection-bg: #264f78;
   --omd-selection-bg-unfocused: #3a3d41;
-  /* Same values as light: the lightbox scrim is dark in both themes. */
   --omd-lightbox-fg: #f3f4f6;
   --omd-lightbox-backdrop: rgba(10, 12, 16, 0.82);
   --omd-lightbox-bar-bg: rgba(20, 22, 28, 0.86);
@@ -115,8 +94,6 @@ html[data-theme="dark"] {
   --omd-lightbox-hint-fg: rgba(243, 244, 246, 0.8);
   --omd-lightbox-hint-bg: rgba(20, 22, 28, 0.72);
   --omd-lightbox-focus: #60a5fa;
-  /* The dark link token is a light blue, so primary buttons need dark text to
-     clear 4.5:1 (white on it is only ~2.9:1). */
   --omd-btn-primary-fg: #111111;
   --omd-row-hover: rgba(255, 255, 255, 0.06);
   --omd-row-active: rgba(121, 184, 255, 0.14);
@@ -127,8 +104,6 @@ html[data-theme="dark"] {
   --omd-search-active-bg: rgba(251, 146, 60, 0.50);
   --omd-search-active-outline: rgba(253, 186, 116, 0.9);
 }
-/* Dual-theme shiki: light inline, dark via --shiki-dark* vars. Missing vars
-   fall back to inherited/initial values, so unthemed tokens stay correct. */
 html[data-theme="dark"] .shiki,
 html[data-theme="dark"] .shiki span {
   color: var(--shiki-dark) !important;
@@ -153,13 +128,6 @@ button, input, select, textarea { font-family: inherit; }
   line-height: var(--omd-line-height, 1.6);
   color: var(--omd-fg);
 }
-/* Selection colors follow --omd-selection-bg / --omd-selection-bg-unfocused,
-   not CM's internal dark flag: no theme extension ever sets {dark: true}, so
-   CM's base theme would paint light lavender (#d7d4f0) behind dark-mode text.
-   The focused-chain selector outranks the base theme's focused rule (6 class
-   selectors vs 5); the plain one covers the unfocused layer and must stay a
-   separate rule — one shared block would pin both states to a single token.
-   Guarded by test/selectionTheme.test.ts. */
 .editor-host .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
   background-color: var(--omd-selection-bg);
 }
@@ -181,11 +149,6 @@ button, input, select, textarea { font-family: inherit; }
   background-color: var(--omd-selection-bg);
   border-radius: 2px;
 }
-/* tightSelection suppresses native ::selection inside .cm-line (its layer is
-   the only painter there), but block-widget DOM (tables, code blocks) sits
-   outside .cm-line and keeps native selection painting — theme it too, and
-   outrank the vendored `.cm-content :focus ::selection → Highlight
-   !important` rule so focused cell editors never paint native blue. */
 .editor-host .omd-block ::selection {
   background-color: var(--omd-selection-bg);
 }
@@ -193,42 +156,20 @@ button, input, select, textarea { font-family: inherit; }
 .editor-host .cm-editor .cm-content :focus::selection {
   background-color: var(--omd-selection-bg) !important;
 }
-/* The caret is tightSelection's overlay — border-left boxes inside
-   .cm-cursorLayer — while .cm-content/.cm-line keep caret-color transparent
-   (hideNativeSelection). The base theme hardcodes a 1.2px black border; its
-   &dark #ddd variant never applies (no {dark: true} theme), so dark mode must
-   restyle it or the caret vanishes on #1e1e1e. 2px with a matching -1px
-   margin keeps the bar centered on the caret position (base: 1.2px/-0.6px).
-   Unfocused editors keep the base theme's hidden caret, matching VS Code /
-   Typora. */
 .editor-host .cm-editor .cm-cursor,
 .editor-host .cm-editor .cm-dropCursor {
   border-left: 2px solid var(--omd-cursor);
   margin-left: -1px;
 }
-/* Native carets tightSelection cannot draw: focusable editors nested in
-   .cm-content (the math popup's CodeMirror, the code-title input). The
-   vendored rule restores caret-color: initial on :focus (browser auto →
-   near-invisible in dark mode); route them through the same token. These
-   editors draw native carets today — if one ever adopts overlay cursors,
-   exclude its .cm-content here or the caret will double-paint. */
 .editor-host .cm-editor .cm-content :focus {
   caret-color: var(--omd-cursor) !important;
 }
-/* 六级单调递减（Typora github 主题同构）：px 换算 27/22.5/18.8/16.9/15/13.1。
-h4 不取 Typora 的 1em —— 源编辑器里整行加粗的正文会与 1em 的 h4 撞脸，1.125em 独立成档。
-h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。 */
 .editor-host .omd-h1 { font-size: 1.8em;   font-weight: 700; }
 .editor-host .omd-h2 { font-size: 1.5em;   font-weight: 700; }
 .editor-host .omd-h3 { font-size: 1.25em;  font-weight: 700; }
 .editor-host .omd-h4 { font-size: 1.125em; font-weight: 700; }
 .editor-host .omd-h5 { font-size: 1em;     font-weight: 700; }
 .editor-host .omd-h6 { font-size: 0.875em; font-weight: 700; color: var(--omd-quote); }
-/* 光标所在标题行的级别徽标（折叠的 `#` 唯一替代线索）：overlay 定位零宽，
-不推动正文 —— 行宽不抖动是路线 A 的核心不变量。仅编辑态可见，阅读态零噪音。
-锚定：伪元素挂在行首 left:0，向左平移进 .cm-content 的 24px 左内边距（gap 8px
-+ "H2" ≈ 14px，任何列宽不越 scroller 裁剪）；top:50% 垂直居中，H1~H6 行框
-高低差异下都不贴顶。 */
 .editor-host .omd-h-active { position: relative; }
 .editor-host .omd-h-active::before {
   content: "H" attr(data-omd-h);
@@ -256,8 +197,8 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-footnote-def { font-size: 0.9em; color: var(--omd-quote); }
 .editor-host .omd-highlight { background: rgba(255, 229, 100, 0.55); }
 .editor-host .omd-u { text-decoration: underline; }
-/* 固定 `<kbd>` 键帽：Live Preview 的 omd-kbd 标记（无元素的 span）与 cell 投影里的
-   真实 <kbd> 元素共用同一套外观。只声明视觉，不改源。 */
+.editor-host .omd-sub { font-size: 0.75em; vertical-align: sub; line-height: 0; }
+.editor-host .omd-sup { font-size: 0.75em; vertical-align: super; line-height: 0; }
 .editor-host .omd-kbd,
 .editor-host .omd-table kbd {
   font-family: var(--omd-font-family-mono);
@@ -346,9 +287,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
     transparent calc(var(--omd-bq-bar) + 3em + 3px));
 }
 
-/* 引用条只存在于 background-image 上：每个深度把渐变登记为 --omd-bq-image，
-   再由本条规则统一画上；自身带不透明背景的元素（代码块/编辑态 chrome）在下方
-   显式重画同一条渐变 —— 否则 background 简写会清掉它，引用条在代码块处断开。 */
 .editor-host .omd-blockquote,
 .editor-host .omd-blockquote-1,
 .editor-host .omd-blockquote-2,
@@ -374,25 +312,13 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-list-mark { color: var(--omd-link); }
 .editor-host .omd-ordered-mark { color: var(--omd-link); }
 .editor-host .omd-codeblock { font-family: var(--omd-font-family, ui-monospace, monospace); background-color: var(--omd-code-bg); }
-/* Nested list indent, unbounded: the engine writes the semantic depth as
-   `--omd-list-depth` on one stable class, the width is derived here (no class
-   per depth). Padding shifts the whole line, negative text-indent pulls the
-   first line back so wrapped lines align to the text. */
 .editor-host .omd-li,
 .editor-host .omd-quote-in-li { --omd-li-pad: calc(var(--omd-list-depth) * 1.2em); }
 .editor-host .omd-li { --omd-li-hang: -1.2em; }
 .editor-host .omd-quote-in-li { --omd-bq-bar: var(--omd-li-pad); --omd-li-hang: 0; }
 .editor-host .omd-block.omd-li { --omd-li-hang: 0; }
 
-/* M2 block widgets
-   CodeMirror's height map does not include vertical margins on block
-   decorations. Keep whitespace inside the measured widget DOM. */
 .editor-host .omd-block { position: relative; padding: 0.5em 0; }
-/* A selection that fully covers a rendered block keeps the widget mounted (see
-   `blockSelectionOverlay.ts`) and has to read as selected. The widget paints its
-   own opaque backgrounds, so the tint replaces them instead of being painted
-   above the widget: an overlay layer would cover the code/table glyphs and leave
-   correct source text behind a blank-looking block. */
 .editor-host .omd-block.omd-block-covered,
 .editor-host .omd-block.omd-block-covered .omd-code-header,
 .editor-host .omd-block.omd-block-covered .omd-table th,
@@ -401,8 +327,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-block.omd-block-covered .omd-mermaid-loading {
   background-color: var(--omd-selection-bg, #d7d4f0);
 }
-/* Shiki writes the code background inline, and dark mode re-declares it with
-   !important on every token, so the covered tint must outrank both. */
 .editor-host .omd-block.omd-block-covered .omd-code-lines .shiki,
 .editor-host .omd-block.omd-block-covered .omd-code-lines .shiki span {
   background-color: var(--omd-selection-bg, #d7d4f0) !important;
@@ -412,8 +336,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   border: none; background: transparent; color: var(--omd-muted); cursor: pointer;
   font-size: 12px; opacity: 0; transition: opacity 0.15s;
 }
-/* 内联 SVG 图标（engine decorations/icons.ts）：1em 跟随宿主 font-size，
-   currentColor 描边自动适配主题；基线对齐用于错误块等文本流场景。 */
 .editor-host svg.omd-icon {
   display: inline-block;
   vertical-align: -0.125em;
@@ -439,12 +361,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   max-width: 100%;
   padding: 0.8em 0;
 }
-/* 源码态表格：等宽 + 底色 + 左边线。不用 padding（会改变行内起始位置），
-   左边线也不能用 border-left：边框参与布局，2px 会把整张网格（连同光标）推到
-   正文右侧 2px。改用 inset 阴影画同一根竖条 —— 只画、不占布局。
-   底色只能用 background-color：源码态表格行在引用里同时带 omd-blockquote 类，
-   而引用条只画在 background-image 上（见上方 .omd-blockquote 规则）——
-   background 简写会把它一并重置成 none，引用内每行表格的竖条都会断开。 */
 .editor-host .omd-table-src {
   font-family: var(--omd-font-family-mono);
   font-variant-ligatures: none;
@@ -467,10 +383,7 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   font-size: 0.93em;
   line-height: 1.6;
 }
-/* Keep sibling columns still while the active cell's text grows. */
 .editor-host .omd-table.omd-table-editing table { table-layout: fixed; }
-/* `anywhere` lowers min-content so auto table layout splits ordinary words;
-   `break-word` keeps words intact while still breaking one that exceeds a full line. */
 .editor-host .omd-table th, .editor-host .omd-table td {
   border: 1px solid var(--omd-border);
   padding: 6px 8px;
@@ -480,7 +393,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   white-space: normal;
   min-width: 0;
 }
-/* Keep empty cells and appended blank rows at one full line height so they stay easy to see and click. */
 .editor-host .omd-table th:empty::after,
 .editor-host .omd-table td:empty::after {
   content: "\200b";
@@ -492,10 +404,7 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   background: var(--omd-chrome);
   font-weight: 600;
   color: var(--omd-fg);
-  /* Keep short CJK headers on a single line instead of breaking between characters. */
   word-break: keep-all;
-  /* 长表格滚动浏览时表头固定在顶端，分辨率列含义不丢。
-     inset 阴影替代被 border-collapse 合并的下边框，避免粘附滚动时下边框闪烁。 */
   position: sticky;
   top: 0;
   z-index: 2;
@@ -513,7 +422,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   text-decoration: underline;
   overflow-wrap: anywhere;
 }
-/* Block-level markdown inside cells: lists, quotes, fenced code */
 .editor-host .omd-table ul, .editor-host .omd-table ol { margin: 0.2em 0; padding-left: 1.4em; }
 .editor-host .omd-table li { margin: 0; }
 .editor-host .omd-table blockquote {
@@ -532,14 +440,11 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   border-radius: 4px; background: var(--omd-chrome); color: var(--omd-muted);
   cursor: pointer;
 }
-/* 工具栏按钮的「当前活动状态」高亮：当前列的实际对齐方式下，对齐按钮描边加深。
-   active state 跟随表头单元格 / 编辑格的实际 alignment，与引擎输出语义同步。 */
 .editor-host .omd-table-toolbar button.omd-table-tool-active {
   color: var(--omd-fg);
   border-color: var(--omd-link);
   background: color-mix(in srgb, var(--omd-link) 12%, transparent);
 }
-/* Synthetic ragged cells (no source slot) read as inert placeholders. */
 .editor-host .omd-table td.omd-table-cell-missing {
   color: var(--omd-muted);
   background: color-mix(in srgb, var(--omd-chrome) 60%, transparent);
@@ -557,8 +462,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   color: inherit;
   background: inherit;
 }
-/* Empty span. A 1px border and a matching negative margin draw the bar
-   without advancing the following text. */
 .editor-host .omd-table .omd-table-caret {
   display: inline-block;
   width: 0;
@@ -572,21 +475,16 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 @keyframes omd-table-caret-blink {
   50% { opacity: 0; }
 }
-/* Unavailable structural actions: keep layout, communicate inertness. */
 .editor-host .omd-table-toolbar button:disabled {
   color: var(--omd-muted);
   opacity: 0.45;
   cursor: default;
 }
-/* 源码态表格浮层工具栏（引擎 tableSourceToolbar）：表格聚焦时整表以源码网格呈现、
-   没有块 widget，上面那套住在 widget 里的工具栏此时不可达。定位由引擎按
-   coordsAtPos 写成行内 top/left，这里只管外观。 */
 .editor-host .omd-table-toolbar-floating {
   position: absolute; display: flex; gap: 2px; z-index: 6;
   padding: 2px; border-radius: 6px;
   background: var(--omd-chrome); border: 1px solid var(--omd-border);
 }
-/* `display: flex` 会盖掉 UA 的 [hidden] 规则，显式补回：引擎靠 dom.hidden 收起浮层。 */
 .editor-host .omd-table-toolbar-floating[hidden] { display: none; }
 .editor-host .omd-table-toolbar-floating button {
   display: flex; align-items: center;
@@ -613,7 +511,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   margin: 0; padding: 6px 12px 10px 10px; border-radius: 0 0 12px 12px;
   font-family: var(--omd-font-family, ui-monospace, monospace);
   font-size: 0.9em; line-height: 1.45; overflow-x: auto; background: transparent;
-  /* 细滚动条：WKWebView 走 webkit 伪元素，Firefox 语义属性兜底 */
   scrollbar-width: thin;
   scrollbar-color: var(--omd-border) transparent;
 }
@@ -662,7 +559,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   background: var(--omd-code-block-bg);
   padding: 0;
   overflow: visible;
-  /* 阴影/圆角不占布局（块 widget 铁律：垂直 margin 会漂出 CM 高度图） */
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.06);
 }
 .editor-host .omd-code-header {
@@ -674,9 +570,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   border-radius: 12px 12px 0 0;
   background: var(--omd-chrome);
 }
-/* 代码块与编辑态 chrome 自带不透明底色（.omd-code / .omd-code-header 用
-   background 简写），引用条必须显式重画；chrome 的 padding 简写同样要补回引用
-   缩进，否则标题与下方代码内容左边缘错位。 */
 .editor-host .omd-code.omd-blockquote,
 .editor-host .omd-code.omd-blockquote-1,
 .editor-host .omd-code.omd-blockquote-2,
@@ -791,10 +684,9 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   color: var(--omd-muted);
   cursor: pointer;
   line-height: 1;
-  font-size: 14px;   /* 图标为 1em：钉住原手绘 SVG 的 14px 视觉尺寸 */
+  font-size: 14px;
   padding: 2px 6px;
   border-radius: 4px;
-  /* 默认隐藏、hover/focus 显现（header 本体常驻，见布局守护测试） */
   opacity: 0;
   transition: opacity 0.15s;
 }
@@ -808,9 +700,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   counter-reset: omd-code-line;
 }
 
-/* 编辑态代码块（光标在块内，blocks.ts styleEditingCodeblock）：chrome 常驻在
-   开头围栏行、内容行拼出与渲染态一致的圆角容器、CSS counter 行号。行内一律
-   无 margin（行高属于 CM 布局）。 */
 .editor-host .cm-line .omd-code-header {
   display: flex;
   width: 100%;
@@ -857,9 +746,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   padding-left: 2.5em;
   line-height: 1.45;
 }
-/* Shiki 空行是 <span class="line"></span>：display:block 的空元素高度为 0，
-   空行整行消失。零宽空格撑出行框（line-height 生效），行号 ::before 也随之
-   归位。漂移守护：blockWidgetLayout.test.ts 断言本规则存在。 */
 .editor-host .omd-code-lines .line:empty::after {
   content: "\200B";
 }
@@ -879,18 +765,16 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 }
 .editor-host .omd-math { overflow-x: auto; padding: 4px 0; cursor: pointer; }
 .editor-host .omd-block.omd-math:hover { background: var(--omd-code-bg); border-radius: 6px; }
-/* 列表深度落在块 widget 自己身上（引擎 applyBlockEmbed 写在 widget 根），而这些
-   合写规则（.omd-block / .omd-math / .omd-table / .omd-code 都是后写的同权重声明）
-   会把左侧 padding 清零，深度缩进因此从来没生效。下面的规则在合写之后按更高特异性
-   重新声明左侧：深度 N 的块整体位移 N * 1.2em，且只位移一次，垂直 padding 不动。 */
 .editor-host .omd-block.omd-li,
 .editor-host .omd-block.omd-quote-in-li {
   padding-left: calc(var(--omd-bq-pad, 0px) + var(--omd-li-pad, 0px));
 }
-/* 代码块的 wrapper 独占那一次列表偏移（边框盒连同 header/body 一起位移），
-   所以它里面的 header 不能再加一次。引用缩进仍留在 header 上 —— 不透明的 chrome
-   底色是它自己画的，引用条也得由它重画；这条 header 的边框盒已经跟着 wrapper 的
-   缩进走了，渐变必须从自己左边（--omd-bq-bar: 0）起画，否则条会落到第二个偏移上。 */
+.editor-host .omd-block.omd-blockquote:not(.omd-code) {
+  padding-left: calc(var(--omd-bq-pad, 0px) + var(--omd-li-pad, 0px));
+}
+.editor-host .omd-code.omd-blockquote > .omd-code-body {
+  padding-left: var(--omd-bq-pad, 0px);
+}
 .editor-host .omd-block.omd-code.omd-li,
 .editor-host .omd-block.omd-code.omd-quote-in-li {
   padding-left: var(--omd-li-pad, 0px);
@@ -898,8 +782,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .editor-host .omd-code > .omd-code-header { --omd-bq-bar: 0px; }
 .editor-host .omd-code-header.omd-li,
 .editor-host .omd-code-header.omd-quote-in-li { --omd-li-hang: 0; }
-/* 编辑态 chrome 是独立块 widget（没有 .omd-code wrapper，直接挂在 .cm-content 下），
-   整段缩进由它自己承担：列表偏移 + 引用缩进 + 10px 基准内缩。 */
 .editor-host .cm-content > .omd-code-header.omd-li,
 .editor-host .cm-content > .omd-code-header.omd-quote-in-li {
   padding-left: calc(var(--omd-bq-pad, 0px) + var(--omd-li-pad, 0px) + 10px);
@@ -914,8 +796,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   overflow-x: auto;
   text-align: center;
 }
-/* Inline Mermaid figure card: bordered surface with breathing room while keeping
-   horizontal scroll on `.omd-block-body` and zero vertical margin on `.omd-block`. */
 .editor-host .omd-mermaid .omd-block-body[data-omd-render="svg"] {
   border: 1px solid var(--omd-border);
   border-radius: 10px;
@@ -923,9 +803,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   padding: 20px 16px;
   box-sizing: border-box;
 }
-/* Render Mermaid diagrams at their intrinsic width so wide flowcharts and Gantt
-   charts scroll horizontally instead of downscaling labels into illegibility.
-   Narrow diagrams remain centered via text-align: center on .omd-block-body. */
 .editor-host .omd-mermaid .omd-block-body > svg {
   max-width: none;
   height: auto;
@@ -996,8 +873,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   border-radius: 999px;
   background: var(--omd-border);
 }
-/* Hide the outer floating `</>` button when a Mermaid diagram renders its own
-   figure toolbar or an empty/error state card renders an inline Edit source button. */
 .editor-host .omd-mermaid.omd-mermaid-has-state-action > .omd-block-edit,
 .editor-host .omd-mermaid.omd-mermaid-toolbar-open > .omd-block-edit {
   display: none;
@@ -1087,8 +962,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   max-height: 240px;
 }
 .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; background: var(--omd-bg); color: var(--omd-fg); }
-/* Error boundary (Task 7): a render failure replaces the whole shell, so the
-   recovery surface owns the viewport instead of floating over a broken layout. */
 .omd-error-boundary {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 12px; height: 100vh; padding: 24px; text-align: center;
@@ -1097,7 +970,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .omd-error-boundary p { margin: 0; }
 .omd-error-boundary-actions { display: flex; gap: 8px; }
 .omd-error-boundary button { font: inherit; padding: 6px 12px; cursor: pointer; }
-/* Top bar: unified single-row tab bar */
 .topbar {
   display: flex;
   flex-direction: row;
@@ -1143,8 +1015,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   height: 16px;
   background: var(--omd-border);
 }
-/* Holds the scrollable tab strip plus the always-visible `+` button; the wrap
-   carries the outer layout role (flex:1, drag region) for the top bar. */
 .topbar-tabs-wrap {
   display: flex;
   align-items: center;
@@ -1155,7 +1025,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   -webkit-app-region: drag;
 }
 .topbar-tabs {
-  /* Anchor for the absolutely positioned tablist owner below. */
   position: relative;
   display: flex;
   align-items: center;
@@ -1170,10 +1039,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .topbar-tabs::-webkit-scrollbar {
   display: none;
 }
-/* Empty layout-free tablist owner: it claims the tab buttons through
-   `aria-owns`, so the sibling close controls never sit directly inside
-   `role="tablist"`. Absolute so it adds no flex item, line box, or scroll
-   width to the strip. */
 .topbar-tablist-owner {
   position: absolute;
   inset: 0;
@@ -1187,8 +1052,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   color: var(--omd-muted);
   font-weight: 700;
 }
-/* In-app menubar (Windows/Linux): horizontal top-level row above the topbar,
-   one dropdown panel per menu. The row doubles as a drag region; items opt out. */
 .app-menubar {
   display: flex;
   flex-direction: row;
@@ -1281,8 +1144,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   margin: 4px 12px;
   background: var(--omd-border);
 }
-/* About dialog (in-app Help menu; macOS uses the native app menu). The
-   dialog box itself reuses the settings surface, narrowed to a compact card. */
 .about-dialog {
   width: min(360px, 90vw);
   max-height: 85vh;
@@ -1356,7 +1217,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .about-close-btn:hover {
   background: var(--omd-border);
 }
-/* Outline toggle strip — always-visible column between sidebar-secondary and editor */
 .outline-toggle-strip {
   width: 28px;
   flex-shrink: 0;
@@ -1382,7 +1242,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 }
 .outline-toggle-btn.is-active { background: var(--omd-row-hover); color: var(--omd-fg); }
 
-/* Hover popover for quick outline inspection */
 .outline-hover-popover {
   position: absolute;
   top: 8px;
@@ -1431,7 +1290,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
     transform: translateY(0);
   }
 }
-/* Status bar: bottom bar with preferences + path on the left, stats + mode on the right */
 .statusbar {
   display: flex;
   align-items: center;
@@ -1667,7 +1525,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   margin-left: 4px; color: var(--omd-fg); font-weight: 700;
 }
 .normalization-banner {
-  /* WCAG 2.2 SC 2.5.8 Target Size (Minimum). */
   --min-target: 24px;
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
   padding: 8px 12px; font-size: 13px; line-height: 1.4;
@@ -1675,7 +1532,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   border-bottom: 1px solid var(--omd-border);
   border-left: 3px solid var(--omd-link);
 }
-/* The live region stays mounted with no notice, so it must take no space. */
 .normalization-banner.is-idle { padding: 0; background: none; border: 0; }
 .normalization-banner-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .normalization-banner-action {
@@ -1707,7 +1563,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
 .export-progress-cancel:hover { background: var(--omd-chrome); }
 .export-progress-cancel:focus-visible { outline: 2px solid var(--omd-link); outline-offset: 1px; }
 .update-banner {
-  /* WCAG 2.2 SC 2.5.8 Target Size (Minimum). */
   --min-target: 24px;
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
   padding: 8px 12px; font-size: 13px; line-height: 1.4;
@@ -1751,7 +1606,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   outline: 2px solid var(--omd-link); outline-offset: 2px;
 }
 .update-banner-notes {
-  /* Remote release notes are plain text: preserve whitespace while React escapes content. */
   flex-basis: 100%; margin: 0;
   max-height: 96px; overflow-y: auto;
   white-space: pre-wrap; word-break: break-word;
@@ -1827,7 +1681,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
     transition: none;
   }
 }
-/* Opening overlay (Spec 05b): above editor chrome, below stacked modals. */
 .opening-overlay {
   position: fixed; inset: 0; z-index: 90;
   display: flex; align-items: center; justify-content: center;
@@ -1858,10 +1711,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   outline: 2px solid var(--omd-link); outline-offset: 2px;
 }
 @keyframes omd-spinner-spin { to { transform: rotate(360deg); } }
-/* Tabs (inside topbar). The slot owns the equal-width sizing and hosts the
-   close button as a sibling of the tab button (a control may not nest inside
-   another control). Fixed slot width keeps every close button at the same x so
-   tabs can be closed repeatedly without moving the pointer. */
 .tab-slot {
   position: relative;
   display: inline-flex;
@@ -1878,8 +1727,6 @@ h6 低于正文仍可读作标题：bold + 降饱和（Typora 同款手法）。
   gap: 6px;
   width: 100%;
   height: 26px;
-  /* Right padding reserves the strip where .tab-close overlays, so the title
-     and dirty dot never collide with it. */
   padding: 0 26px 0 8px;
   border-radius: 5px;
   border: 1px solid transparent;
@@ -1918,8 +1765,6 @@ html[data-theme="dark"] .tab-slot:hover .tab {
   opacity: 0.9;
 }
 .tab-title {
-  /* Takes the remaining slot width so the dirty dot and close button pin to
-     the tab's right edge instead of following the label length. */
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -1978,11 +1823,8 @@ html[data-theme="dark"] .tab-slot:hover .tab {
   background: var(--omd-border);
   color: var(--omd-fg);
 }
-/* Three-column workspace layout */
 .workspace-body { display: flex; flex: 1; min-height: 0; }
 .sidebar-primary {
-  /* Inline --omd-sidebar-width comes from App (drag resizer); the fallback
-     literal must stay equal to SIDEBAR_DEFAULT_WIDTH (drift-guarded). */
   width: var(--omd-sidebar-width, 230px); min-width: 0; overflow: auto;
   border-right: 1px solid var(--omd-border);
   background: var(--omd-chrome); font-size: 13px;
@@ -1993,10 +1835,6 @@ html[data-theme="dark"] .tab-slot:hover .tab {
   border-right-color: transparent;
   overflow: hidden;
 }
-/* Zero-layout-width overlay sash on the primary sidebar's right border.
-   Negative horizontal margins center the 6px pointer target over the border
-   without occupying layout space, preventing both a white seam between chrome
-   sidebars and a 4px gray overhang when the outline panel is collapsed. */
 .sidebar-resizer {
   flex: none;
   width: 6px;
@@ -2017,8 +1855,6 @@ html[data-theme="dark"] .tab-slot:hover .tab {
 .sidebar-resizer:focus-visible::after {
   background: var(--omd-link);
 }
-/* While dragging: no accidental text selection; the col-resize cursor follows
-   even outside the handle. */
 body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
 .sidebar-primary .filetree,
 .sidebar-primary .search-panel {
@@ -2031,10 +1867,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   pointer-events: none;
 }
 .sidebar-secondary {
-  /* Matches the file sidebar's default (SIDEBAR_DEFAULT_WIDTH = 230) so both
-     panels read as one consistent chrome column. The outline panel has no
-     drag resizer — fixed width, no --omd-sidebar-width binding (that var
-     tracks the primary sidebar's live drag width). */
   width: 230px; min-width: 0; overflow: auto;
   border-right: 1px solid var(--omd-border);
   background: var(--omd-chrome); font-size: 13px;
@@ -2045,7 +1877,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   border-right-color: transparent;
   overflow: hidden;
 }
-/* Fade content in late / out early so the width animation never shows squished text. */
 .sidebar-secondary .outline {
   transition: opacity 0.1s ease 0.1s;
 }
@@ -2065,7 +1896,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   width: 100%; height: 100%;
   display: flex; flex-direction: column; overflow: hidden;
 }
-/* The tree scrolls inside FileTree itself so it can virtualize by viewport. */
 .filetree-tree {
   flex: 1; min-height: 0; overflow: auto; position: relative;
 }
@@ -2181,9 +2011,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   outline: 2px solid var(--omd-link);
   outline-offset: 2px;
 }
-/* Unified sidebar row language (FileTree / Outline / Search): inset rounded
-   pills matching TopBar tabs, light neutral hover (--omd-row-hover), and soft
-   accent tint (--omd-row-active) with a 2px left accent bar for current items. */
 .filetree-item, .outline-item, .search-hit {
   position: relative;
   display: block;
@@ -2203,7 +2030,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .filetree-item {
   display: flex; align-items: center; gap: 6px; padding-right: 8px;
-  /* Fixed height so virtualization can derive row positions from ROW_HEIGHT. */
   height: 26px;
 }
 .search-hit:hover,
@@ -2216,13 +2042,10 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   outline: 2px solid var(--omd-link);
   outline-offset: -2px;
 }
-/* Tree cursor (folder click / newly created node): subtle neutral tint so it
-   never competes visually with the single active document highlight below. */
 .filetree-item.is-selected {
   background: var(--omd-row-hover);
   color: var(--omd-fg);
 }
-/* Active document open in the editor: sole primary accent highlight. */
 .filetree-item.is-active {
   background: var(--omd-row-active);
   color: var(--omd-fg);
@@ -2241,8 +2064,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .filetree-item svg { flex: none; color: var(--omd-muted); transition: color 0.1s ease; }
 .filetree-item.is-active svg { color: var(--omd-fg); }
-/* CSS-only vertical indent guides: repeating 1px hairlines spaced by
-   DEPTH_INDENT (14px), aligned with each ancestor's chevron center. */
 .filetree-guides {
   position: absolute;
   top: 0;
@@ -2270,8 +2091,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   flex: none;
   margin-left: auto;
 }
-/* Single-line names: min-width 0 lets the flex child shrink so the ellipsis
-   tracks the sidebar's live width (resize / window changes) with no JS. */
 .filetree-name {
   flex: 1 1 auto; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2286,8 +2105,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .filetree-edit-input[aria-invalid="true"] { border-color: var(--omd-error-fg); }
 .filetree-edit-input[readonly] { opacity: 0.7; }
-/* Feedback must not change the virtual row height; blur and scrolling never
-   submit implicitly. */
 .filetree-edit-feedback {
   position: sticky; bottom: 0; z-index: 2;
   padding: 6px 10px; background: var(--omd-panel-bg);
@@ -2296,8 +2113,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .filetree-edit-feedback:empty { display: none; }
 .filetree-edit-feedback.is-error { color: var(--omd-error-fg); }
-/* File-tree context menu: shares surface, border, radius, and hover language
-   with AppMenu while staying portalled for fixed viewport clamping. */
 .filetree-menu {
   position: fixed;
   z-index: 60;
@@ -2420,8 +2235,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .omd-history ul { overflow-y: auto; }
-/* Two distinct restore intents per snapshot: the row opens a copy in a new tab,
-   the trailing button replaces the file tab's buffer in place. */
 .omd-history-row { display: flex; align-items: center; gap: 6px; }
 .omd-history-row .version-history-item { flex: 1 1 auto; width: auto; }
 .omd-history-restore-btn {
@@ -2439,31 +2252,14 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   color: var(--omd-fg); background: var(--omd-bg);
   border: 1px solid var(--omd-muted); border-radius: 4px;
 }
-/* CodeMirror's base theme paints .cm-activeLine a stock blue that belongs to
-   no palette here, and because it is a line decoration it tints a whole
-   soft-wrapped paragraph or an entire rendered block. Neutralize the paint but
-   keep the decoration: focus mode below dims every line that lacks the class.
-   Needs three classes to out-specify the base theme, which CodeMirror injects
-   into the head after this sheet. The follow-up rule repaints code-block lines:
-   without it the caret line loses the omd-codeblock background and the block
-   reads as if the caret sat outside it. */
 .editor-host .cm-content .cm-activeLine { background: transparent; }
 .editor-host .cm-content .cm-line.omd-codeblock.cm-activeLine { background-color: var(--omd-code-bg); }
-/* 源码态表格同理，而且更致命：源码态要求光标就在表格里，所以缺了这条规则，
-   光标那一行永远丢掉网格底色。这里用 background-color 而非简写，紧挨着的
-   .omd-blockquote.cm-activeLine 规则画的引用条因此不会被清掉（同为 0,5,0，
-   它在后，background-image 照常生效）。 */
 .editor-host .cm-content .cm-line.omd-table-src.cm-activeLine { background-color: var(--omd-code-bg); }
-/* 但 .cm-activeLine 与 .cm-line.omd-codeblock.cm-activeLine（以及 CodeMirror
-   基础主题的 activeLine）都用 background 简写，会把 background-image 一起清成
-   none —— 光标停在引用段落上时，那一行的引用竖条会缺一节。引用条必须在本规则
-   里按同样的高优先级重画。 */
 .editor-host .cm-content .cm-line.omd-blockquote.cm-activeLine {
   background-image: var(--omd-bq-image);
 }
 html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
 
-/* Modal / Settings dialog */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -2489,7 +2285,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
   flex-direction: column;
   overflow: hidden;
 }
-/* Version history reuses the settings box but keeps its own compact height. */
 .version-history-modal {
   width: min(520px, 92vw);
   height: auto;
@@ -2686,7 +2481,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
 .settings-row select:focus {
   border-color: var(--omd-link);
 }
-/* Toggle switch backed by a native checkbox for full label/keyboard semantics. */
 .settings-switch {
   appearance: none;
   -webkit-appearance: none;
@@ -2728,7 +2522,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
   opacity: 0.45;
   cursor: not-allowed;
 }
-/* Segmented control for 2-3 option fields. */
 .settings-segmented {
   display: inline-flex;
   padding: 2px;
@@ -2763,7 +2556,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
-/* 3-card visual theme selector (Follow System / Light / Dark). */
 .settings-theme-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2885,7 +2677,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
   color: var(--omd-btn-primary-fg);
   flex-shrink: 0;
 }
-/* Compact 2x2 grid for PDF page margins. */
 .settings-margin-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2907,7 +2698,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
   line-height: 1.45;
   color: var(--omd-muted);
 }
-/* Neutral status banner for non-error logging states (off, pending restart). */
 .settings-info-box {
   display: flex;
   flex-direction: column;
@@ -2927,9 +2717,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
   color: var(--omd-muted);
   line-height: 1.45;
 }
-/* Degradation row. Uses the shared error palette (light and dark) rather than a
-   new variable: a degraded log directory is a real failure the user is being
-   asked to fix. */
 .settings-warning {
   display: flex;
   flex-direction: column;
@@ -2958,7 +2745,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
   font-variant-numeric: tabular-nums;
   color: var(--omd-muted);
 }
-/* Font Family picker (Typora-style trigger + popover) */
 .font-picker {
   position: relative;
 }
@@ -3075,9 +2861,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
 .settings-btn-primary:hover {
   opacity: 0.9;
 }
-/* Logging panel: one row holding an optional "restart now" button next to the
-   two outbound links (guide + issue form). Wraps rather than overflowing: the
-   zh labels are longer than the en ones. */
 .settings-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3357,10 +3140,6 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
   outline: 1px solid var(--omd-search-active-outline);
 }
 
-/* react-toastify (spec 2026-08-20). The container keeps the library's "light"
-   theme class; both data-themes remap its --toastify-* vars onto omd tokens,
-   so the app's manual theme toggle drives toast colors and cascade order
-   against ReactToastify.css never matters for these. */
 html[data-theme="light"],
 html[data-theme="dark"] {
   --toastify-color-light: var(--omd-panel-bg);
@@ -3374,7 +3153,6 @@ html[data-theme="dark"] {
   line-height: 1.4;
   border: 1px solid var(--omd-border);
 }
-/* Banner-style left accent per toast type. */
 .Toastify__toast--success { border-left: 3px solid var(--toastify-color-success); }
 .Toastify__toast--error { border-left: 3px solid var(--omd-error-fg); }
 .Toastify__close-button--light {
@@ -3382,13 +3160,11 @@ html[data-theme="dark"] {
   opacity: 0.6;
 }
 
-/* Math block popup editor (engine emits omd-math-popup hosting an inner CodeMirror) */
 .editor-host .omd-math-popup {
   margin-top: 6px; padding: 6px;
   border: 1px solid var(--omd-border); border-radius: 10px;
   background: var(--omd-panel-bg);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08), 0 12px 32px rgba(0, 0, 0, 0.14);
-  /* 只动 transform/opacity：合成器动画不影响布局，不与 CM 高度测量竞争 */
   animation: omd-math-pop-in 0.16s ease-out;
 }
 @keyframes omd-math-pop-in {
@@ -3398,11 +3174,10 @@ html[data-theme="dark"] {
   .editor-host .omd-math-popup { animation: none; }
 }
 .editor-host .omd-math-editor {
-  /* 跟随用户选择的编辑器字体（settings 字体选择器写 --omd-font-family） */
   font-family: var(--omd-font-family, ui-monospace, monospace);
 }
 .editor-host .omd-math-popup .cm-editor {
-  max-height: 12em;   /* 内容少时随内容长高，超过上限出滚动条 */
+  max-height: 12em;
   border-radius: 6px;
   background: var(--omd-code-bg);
   font-size: 0.9em;
@@ -3422,7 +3197,6 @@ html[data-theme="dark"] {
 }
 .editor-host .omd-math-popup .cm-scroller::-webkit-scrollbar-track { background: transparent; }
 
-/* Full-screen Image & Mermaid Lightbox (zoom / pan) */
 dialog.media-lightbox {
   margin: 0;
   padding: 0;
@@ -3580,8 +3354,6 @@ dialog.media-lightbox::backdrop {
   background: var(--omd-lightbox-hint-bg);
   border-top: 1px solid var(--omd-lightbox-bar-border);
 }
-/* Full-screen Mermaid zoom mode: seamless theme canvas with a compact 4-icon
-   control bar anchored at the bottom-right corner. */
 dialog.media-lightbox.media-lightbox--mermaid {
   background: var(--omd-bg);
   color: var(--omd-fg);
@@ -3620,8 +3392,6 @@ dialog.media-lightbox.media-lightbox--mermaid .media-lightbox-btn:focus-visible 
   outline: 2px solid var(--omd-link);
   outline-offset: 1px;
 }
-/* Placed after all lightbox base rules so equal-specificity reduced-motion
-   overrides win the cascade for buttons, images, dialog, and backdrop. */
 @media (prefers-reduced-motion: reduce) {
   dialog.media-lightbox[open],
   dialog.media-lightbox::backdrop,
