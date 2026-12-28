@@ -1,15 +1,7 @@
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
+import { ruleBodies } from "./stylesCss"
 
-const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
-
-function declarationBlock(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const matches = [...STYLES_CSS.matchAll(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "g"))]
-  if (matches.length === 0) throw new Error(`missing styles.css block for ${selector}`)
-  return matches.map(match => match[1]).join("\n")
-}
+const declarationBlock = (selector: string): string => ruleBodies(selector).join("\n")
 
 function propValue(block: string, property: string): string {
   const match = block.match(new RegExp(`${property}\\s*:\\s*([^;]+);`))

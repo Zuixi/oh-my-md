@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useRef, useSyncExternalStore, type CSSProperties } from "react"
 import type { OutlineItem } from "@omd/engine"
 import { outlineCurrentIndex } from "@omd/engine"
 import { useT } from "./i18n"
@@ -99,7 +99,8 @@ function OutlineListItems(props: {
         <button
           key={`${item.from}-${item.text}`}
           type="button"
-          className={`outline-item level-${item.level}${i === props.current ? " is-current" : ""}`}
+          className={`outline-item${i === props.current ? " is-current" : ""}`}
+          style={outlineLevelStyle(item.level)}
           aria-current={i === props.current ? "location" : undefined}
           onClick={() => props.onJump(props.mapOffset ? props.mapOffset(item.from) : item.from)}
         >
@@ -108,6 +109,12 @@ function OutlineListItems(props: {
       ))}
     </>
   )
+}
+
+type OutlineLevelStyle = CSSProperties & { readonly "--omd-outline-level": number }
+
+function outlineLevelStyle(level: number): OutlineLevelStyle {
+  return { "--omd-outline-level": level }
 }
 
 function SubscribedOutlineList(props: {

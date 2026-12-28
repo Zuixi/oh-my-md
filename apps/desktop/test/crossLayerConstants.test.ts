@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
+import { STYLES_CSS, topLevelBlock } from "./stylesCss"
 import {
   ASSETS_DIR_NAME,
   AUTHOR_NAME,
@@ -95,15 +96,7 @@ const EXPORT_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/export.rs")
 const EXPORT_HOST_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/export_host.rs"), "utf8")
 const MERMAID_CACHE_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/mermaid_cache.rs"), "utf8")
 const ASSET_PROTOCOL_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/asset_protocol.rs"), "utf8")
-const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
-  .replace(/\r\n/g, "\n")
-
-function themeBlock(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const match = new RegExp(`(?:^|\\n)${escaped}[ \\t]*\\{([\\s\\S]*?)\\n\\}`).exec(STYLES_CSS)
-  if (!match) throw new Error(`missing styles.css block for ${selector}`)
-  return match[1]
-}
+const themeBlock = topLevelBlock
 
 function rustConstNumber(source: string, name: string): number {
   // `u32` is here for LOG_FRONTEND_BUDGET_PER_SEC; the `*`-factor arithmetic

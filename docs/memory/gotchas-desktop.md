@@ -835,3 +835,15 @@ Keep `.editor-host .omd-table th, .editor-host .omd-table td` on `overflow-wrap:
 ## Reloaded webviews must re-establish Rust grants (2026-12)
 
 `WindowEvent::Destroyed` never fires on a webview reload (ErrorBoundary reload/crash recovery), so per-window Rust grants survived while the renderer booted fresh, and opening a standalone file under stale roots failed with "workspace directory was not authorized by user selection". Rust's `Builder::on_page_load` (`page_load.rs`) exempts the first `Started` per editor label (setup/CLI grants survive) and resets later loads' transient state without tombstoning: auth grants, asset tokens, watcher sets (no closed tombstone), searches, paste batches, menu state, and update slots. The renderer never widens a workspace on its own: implicit reveal commits only a `granted` folder from `allow_workspace_dir` and treats `notPromotable` as "stay standalone".
+
+## Unstyled CSS inputs fail silently (2026-12, #130)
+
+The outline emitted `outline-item level-${item.level}` for every heading, but `styles.css` only styled `.level-2`..`.level-4` (the ladder grew by hand from the prototype's two levels). H5/H6 matched no rule and fell back to the base `padding-left: 8px` — the H1 inset — in both the docked panel and the hover peek. Nothing threw: TypeScript cannot see CSS, happy-dom component tests do not load `styles.css`, and every outline fixture used only H1/H2.
+
+The same class of silent fallback showed up twice more while adding gates: `--omd-accent` was read with a `var()` fallback but never declared anywhere, and two theme-independent tokens sat only in the light palette block.
+
+Rules:
+
+- Ordinal depth crosses into CSS as one semantic custom property (`--omd-outline-level`, `--omd-list-depth`); one `calc()` derives the indent and `clamp()` bounds closed ranges. Never add a class per value.
+- `test/themeTokens.test.ts` fails on a token declared in only one theme block and on a `var(--omd-*)` read with neither a declaration nor a runtime writer; runtime writers are derived from source writes (`setProperty`, inline style objects/templates), never from comments or a hand-kept allowlist.
+- Test every value of a closed Markdown domain (H1–H6) on every surface that renders it, with real-browser geometry (`e2e/outline-indent.spec.ts`): happy-dom cannot resolve `clamp()` over a custom property.

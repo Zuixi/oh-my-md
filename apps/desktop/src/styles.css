@@ -3,6 +3,8 @@
      wins cleanly in both light and dark themes. Text measure excludes the 2 × 24px
      inline padding; must match CONTENT_MEASURE in constants.ts. */
   --omd-content-width: clamp(54em, 76%, 76em);
+  --omd-ui-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --omd-tool-btn-size: 26px;
 }
 :root,
 html[data-theme="light"] {
@@ -16,9 +18,6 @@ html[data-theme="light"] {
   --omd-link: #0969da;
   --omd-code-bg: rgba(0, 0, 0, 0.04);
   --omd-code-block-bg: #f8f8f8;
-  /* System UI sans-serif for app chrome (sidebar, tabs, status bar, dialogs),
-     kept decoupled from the user-configurable editor font (--omd-font-family). */
-  --omd-ui-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   /* 真等宽（不跟随用户选择的编辑器字体 --omd-font-family）：表格源码网格要
      靠等宽让管道符纵向对齐。 */
   --omd-font-family-mono: ui-monospace, Menlo, Monaco, "Cascadia Mono", Consolas, monospace;
@@ -48,9 +47,6 @@ html[data-theme="light"] {
   --omd-cursor: #1a1a1a;
   --omd-selection-bg: #d7d4f0;
   --omd-selection-bg-unfocused: #d9d9d9;
-  /* Shared size for icon tool buttons (sidebar toggle, outline toggle, panel
-     collapse/close) so panel chrome stays uniform. */
-  --omd-tool-btn-size: 26px;
   /* Full-screen media lightbox: a dark scrim in both themes, so both blocks
      carry the same values; the tokens exist so no rule hardcodes them again. */
   --omd-lightbox-fg: #f3f4f6;
@@ -61,6 +57,7 @@ html[data-theme="light"] {
   --omd-lightbox-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   --omd-lightbox-hint-fg: rgba(243, 244, 246, 0.8);
   --omd-lightbox-hint-bg: rgba(20, 22, 28, 0.72);
+  --omd-lightbox-focus: #60a5fa;
   /* Primary action button foreground: white on the light-theme link blue. */
   --omd-btn-primary-fg: #ffffff;
   /* Sidebar row states, tree indent guides, and search highlight tokens. */
@@ -117,6 +114,7 @@ html[data-theme="dark"] {
   --omd-lightbox-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   --omd-lightbox-hint-fg: rgba(243, 244, 246, 0.8);
   --omd-lightbox-hint-bg: rgba(20, 22, 28, 0.72);
+  --omd-lightbox-focus: #60a5fa;
   /* The dark link token is a light blue, so primary buttons need dark text to
      clear 4.5:1 (white on it is only ~2.9:1). */
   --omd-btn-primary-fg: #111111;
@@ -2355,9 +2353,16 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
   background: var(--omd-border);
 }
 .outline-item {
+  --omd-outline-inset: 8px;
+  --omd-outline-step: 10px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 13px;
   line-height: 1.45;
+  padding-left: clamp(
+    var(--omd-outline-inset),
+    calc(var(--omd-outline-inset) + (var(--omd-outline-level, 1) - 1) * var(--omd-outline-step)),
+    calc(var(--omd-outline-inset) + 5 * var(--omd-outline-step))
+  );
 }
 .outline-item:hover {
   background: var(--omd-row-hover);
@@ -2377,9 +2382,6 @@ body.omd-resizing-sidebar { cursor: col-resize; user-select: none; }
 }
 .filetree-chevron svg { transition: transform 0.14s ease; }
 .filetree-chevron svg.is-open { transform: rotate(90deg); }
-.outline-item.level-2 { padding-left: 18px; }
-.outline-item.level-3 { padding-left: 28px; }
-.outline-item.level-4 { padding-left: 38px; }
 .outline-error {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 10px; font-size: 12px; color: var(--omd-muted);
@@ -3501,7 +3503,7 @@ dialog.media-lightbox::backdrop {
   background: var(--omd-lightbox-btn-hover);
 }
 .media-lightbox-btn:focus-visible {
-  outline: 2px solid var(--omd-accent, #60a5fa);
+  outline: 2px solid var(--omd-lightbox-focus);
   outline-offset: 1px;
 }
 .media-lightbox-btn:disabled {
