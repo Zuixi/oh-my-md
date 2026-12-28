@@ -1,18 +1,11 @@
 import { describe, expect, it } from "vitest"
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { STYLES_CSS, lastRuleBody } from "./stylesCss"
 
 // 列表深度是引擎的语义值（`--omd-list-depth` 行内自定义属性 + 一个稳定类），
 // 视觉换算只在 CSS：这里守的是"没有 per-depth 类、宽度由变量推导"。
-const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
 
 // 取最后一个匹配：具体规则写在合写规则之后（如 padding 合寫里的选择器行也会命中）。
-function rule(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const matches = [...STYLES_CSS.matchAll(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "g"))]
-  if (matches.length === 0) throw new Error(`missing styles.css rule for ${selector}`)
-  return matches[matches.length - 1][1]
-}
+const rule = lastRuleBody
 
 // 组合选择器（规则里有两个选择器时）按原始文本整段匹配：rule() 要求选择器后面直接是 `{`。
 const FLAT_CSS = STYLES_CSS.replace(/\s+/g, " ")

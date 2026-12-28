@@ -1,19 +1,11 @@
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import { forceParsing } from "@codemirror/language"
 import { EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { editorExtensions } from "@omd/engine"
 import { describe, expect, it } from "vitest"
+import { STYLES_CSS, ruleBodies } from "./stylesCss"
 
-const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
-
-function declarationBlocks(selector: string): string[] {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const matches = [...STYLES_CSS.matchAll(new RegExp(`${escaped}(?:\\s*,[^{]*)?\\s*\\{([^}]*)\\}`, "g"))]
-  if (matches.length === 0) throw new Error(`missing styles.css block for ${selector}`)
-  return matches.map(match => match[1])
-}
+const declarationBlocks = (selector: string): string[] => ruleBodies(selector, { inSelectorList: true })
 
 function expectSelectedFont(selector: string) {
   expect(declarationBlocks(selector).join("\n")).toMatch(

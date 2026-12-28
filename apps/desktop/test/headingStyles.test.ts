@@ -1,20 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { STYLES_CSS, lastRuleBody as rule } from "./stylesCss"
 
 // 标题字号阶梯与级别徽标是纯 styles.css 契约：六级必须单调递减（相邻差可感知，
 // 修复 h4-h6 曾经的 1em 断崖），徽标必须是 overlay（position: absolute，不占行宽
 // —— 行宽不抖动是路线 A 折叠的核心不变量）。守则与 listDepthStyles.test.ts 同构。
-const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
-
 const FLAT_CSS = STYLES_CSS.replace(/\s+/g, " ")
-
-function rule(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const matches = [...STYLES_CSS.matchAll(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "g"))]
-  if (matches.length === 0) throw new Error(`missing styles.css rule for ${selector}`)
-  return matches[matches.length - 1][1]
-}
 
 const EM = /font-size:\s*([\d.]+)em/
 const sizeOf = (level: number): number => {

@@ -3,6 +3,7 @@ import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
 import { colord, extend } from "colord"
 import a11yPlugin from "colord/plugins/a11y"
+import { STYLES_CSS, themeBlock } from "./stylesCss"
 
 extend([a11yPlugin])
 
@@ -23,14 +24,7 @@ extend([a11yPlugin])
  * together.
  */
 
-const STYLES_CSS = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8")
 const TIGHT_SELECTION_TS = readFileSync(resolve(process.cwd(), "src/tightSelection.ts"), "utf8")
-
-function themeBlock(theme: "light" | "dark"): string {
-  const match = new RegExp(`html\\[data-theme="${theme}"\\]\\s*\\{([\\s\\S]*?)\\n\\}`).exec(STYLES_CSS)
-  if (!match) throw new Error(`missing html[data-theme="${theme}"] block in styles.css`)
-  return match[1]!
-}
 
 function themeToken(theme: "light" | "dark", token: string): string {
   const match = new RegExp(`${token}:\\s*([^;]+);`).exec(themeBlock(theme))
