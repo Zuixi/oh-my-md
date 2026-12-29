@@ -257,7 +257,7 @@ describe("createUpdateCoordinator", () => {
     ["signature", false],
     ["platformUnsupported", false],
     ["flushTimeout", false],
-    ["install", false],
+    ["install", true],
   ] as const)("maps a %s failure to retryable=%s", async (kind, retryable) => {
     const { deps, updater } = makeEnv({ classifyError: vi.fn().mockReturnValue(kind) })
     updater.check.mockRejectedValueOnce(new Error(kind))
@@ -688,7 +688,7 @@ describe("createUpdateCoordinator", () => {
       kind: "failed",
       stage: "install",
       failure: "install",
-      retryable: false,
+      retryable: true,
     })
   })
 

@@ -2,11 +2,13 @@ import type { UpdateFailureKind, UpdatePhase, UpdateStage } from "./updateCoordi
 
 const SPEED_MIN_SAMPLE_MS = 250
 const SPEED_SMOOTHING_ALPHA = 0.35
+const SIGNATURE_HINTS = ["signature", "minisign", "base64", "decode"]
 
 const RETRYABLE_FAILURES: ReadonlySet<UpdateFailureKind> = new Set([
   "network",
   "download",
   "unknown",
+  "install",
 ])
 
 export function isRetryableUpdateFailure(failure: UpdateFailureKind): boolean {
@@ -19,25 +21,46 @@ export function isCancelError(error: unknown): boolean {
   return text.includes("cancelled") || text.includes("canceled")
 }
 
+export function isStaleUpdateHandleError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  const text = message.toLowerCase()
+  return text.includes("no verified update is ready to install")
+    || text.includes("stale update handle")
+}
+
+export class UpdateSaveTimeoutError extends Error {
+  constructor(message = "save operation timed out") {
+    super(message)
+    this.name = "UpdateSaveTimeoutError"
+  }
+}
+
 export function classifyUpdateError(error: unknown, stage: UpdateStage): UpdateFailureKind {
   const message = error instanceof Error ? error.message : String(error)
   const text = message.toLowerCase()
+  if (stage === "readiness") {
+    if (
+      error instanceof UpdateSaveTimeoutError
+      || text.includes("timeout")
+      || text.includes("timed out")
+    ) return "flushTimeout"
+    return "unknown"
+  }
+  if (stage === "install") {
+    return SIGNATURE_HINTS.some(hint => text.includes(hint)) ? "signature" : "install"
+  }
   if (
     text.includes("fetch") || text.includes("network") || text.includes("timeout")
     || text.includes("timed out") || text.includes("offline") || text.includes("econn")
     || text.includes("connection")
   ) return "network"
-  if (
-    text.includes("signature") || text.includes("minisign") || text.includes("base64")
-    || text.includes("decode")
-  ) return "signature"
+  if (SIGNATURE_HINTS.some(hint => text.includes(hint))) return "signature"
   if (
     stage === "check"
     && (text.includes("json") || text.includes("manifest") || text.includes("platform")
       || text.includes("semver") || text.includes("parse"))
   ) return "manifest"
   if (stage === "download" || text.includes("download")) return "download"
-  if (stage === "install") return "install"
   return "unknown"
 }
 

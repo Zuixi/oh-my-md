@@ -326,6 +326,7 @@ where
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum VerifyError {
     Cancelled,
+    Missing(String),
     Io(String),
     Signature(String),
 }
@@ -334,14 +335,14 @@ impl VerifyError {
     pub(super) fn message(&self) -> &str {
         match self {
             Self::Cancelled => CANCELLED_ERROR,
-            Self::Io(message) | Self::Signature(message) => message,
+            Self::Missing(message) | Self::Io(message) | Self::Signature(message) => message,
         }
     }
 
     pub(super) fn into_message(self) -> String {
         match self {
             Self::Cancelled => CANCELLED_ERROR.to_string(),
-            Self::Io(message) | Self::Signature(message) => message,
+            Self::Missing(message) | Self::Io(message) | Self::Signature(message) => message,
         }
     }
 }
@@ -349,7 +350,6 @@ impl VerifyError {
 pub(super) enum ReadyProbe {
     Verified(Box<VerifiedUpdate>),
     Absent,
-    IoError(String),
     Cancelled,
 }
 
@@ -366,7 +366,9 @@ pub(super) fn classify_verify_failure(
     attempt: usize,
 ) -> VerifyFailureAction {
     match error {
-        VerifyError::Cancelled | VerifyError::Io(_) => VerifyFailureAction::PreserveAndFail,
+        VerifyError::Cancelled | VerifyError::Missing(_) | VerifyError::Io(_) => {
+            VerifyFailureAction::PreserveAndFail
+        }
         VerifyError::Signature(_) => {
             if should_retry_after_verify_failure(outcome, attempt) {
                 VerifyFailureAction::RemoveAndRetry
@@ -392,10 +394,12 @@ pub(super) async fn handle_verify_failure(
                 error.message()
             );
             let _ = tokio::fs::remove_file(path).await;
+            let _ = tokio::fs::remove_file(download::beside(path, "backup")).await;
             Ok(true)
         }
         VerifyFailureAction::RemoveAndFail => {
             let _ = tokio::fs::remove_file(path).await;
+            let _ = tokio::fs::remove_file(download::beside(path, "backup")).await;
             Err(error.into_message())
         }
     }
@@ -409,8 +413,14 @@ pub(super) fn read_bounded_regular_file(
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(VerifyError::Cancelled);
     }
-    let (mut file, meta) = crate::scoped_io::open_regular_file_nofollow(path)
-        .map_err(|error| VerifyError::Io(format!("failed to open update file: {error}")))?;
+    let (mut file, meta) = crate::scoped_io::open_regular_file_nofollow(path).map_err(|error| {
+        let message = format!("failed to open update file: {error}");
+        if error.kind() == std::io::ErrorKind::NotFound {
+            VerifyError::Missing(message)
+        } else {
+            VerifyError::Io(message)
+        }
+    })?;
     let declared = meta.len();
     if declared == 0 {
         return Err(VerifyError::Signature("update file is empty".to_string()));
@@ -504,7 +514,7 @@ pub(super) async fn probe_ready(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ReadyProbe::Absent,
         Err(error) => {
             log::warn!("failed to inspect ready update file: {error}");
-            return ReadyProbe::IoError(format!("failed to inspect ready update file: {error}"));
+            return ReadyProbe::Absent;
         }
     };
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_UPDATE_BYTES {
@@ -520,13 +530,14 @@ pub(super) async fn probe_ready(
             len,
         })),
         Err(VerifyError::Cancelled) => ReadyProbe::Cancelled,
+        Err(VerifyError::Missing(_)) => ReadyProbe::Absent,
         Err(VerifyError::Signature(_)) => {
             let _ = tokio::fs::remove_file(&ready_path).await;
             ReadyProbe::Absent
         }
         Err(VerifyError::Io(message)) => {
             log::warn!("failed to verify ready update file: {message}");
-            ReadyProbe::IoError(message)
+            ReadyProbe::Absent
         }
     }
 }

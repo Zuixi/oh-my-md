@@ -223,7 +223,9 @@ export function projectSettingsUpdateRow(input: {
     case "failed": {
       const note = t(updateFailureMessageKey(state.failure, state.afterInstall))
       if (state.retryable && actions) {
-        const needsCanvas = Boolean(state.afterInstall || state.stage === "readiness")
+        const needsCanvas = Boolean(
+          state.afterInstall || state.stage === "readiness" || state.stage === "install",
+        )
         return {
           note,
           label: t("update.retry"),
@@ -232,17 +234,6 @@ export function projectSettingsUpdateRow(input: {
             if (needsCanvas) onCloseModal?.()
             actions.revealBanner()
             actions.retry()
-          },
-        }
-      }
-      if (state.afterInstall && actions) {
-        return {
-          note,
-          label: t("settings.updates.viewDetails"),
-          disabled: false,
-          onClick: () => {
-            onCloseModal?.()
-            actions.revealBanner()
           },
         }
       }

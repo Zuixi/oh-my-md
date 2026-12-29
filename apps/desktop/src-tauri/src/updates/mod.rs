@@ -4,6 +4,7 @@ mod policy;
 mod state;
 mod transport;
 
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::Manager;
@@ -21,8 +22,10 @@ use cache::{
 };
 pub(crate) use policy::{PrepareUpdateRestartResult, UpdateCapability};
 pub(crate) use state::UpdateManager;
-use state::{ActiveDownloadGuard, CheckingGuard, InstallingGuard, RecordVerified, VerifiedUpdate};
-use transport::{build_updater, download_client};
+use state::{
+    ActiveDownloadGuard, CheckingGuard, InstallingGuard, VerifiedUpdate, NO_VERIFIED_UPDATE_ERROR,
+};
+use transport::{build_updater, download_client, validate_download_url};
 #[cfg(test)]
 use transport::{check_redirect, ensure_crypto_provider, parse_endpoints};
 
@@ -90,32 +93,27 @@ fn now_epoch_ms() -> u64 {
 }
 
 async fn probe_local_update_state(
-    app: &tauri::AppHandle,
-    manager: &UpdateManager,
+    cache_dir: &Path,
     update: &Update,
-) -> (RecordVerified<VerifiedUpdate>, u64) {
-    let Ok(dir) = update_cache_dir(app) else {
-        return (RecordVerified::Clear, 0);
-    };
-    let cache_lock = manager.cache_lock();
-    let _cache_guard = cache_lock.lock().await;
+) -> (Option<VerifiedUpdate>, u64) {
     let probe =
-        match tokio::time::timeout(UPDATER_VERIFY_TIMEOUT, probe_ready(&dir, update, None)).await {
+        match tokio::time::timeout(UPDATER_VERIFY_TIMEOUT, probe_ready(cache_dir, update, None))
+            .await
+        {
             Ok(probe) => probe,
             Err(_) => {
                 log::warn!("timed out verifying cached update artifact during check");
-                ReadyProbe::IoError("timed out verifying cached update artifact".to_string())
+                ReadyProbe::Absent
             }
         };
     match probe {
         ReadyProbe::Verified(verified) => {
             let len = verified.len;
-            (RecordVerified::Verified(*verified), len)
+            (Some(*verified), len)
         }
-        ReadyProbe::IoError(_) => (RecordVerified::PreserveMatching, 0),
         ReadyProbe::Absent | ReadyProbe::Cancelled => {
-            let cached_bytes = existing_checkpoint_bytes(&cache_path_for(&dir, update)).await;
-            (RecordVerified::Clear, cached_bytes)
+            let cached_bytes = existing_checkpoint_bytes(&cache_path_for(cache_dir, update)).await;
+            (None, cached_bytes)
         }
     }
 }
@@ -161,9 +159,9 @@ pub(crate) async fn update_check(
     let checked_at = now_epoch_ms();
 
     let Some(update) = checked else {
-        manager.lock_state().record_no_update(&label, checked_at);
         let cache_lock = manager.cache_lock();
         let _cache_guard = cache_lock.lock().await;
+        manager.lock_state().record_no_update(&label, checked_at);
         if manager.lock_state().can_clean_all_cache() {
             if let Ok(dir) = update_cache_dir(&app) {
                 if let Err(error) = cleanup_all_cache_files(&dir).await {
@@ -174,23 +172,29 @@ pub(crate) async fn update_check(
         return Ok(None);
     };
 
-    let (verified_state, cached_bytes) = if install_supported {
-        probe_local_update_state(&app, &manager, &update).await
-    } else {
-        (RecordVerified::Clear, 0)
-    };
     let published_at = published_at_string(&update);
     let current_version = update.current_version.clone();
     let version = update.version.clone();
     let notes = update.body.clone().unwrap_or_default();
 
-    let (generation, already_downloaded) = manager.lock_state().record_update(
-        &label,
-        checked_at,
-        update,
-        verified_state,
-        VerifiedUpdate::matches_identity,
-    );
+    let (generation, already_downloaded, cached_bytes) = if install_supported {
+        let cache_lock = manager.cache_lock();
+        let _cache_guard = cache_lock.lock().await;
+        let (verified_state, cached_bytes) = match update_cache_dir(&app) {
+            Ok(dir) => probe_local_update_state(&dir, &update).await,
+            Err(_) => (None, 0),
+        };
+        let (generation, already_downloaded) =
+            manager
+                .lock_state()
+                .record_update(&label, checked_at, update, verified_state);
+        (generation, already_downloaded, cached_bytes)
+    } else {
+        let (generation, already_downloaded) = manager
+            .lock_state()
+            .record_update(&label, checked_at, update, None);
+        (generation, already_downloaded, 0)
+    };
 
     Ok(Some(UpdateCheckInfo {
         generation,
@@ -217,6 +221,7 @@ pub(crate) async fn update_download(
     let (pending, checked_generation, token) =
         manager.lock_state().begin_download(&label, generation)?;
     let _active_guard = ActiveDownloadGuard(&manager);
+    validate_download_url(&pending.download_url)?;
 
     run_with_timeout(UPDATER_DOWNLOAD_TIMEOUT, &token, async {
         let cache_dir = update_cache_dir(&app)?;
@@ -259,7 +264,6 @@ pub(crate) async fn update_download(
                     return Ok(());
                 }
                 ReadyProbe::Cancelled => return Err(CANCELLED_ERROR.to_string()),
-                ReadyProbe::IoError(message) => return Err(message),
                 ReadyProbe::Absent => existing_checkpoint_bytes(&path).await,
             }
         };
@@ -359,15 +363,27 @@ pub(crate) async fn update_install(
 
     let VerifiedUpdate { update, path, .. } = verified;
     let install_path = path.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let bytes = read_verified_bytes_blocking(&update, &install_path, None)
-            .map_err(VerifyError::into_message)?;
+    let install_result = tauri::async_runtime::spawn_blocking(move || {
+        let bytes = read_verified_bytes_blocking(&update, &install_path, None)?;
         update
             .install(bytes)
-            .map_err(|error| format!("update install failed: {error}"))
+            .map_err(|error| VerifyError::Io(format!("update install failed: {error}")))
     })
     .await
-    .map_err(|error| format!("update install task failed: {error}"))??;
+    .map_err(|error| format!("update install task failed: {error}"))?;
+
+    match install_result {
+        Ok(()) => {}
+        Err(VerifyError::Missing(_)) => {
+            let cache_lock = manager.cache_lock();
+            let _cache_guard = cache_lock.lock().await;
+            manager
+                .lock_state()
+                .clear_downloaded_path(&path, |item| &item.path);
+            return Err(NO_VERIFIED_UPDATE_ERROR.to_string());
+        }
+        Err(error) => return Err(error.into_message()),
+    }
 
     let cache_lock = manager.cache_lock();
     let _cache_guard = cache_lock.lock().await;

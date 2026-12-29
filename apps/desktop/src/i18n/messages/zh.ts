@@ -407,7 +407,6 @@ export const zh: Record<string, string> = {
   "settings.updates.installingAction": "正在安装…",
   "settings.updates.installedNote": "v{version} 已安装，重启后生效",
   "settings.updates.viewBlocked": "查看文档",
-  "settings.updates.viewDetails": "查看详情",
   "settings.section.language": "语言",
   "settings.language.auto": "跟随系统",
   "settings.language.en": "English",

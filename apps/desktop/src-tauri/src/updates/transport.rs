@@ -42,6 +42,19 @@ pub(super) fn download_client() -> Result<reqwest::Client, String> {
         .map_err(|error| format!("failed to build update HTTP client: {error}"))
 }
 
+pub(crate) fn validate_download_url(url: &url::Url) -> Result<(), String> {
+    if url.scheme() != "https" {
+        return Err(format!(
+            "refusing insecure update download URL scheme: {}",
+            url.scheme()
+        ));
+    }
+    if url.host_str().is_none() {
+        return Err("update download URL is missing a host".to_string());
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_endpoints(raw: &[serde_json::Value]) -> Result<Vec<url::Url>, String> {
     let mut endpoints = Vec::with_capacity(raw.len());
     for entry in raw {
@@ -50,6 +63,12 @@ pub(crate) fn parse_endpoints(raw: &[serde_json::Value]) -> Result<Vec<url::Url>
             .ok_or_else(|| "updater endpoint must be a string".to_string())?;
         let parsed = url::Url::parse(text)
             .map_err(|error| format!("invalid updater endpoint {text}: {error}"))?;
+        if parsed.scheme() != "https" {
+            return Err(format!("updater endpoint must use https: {text}"));
+        }
+        if parsed.host_str().is_none() {
+            return Err(format!("updater endpoint is missing a host: {text}"));
+        }
         endpoints.push(parsed);
     }
     if endpoints.is_empty() {

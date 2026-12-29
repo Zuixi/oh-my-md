@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use reqwest::{Client, StatusCode};
-use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
 
 /// How one download request completed: whether it resumed from a prior `.part`
@@ -50,10 +49,38 @@ impl std::fmt::Display for DownloadError {
     }
 }
 
-/// Appends `url` to `path`, resuming from its current length when the server
-/// honours `Range`. An unsupported `Range` falls back to downloading into a
-/// sibling `.full` file and atomically swapping through `.backup`, keeping the
-/// old checkpoint intact if the replacement connection breaks mid-stream.
+async fn inspect_regular_file(path: &Path, label: &str) -> Result<Option<u64>, DownloadError> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(DownloadError::Fatal(format!(
+                    "{label} is not a regular file"
+                )));
+            }
+            Ok(Some(metadata.len()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(DownloadError::Fatal(format!(
+            "failed to inspect {label}: {error}"
+        ))),
+    }
+}
+
+async fn open_checkpoint_file(
+    path: &Path,
+    append: bool,
+    error_prefix: &str,
+) -> Result<tokio::fs::File, DownloadError> {
+    let owned = path.to_path_buf();
+    let file = tokio::task::spawn_blocking(move || {
+        crate::scoped_io::open_regular_file_write_nofollow(&owned, append)
+    })
+    .await
+    .map_err(|error| DownloadError::Fatal(format!("{error_prefix}: {error}")))?
+    .map_err(|error| DownloadError::Fatal(format!("{error_prefix}: {error}")))?;
+    Ok(tokio::fs::File::from_std(file))
+}
+
 pub(crate) async fn fetch(
     client: &Client,
     url: &str,
@@ -62,26 +89,20 @@ pub(crate) async fn fetch(
     mut progress: impl FnMut(u64, Option<u64>, bool),
 ) -> Result<Outcome, DownloadError> {
     let backup = beside(path, "backup");
-    let path_exists = tokio::fs::try_exists(path).await.unwrap_or(false);
-    let backup_exists = tokio::fs::try_exists(&backup).await.unwrap_or(false);
-    if !path_exists && backup_exists {
+    let path_len = inspect_regular_file(path, "update checkpoint").await?;
+    let backup_len = inspect_regular_file(&backup, "update checkpoint backup").await?;
+    let mut offset = if path_len.is_none() && backup_len.is_some() {
         tokio::fs::rename(&backup, path).await.map_err(|error| {
             DownloadError::Fatal(format!(
                 "failed to restore update checkpoint backup: {error}"
             ))
         })?;
-    } else if path_exists {
-        let _ = tokio::fs::remove_file(&backup).await;
-    }
-
-    let mut offset = match tokio::fs::metadata(path).await {
-        Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => {
-            return Err(DownloadError::Fatal(format!(
-                "failed to inspect update checkpoint: {error}"
-            )));
+        backup_len.unwrap_or(0)
+    } else {
+        if path_len.is_some() && backup_len.is_some() {
+            let _ = tokio::fs::remove_file(&backup).await;
         }
+        path_len.unwrap_or(0)
     };
     if offset > max_bytes {
         log::warn!(
@@ -168,15 +189,9 @@ pub(crate) async fn fetch(
             }
             let resumed = offset > 0;
             progress(offset, total, resumed);
-            let mut file = OpenOptions::new()
-                .append(true)
-                .open(path)
-                .await
-                .map_err(|error| {
-                    DownloadError::Fatal(format!(
-                        "failed to open update checkpoint for append: {error}"
-                    ))
-                })?;
+            let mut file =
+                open_checkpoint_file(path, true, "failed to open update checkpoint for append")
+                    .await?;
             let downloaded = append_body(
                 &mut file,
                 response,
@@ -204,15 +219,8 @@ pub(crate) async fn fetch(
             let downloaded = if offset > 0 {
                 replace_with_full(response, path, total, max_bytes, &mut progress).await?
             } else {
-                let mut file = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(path)
-                    .await
-                    .map_err(|error| {
-                        DownloadError::Fatal(format!("failed to create update checkpoint: {error}"))
-                    })?;
+                let mut file =
+                    open_checkpoint_file(path, false, "failed to create update checkpoint").await?;
                 let downloaded = append_body(
                     &mut file,
                     response,
@@ -261,8 +269,6 @@ fn check_size_cap(size: u64, max_bytes: u64, label: &str) -> Result<(), Download
     Ok(())
 }
 
-/// Downloads a full response beside the existing partial file so the old
-/// checkpoint remains resumable if the replacement connection breaks.
 async fn replace_with_full(
     response: reqwest::Response,
     path: &Path,
@@ -272,22 +278,26 @@ async fn replace_with_full(
 ) -> Result<u64, DownloadError> {
     let temporary = beside(path, "full");
     let backup = beside(path, "backup");
+    inspect_regular_file(&temporary, "temporary update file").await?;
+    let mut created_temp = false;
     let result = async {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&temporary)
-            .await
-            .map_err(|error| {
-                DownloadError::Fatal(format!("failed to create temporary update file: {error}"))
-            })?;
+        let mut file =
+            open_checkpoint_file(&temporary, false, "failed to create temporary update file")
+                .await?;
+        created_temp = true;
         let downloaded =
             append_body(&mut file, response, 0, total, max_bytes, false, progress).await?;
         ensure_complete(downloaded, total)?;
         drop(file);
-        let _ = tokio::fs::remove_file(&backup).await;
-        let had_old = tokio::fs::try_exists(path).await.unwrap_or(false);
+        if inspect_regular_file(&backup, "update checkpoint backup")
+            .await?
+            .is_some()
+        {
+            let _ = tokio::fs::remove_file(&backup).await;
+        }
+        let had_old = inspect_regular_file(path, "update checkpoint")
+            .await?
+            .is_some();
         if had_old {
             tokio::fs::rename(path, &backup).await.map_err(|error| {
                 DownloadError::Fatal(format!("failed to back up previous checkpoint: {error}"))
@@ -307,7 +317,7 @@ async fn replace_with_full(
         Ok(downloaded)
     }
     .await;
-    if result.is_err() {
+    if result.is_err() && created_temp {
         let _ = tokio::fs::remove_file(&temporary).await;
     }
     result

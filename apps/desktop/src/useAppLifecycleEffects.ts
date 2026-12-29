@@ -27,6 +27,7 @@ import type {
 import {
   classifyUpdateError, createUpdateCoordinator,
 } from "./updateCoordinator"
+import { UpdateSaveTimeoutError } from "./updateProgress"
 import {
   canAutoSaveBlockedTab,
   saveableBlockedTabIds,
@@ -52,7 +53,7 @@ const SAVE_BLOCKED_TAB_TIMEOUT_MS = 15_000
 function withSaveTimeout(promise: Promise<void>, timeoutMs: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const timer = window.setTimeout(() => {
-      reject(new Error("save operation timed out"))
+      reject(new UpdateSaveTimeoutError())
     }, timeoutMs)
     promise.then(
       () => {

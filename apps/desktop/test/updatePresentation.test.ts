@@ -89,5 +89,21 @@ describe("updatePresentation StatusBar pill", () => {
         t,
       ),
     ).toBeNull()
+
+    expect(
+      projectStatusBarPill(
+        { kind: "failed", stage: "install", failure: "install", retryable: true },
+        true,
+        t,
+      ),
+    ).toBeNull()
+
+    expect(
+      projectStatusBarPill(
+        { kind: "failed", stage: "install", failure: "signature", retryable: false },
+        true,
+        t,
+      ),
+    ).toBeNull()
   })
 })

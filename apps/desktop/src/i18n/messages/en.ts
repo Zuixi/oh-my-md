@@ -407,7 +407,6 @@ export const en: Record<string, string> = {
   "settings.updates.installingAction": "Installing…",
   "settings.updates.installedNote": "v{version} is installed — restart to apply",
   "settings.updates.viewBlocked": "View documents",
-  "settings.updates.viewDetails": "View details",
   "settings.section.language": "Language",
   "settings.language.auto": "Auto",
   "settings.language.en": "English",

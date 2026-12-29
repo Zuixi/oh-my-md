@@ -5,6 +5,7 @@ import {
   createTransferRateTracker,
   isCancelError,
   isRetryableUpdateFailure,
+  isStaleUpdateHandleError,
 } from "./updateProgress"
 import {
   sameBlockedReasons,
@@ -396,17 +397,17 @@ export function createUpdateCoordinator(dependencies: UpdateCoordinatorDependenc
             return
           case "connecting":
             if (event.downloaded !== undefined) downloaded = event.downloaded
+            total = undefined
             publish({
               kind: "downloading",
               update,
               downloaded,
-              ...(total !== undefined ? { total } : {}),
               phase: "connecting",
             })
             return
           case "snapshot": {
             downloaded = event.downloaded
-            if (event.total !== undefined) total = event.total
+            total = event.total
             const speed = rate.sample(downloaded, total, now())
             publish({
               kind: "downloading",
@@ -568,6 +569,11 @@ export function createUpdateCoordinator(dependencies: UpdateCoordinatorDependenc
     try {
       await handle.install()
     } catch (error) {
+      if (isStaleUpdateHandleError(error)) {
+        closeHandleBestEffort()
+        lastAvailableUpdate = null
+        lastDownloadedUpdate = null
+      }
       const failure = classifyError(error, "install")
       publishStatus({ bannerHidden: false })
       reportManualFailure(failure)
@@ -662,7 +668,7 @@ export function createUpdateCoordinator(dependencies: UpdateCoordinatorDependenc
   async function retry(): Promise<void> {
     if (disposed || operationActive) return
     const state = current
-    if (state.kind !== "failed") return
+    if (state.kind !== "failed" || !state.retryable) return
     if (state.stage === "check") {
       await check("manual")
       return
@@ -670,6 +676,14 @@ export function createUpdateCoordinator(dependencies: UpdateCoordinatorDependenc
     if (state.stage === "download") {
       if (privateHandle !== null && lastAvailableUpdate !== null) {
         await runDownload(lastAvailableUpdate, lastInstallSupported)
+      } else {
+        await check("manual")
+      }
+      return
+    }
+    if (state.stage === "install") {
+      if (privateHandle !== null && lastDownloadedUpdate !== null) {
+        await runInstall(lastDownloadedUpdate)
       } else {
         await check("manual")
       }

@@ -459,9 +459,11 @@ describe("UpdateCoordinator resumable download, local reuse, save-all, and live 
     await dl3
   })
 
-  it("ignores non-retryable install failures", async () => {
+  it("retries install failures without re-downloading", async () => {
     const handle = makeControllableHandle()
-    vi.mocked(handle.install).mockRejectedValueOnce(new Error("installer busy"))
+    vi.mocked(handle.install)
+      .mockRejectedValueOnce(new Error("installer busy"))
+      .mockResolvedValueOnce(undefined)
     const { deps, updater } = makeEnv({ classifyError: vi.fn().mockReturnValue("install") })
     updater.check.mockResolvedValueOnce(handle)
     const coordinator = createUpdateCoordinator(deps)
@@ -474,10 +476,11 @@ describe("UpdateCoordinator resumable download, local reuse, save-all, and live 
     await dl
 
     await coordinator.requestInstall()
-    expect(states[states.length - 1]).toMatchObject({ kind: "failed", stage: "install", retryable: false })
-    const beforeInstallRetry = states.length
+    expect(states[states.length - 1]).toMatchObject({ kind: "failed", stage: "install", retryable: true })
     await coordinator.retry()
-    expect(states.length).toBe(beforeInstallRetry)
+    expect(handle.install).toHaveBeenCalledTimes(2)
+    expect(handle.download).toHaveBeenCalledTimes(1)
+    expect(updater.relaunch).toHaveBeenCalledTimes(1)
   })
 
   it("sets status.busy true while downloading and clears it afterwards", async () => {
@@ -584,7 +587,7 @@ describe("UpdateCoordinator resumable download, local reuse, save-all, and live 
 
   it("keeps post-install readiness failures retryable in UI even when classifyError returns a non-retryable kind", async () => {
     const { deps, handle, updater } = makeEnv({
-      classifyError: vi.fn().mockReturnValue("install"),
+      classifyError: vi.fn().mockReturnValue("signature"),
     })
     vi.mocked(deps.prepareRestart)
       .mockResolvedValueOnce({ kind: "ready" })
@@ -604,7 +607,7 @@ describe("UpdateCoordinator resumable download, local reuse, save-all, and live 
     expect(states[states.length - 1]).toEqual({
       kind: "failed",
       stage: "readiness",
-      failure: "install",
+      failure: "signature",
       retryable: true,
       afterInstall: true,
     })

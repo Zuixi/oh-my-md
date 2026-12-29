@@ -372,15 +372,31 @@ describe("UpdateBanner", () => {
     expect(props.onHide).not.toHaveBeenCalled()
   })
 
-  it("offers the official Release link for signature and install failures", () => {
+  it("offers the official Release link for signature failures", () => {
     const props = renderBanner({
       kind: "failed",
       stage: "install",
-      failure: "install",
+      failure: "signature",
       retryable: false,
     })
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Open Release" }))
     expect(props.onViewRelease).toHaveBeenCalled()
+  })
+
+  it("renders Retry, Open Release, and dismissable Later on retryable install failures", () => {
+    const props = renderBanner({
+      kind: "failed",
+      stage: "install",
+      failure: "install",
+      retryable: true,
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(props.onRetry).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Open Release" }))
+    expect(props.onViewRelease).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Later" }))
+    expect(props.onDismiss).toHaveBeenCalledTimes(1)
+    expect(props.onHide).not.toHaveBeenCalled()
   })
 })

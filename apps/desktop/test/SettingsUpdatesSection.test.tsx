@@ -155,7 +155,7 @@ describe("Settings > Updates section", () => {
     expect(actions.relaunch).toHaveBeenCalledTimes(1)
   })
 
-  it("reflects retryable failures with Retry and never resets post-install failures to Check now", () => {
+  it("reflects retryable download, install, and post-install failures with Retry instead of Check now", () => {
     const onClose = vi.fn()
     const actions = makeActions()
     const { rerender } = render(
@@ -171,6 +171,7 @@ describe("Settings > Updates section", () => {
     )
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onClose).not.toHaveBeenCalled()
     expect(actions.retry).toHaveBeenCalledTimes(1)
     expect(actions.check).not.toHaveBeenCalled()
 
@@ -182,9 +183,30 @@ describe("Settings > Updates section", () => {
         onClose={onClose}
         updateState={{
           kind: "failed",
+          stage: "install",
+          failure: "install",
+          retryable: true,
+        }}
+        updateStatus={{ bannerHidden: true, checking: false, busy: false, lastCheckedAtMs: 1_700_000_000_000 }}
+        updateActions={actions}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(actions.retry).toHaveBeenCalledTimes(2)
+
+    rerender(
+      <SettingsModal
+        isOpen={true}
+        settings={DEFAULT_SETTINGS}
+        onSave={vi.fn()}
+        onClose={onClose}
+        updateState={{
+          kind: "failed",
           stage: "readiness",
           failure: "flushTimeout",
-          retryable: false,
+          retryable: true,
           afterInstall: true,
         }}
         updateStatus={{ bannerHidden: true, checking: false, busy: false, lastCheckedAtMs: 1_700_000_000_000 }}
@@ -192,10 +214,12 @@ describe("Settings > Updates section", () => {
       />,
     )
 
+    expect(screen.getByText(/did not restart yet/)).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Check now" })).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "View details" }))
-    expect(onClose).toHaveBeenCalledTimes(1)
-    expect(actions.revealBanner).toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onClose).toHaveBeenCalledTimes(2)
+    expect(actions.revealBanner).toHaveBeenCalledTimes(3)
+    expect(actions.retry).toHaveBeenCalledTimes(3)
   })
 
   it("reflects post-install blocked and verifying downloading states accurately", () => {

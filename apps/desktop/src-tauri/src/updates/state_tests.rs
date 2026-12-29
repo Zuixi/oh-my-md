@@ -19,9 +19,8 @@ fn update_manager_defaults_and_cancel_noop() {
 #[test]
 fn discard_advances_generation_and_blocks_stale_finish_download() {
     let mut state: UpdateState<&str, (&str, PathBuf)> = UpdateState::default();
-    let same = |d: &(&str, PathBuf), p: &&str| d.0 == *p;
 
-    let (gen1, _) = state.record_update("main", 100, "0.2.0", RecordVerified::Clear, same);
+    let (gen1, _) = state.record_update("main", 100, "0.2.0", None);
     let (_, active_gen, _) = state.begin_download("main", Some(gen1)).unwrap();
 
     state.discard("main", Some(gen1));
@@ -37,59 +36,35 @@ fn discard_advances_generation_and_blocks_stale_finish_download() {
 }
 
 #[test]
-fn record_update_hydrates_preserves_on_io_error_and_clears_on_absent() {
+fn record_update_only_marks_already_downloaded_when_freshly_verified() {
     let mut state: UpdateState<&str, (&str, PathBuf)> = UpdateState::default();
-    let same = |d: &(&str, PathBuf), p: &&str| d.0 == *p;
     let ready = ("0.2.0", PathBuf::from("0.2.0.ready"));
 
-    let (gen1, already1) = state.record_update(
-        "main",
-        100,
-        "0.2.0",
-        RecordVerified::Verified(ready.clone()),
-        same,
-    );
+    let (gen1, already1) = state.record_update("main", 100, "0.2.0", Some(ready.clone()));
     assert_eq!(gen1, 1);
     assert!(already1);
-
-    let (gen2, already2) =
-        state.record_update("main", 101, "0.2.0", RecordVerified::PreserveMatching, same);
-    assert_eq!(gen2, 2);
-    assert!(already2);
     assert_eq!(state.slots_by_window["main"].downloaded, Some(ready));
 
-    let (gen3, already3) =
-        state.record_update("main", 102, "0.2.1", RecordVerified::PreserveMatching, same);
+    let (gen2, already2) = state.record_update("main", 101, "0.2.0", None);
+    assert_eq!(gen2, 2);
+    assert!(!already2);
+    assert_eq!(state.slots_by_window["main"].downloaded, None);
+
+    let (gen3, already3) = state.record_update("main", 102, "0.2.1", None);
     assert_eq!(gen3, 3);
     assert!(!already3);
     assert_eq!(state.slots_by_window["main"].downloaded, None);
-
-    let (gen4, already4) = state.record_update("main", 103, "0.2.1", RecordVerified::Clear, same);
-    assert_eq!(gen4, 4);
-    assert!(!already4);
 }
 
 #[test]
 fn active_cache_keys_and_complete_install_coordinate_across_windows() {
     let mut state: UpdateState<&str, (&str, PathBuf)> = UpdateState::default();
-    let same = |d: &(&str, PathBuf), p: &&str| d.0 == *p;
     let shared_path = PathBuf::from("0.2.0.ready");
 
-    let (gen_a, _) = state.record_update(
-        "win-a",
-        100,
-        "0.2.0",
-        RecordVerified::Verified(("0.2.0", shared_path.clone())),
-        same,
-    );
-    let _ = state.record_update(
-        "win-b",
-        101,
-        "0.2.0",
-        RecordVerified::Verified(("0.2.0", shared_path.clone())),
-        same,
-    );
-    let _ = state.record_update("win-c", 102, "0.2.1", RecordVerified::Clear, same);
+    let (gen_a, _) =
+        state.record_update("win-a", 100, "0.2.0", Some(("0.2.0", shared_path.clone())));
+    let _ = state.record_update("win-b", 101, "0.2.0", Some(("0.2.0", shared_path.clone())));
+    let _ = state.record_update("win-c", 102, "0.2.1", None);
 
     let mut keys = state.active_cache_keys(|p| (*p).to_string(), |d| d.0.to_string());
     keys.sort();
@@ -103,12 +78,23 @@ fn active_cache_keys_and_complete_install_coordinate_across_windows() {
     assert_eq!(state.slots_by_window["win-a"].pending, None);
     assert_eq!(state.slots_by_window["win-b"].downloaded, None);
     assert_eq!(state.slots_by_window["win-c"].pending, Some("0.2.1"));
+
+    let vanished = PathBuf::from("0.2.1.ready");
+    let _ = state.record_update("win-c", 103, "0.2.1", Some(("0.2.1", vanished.clone())));
+    let _ = state.record_update(
+        "win-d",
+        104,
+        "0.2.2",
+        Some(("0.2.2", PathBuf::from("0.2.2.ready"))),
+    );
+    state.clear_downloaded_path(&vanished, |item| &item.1);
+    assert_eq!(state.slots_by_window["win-c"].downloaded, None);
+    assert!(state.slots_by_window["win-d"].downloaded.is_some());
 }
 
 #[test]
 fn per_window_slots_isolate_check_status_gates_discard_cancel_and_forget() {
     let mut state: UpdateState<&str, (&str, PathBuf)> = UpdateState::default();
-    let same = |d: &(&str, PathBuf), p: &&str| d.0 == *p;
 
     let gate_a = state.check_gate("win-a");
     let gate_b = state.check_gate("win-b");
@@ -119,8 +105,7 @@ fn per_window_slots_isolate_check_status_gates_discard_cancel_and_forget() {
     assert!(state.status("win-a").checking);
     assert!(!state.status("win-b").checking);
 
-    let (gen_a, already_a) =
-        state.record_update("win-a", 100, "0.2.0", RecordVerified::Clear, same);
+    let (gen_a, already_a) = state.record_update("win-a", 100, "0.2.0", None);
     assert!(!already_a);
     state.end_check("win-a");
     assert_eq!(
@@ -142,7 +127,7 @@ fn per_window_slots_isolate_check_status_gates_discard_cancel_and_forget() {
 
     state.cancel_download("win-b");
     assert!(!token_a.is_cancelled());
-    let (gen_b, _) = state.record_update("win-b", 101, "0.2.0", RecordVerified::Clear, same);
+    let (gen_b, _) = state.record_update("win-b", 101, "0.2.0", None);
     state.record_no_update("win-b", 102);
     assert_eq!(state.status("win-b").last_checked_at_ms, Some(102));
     assert_eq!(state.status("win-a").last_checked_at_ms, Some(100));
@@ -159,7 +144,7 @@ fn per_window_slots_isolate_check_status_gates_discard_cancel_and_forget() {
         .finish_download("win-a", gen_a, ready_a.clone())
         .unwrap();
     state.active_download = None;
-    let (gen_b2, _) = state.record_update("win-b", 103, "0.2.1", RecordVerified::Clear, same);
+    let (gen_b2, _) = state.record_update("win-b", 103, "0.2.1", None);
     assert_eq!(gen_b, 1);
     assert_eq!(gen_b2, 1);
     assert_eq!(state.slots_by_window["win-a"].downloaded, Some(ready_a));
@@ -176,10 +161,9 @@ fn per_window_slots_isolate_check_status_gates_discard_cancel_and_forget() {
 #[test]
 fn generation_mismatch_is_rejected_on_download_and_install() {
     let mut state: UpdateState<&str, (&str, PathBuf)> = UpdateState::default();
-    let same = |d: &(&str, PathBuf), p: &&str| d.0 == *p;
 
-    let (gen1, _) = state.record_update("main", 100, "0.2.0", RecordVerified::Clear, same);
-    let (gen2, _) = state.record_update("main", 101, "0.2.1", RecordVerified::Clear, same);
+    let (gen1, _) = state.record_update("main", 100, "0.2.0", None);
+    let (gen2, _) = state.record_update("main", 101, "0.2.1", None);
     assert_ne!(gen1, gen2);
 
     assert_eq!(
@@ -211,11 +195,10 @@ fn generation_mismatch_is_rejected_on_download_and_install() {
 #[test]
 fn install_failure_preserves_verified_slot_for_retry_and_success_clears_it() {
     let mut state: UpdateState<&str, (&str, PathBuf)> = UpdateState::default();
-    let same = |d: &(&str, PathBuf), p: &&str| d.0 == *p;
     let ready_path = PathBuf::from("0.2.0.ready");
     let ready = ("0.2.0", ready_path.clone());
 
-    let (gen, _) = state.record_update("main", 100, "0.2.0", RecordVerified::Clear, same);
+    let (gen, _) = state.record_update("main", 100, "0.2.0", None);
     let _ = state.begin_download("main", Some(gen)).unwrap();
     state.finish_download("main", gen, ready.clone()).unwrap();
     state.active_download = None;
@@ -244,10 +227,9 @@ fn install_failure_preserves_verified_slot_for_retry_and_success_clears_it() {
 #[test]
 fn can_clean_all_cache_only_when_no_window_holds_or_runs_an_update() {
     let mut state: UpdateState<&str, (&str, PathBuf)> = UpdateState::default();
-    let same = |d: &(&str, PathBuf), p: &&str| d.0 == *p;
     assert!(state.can_clean_all_cache());
 
-    let (gen, _) = state.record_update("win-a", 100, "0.2.0", RecordVerified::Clear, same);
+    let (gen, _) = state.record_update("win-a", 100, "0.2.0", None);
     assert!(!state.can_clean_all_cache());
 
     state.record_no_update("win-b", 101);

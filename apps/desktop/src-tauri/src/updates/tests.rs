@@ -218,6 +218,12 @@ fn read_bounded_regular_file_enforces_cap_cancellation_and_regular_files() {
         cache::read_bounded_regular_file(&subdir, 10, None),
         Err(VerifyError::Io(_))
     ));
+
+    let missing = dir.path().join("missing.bin");
+    assert!(matches!(
+        cache::read_bounded_regular_file(&missing, 10, None),
+        Err(VerifyError::Missing(_))
+    ));
 }
 
 #[tokio::test]
@@ -292,7 +298,30 @@ fn parse_endpoints_supports_multiple_urls_and_rejects_invalid_configs() {
     assert_eq!(parsed.len(), 2);
     assert!(parse_endpoints(&[]).is_err());
     assert!(parse_endpoints(&[serde_json::json!("not a url")]).is_err());
+    assert!(parse_endpoints(&[serde_json::json!("http://example.com/latest.json")]).is_err());
     assert!(parse_endpoints(&[serde_json::json!(42)]).is_err());
+}
+
+#[test]
+fn validate_download_url_requires_https_with_host() {
+    assert!(validate_download_url(
+        &url::Url::parse("https://github.com/Zuixi/oh-my-md/releases/download/v0.2.0/pkg.exe")
+            .unwrap()
+    )
+    .is_ok());
+
+    for invalid in [
+        "http://github.com/Zuixi/oh-my-md/releases/download/v0.2.0/pkg.exe",
+        "http://127.0.0.1:8080/pkg.exe",
+        "ftp://example.com/pkg.exe",
+        "file:///tmp/pkg.exe",
+    ] {
+        let parsed = url::Url::parse(invalid).unwrap();
+        assert!(
+            validate_download_url(&parsed).is_err(),
+            "{invalid} must be rejected"
+        );
+    }
 }
 
 #[test]
@@ -397,16 +426,26 @@ async fn verify_io_error_preserves_part_while_signature_error_removes_it() {
     };
 
     let io_path = dir.path().join("io.part");
+    let io_backup = download::beside(&io_path, "backup");
     tokio::fs::write(&io_path, b"0123456789").await.unwrap();
+    tokio::fs::write(&io_backup, b"old-io").await.unwrap();
     let err =
         cache::handle_verify_failure(&io_path, VerifyError::Io("disk locked".into()), &resumed, 0)
             .await
             .unwrap_err();
     assert_eq!(err, "disk locked");
     assert!(io_path.exists(), "IO error must never delete .part");
+    assert!(
+        io_backup.exists(),
+        "IO error must never delete .part.backup"
+    );
 
     let sig_retry_path = dir.path().join("sig-retry.part");
+    let sig_retry_backup = download::beside(&sig_retry_path, "backup");
     tokio::fs::write(&sig_retry_path, b"corrupt").await.unwrap();
+    tokio::fs::write(&sig_retry_backup, b"stale-backup")
+        .await
+        .unwrap();
     let should_retry = cache::handle_verify_failure(
         &sig_retry_path,
         VerifyError::Signature("bad signature".into()),
@@ -417,9 +456,14 @@ async fn verify_io_error_preserves_part_while_signature_error_removes_it() {
     .unwrap();
     assert!(should_retry);
     assert!(!sig_retry_path.exists());
+    assert!(!sig_retry_backup.exists());
 
     let sig_fail_path = dir.path().join("sig-fail.part");
+    let sig_fail_backup = download::beside(&sig_fail_path, "backup");
     tokio::fs::write(&sig_fail_path, b"corrupt").await.unwrap();
+    tokio::fs::write(&sig_fail_backup, b"stale-backup")
+        .await
+        .unwrap();
     let err = cache::handle_verify_failure(
         &sig_fail_path,
         VerifyError::Signature("bad signature".into()),
@@ -430,6 +474,7 @@ async fn verify_io_error_preserves_part_while_signature_error_removes_it() {
     .unwrap_err();
     assert_eq!(err, "bad signature");
     assert!(!sig_fail_path.exists());
+    assert!(!sig_fail_backup.exists());
 }
 
 #[tokio::test]

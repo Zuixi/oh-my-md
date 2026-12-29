@@ -8,6 +8,7 @@ use super::cache::CancelToken;
 use super::UpdateProcessStatus;
 
 pub(super) const STALE_HANDLE_ERROR: &str = "stale update handle; please check for updates again";
+pub(super) const NO_VERIFIED_UPDATE_ERROR: &str = "no verified update is ready to install";
 const BUSY_ERROR: &str = "an update download or install is already in progress";
 
 #[derive(Clone)]
@@ -15,20 +16,6 @@ pub(super) struct VerifiedUpdate {
     pub(super) update: Update,
     pub(super) path: PathBuf,
     pub(super) len: u64,
-}
-
-impl VerifiedUpdate {
-    pub(super) fn matches_identity(&self, update: &Update) -> bool {
-        self.update.version == update.version
-            && self.update.target == update.target
-            && self.update.signature == update.signature
-    }
-}
-
-pub(super) enum RecordVerified<D> {
-    Verified(D),
-    Clear,
-    PreserveMatching,
 }
 
 pub(super) struct UpdateSlots<P = Update, D = VerifiedUpdate> {
@@ -136,30 +123,13 @@ impl<P: Clone, D: Clone> UpdateState<P, D> {
         label: &str,
         checked_at: u64,
         update: P,
-        verified: RecordVerified<D>,
-        same_identity: impl FnOnce(&D, &P) -> bool,
+        verified: Option<D>,
     ) -> (u64, bool) {
         let slots = self.slots_by_window.entry(label.to_owned()).or_default();
         slots.last_checked_at_ms = Some(checked_at);
         let generation = slots.advance_generation();
-        match verified {
-            RecordVerified::Verified(item) => {
-                slots.downloaded = Some(item);
-            }
-            RecordVerified::Clear => {
-                slots.downloaded = None;
-            }
-            RecordVerified::PreserveMatching => {
-                if !slots
-                    .downloaded
-                    .as_ref()
-                    .is_some_and(|existing| same_identity(existing, &update))
-                {
-                    slots.downloaded = None;
-                }
-            }
-        }
-        let already_downloaded = slots.downloaded.is_some();
+        let already_downloaded = verified.is_some();
+        slots.downloaded = verified;
         slots.pending = Some(update);
         (generation, already_downloaded)
     }
@@ -245,7 +215,7 @@ impl<P: Clone, D: Clone> UpdateState<P, D> {
             return Err(if expected_generation.is_some() {
                 STALE_HANDLE_ERROR.to_string()
             } else {
-                "no verified update is ready to install".to_string()
+                NO_VERIFIED_UPDATE_ERROR.to_string()
             });
         };
         if !slots.matches_generation(expected_generation) {
@@ -254,10 +224,26 @@ impl<P: Clone, D: Clone> UpdateState<P, D> {
         let verified = slots
             .downloaded
             .clone()
-            .ok_or_else(|| "no verified update is ready to install".to_string())?;
+            .ok_or_else(|| NO_VERIFIED_UPDATE_ERROR.to_string())?;
         let generation = slots.generation;
         self.installing = true;
         Ok((verified, generation))
+    }
+
+    pub(super) fn clear_downloaded_path(
+        &mut self,
+        removed_path: &Path,
+        path_of: impl Fn(&D) -> &Path,
+    ) {
+        for slots in self.slots_by_window.values_mut() {
+            if slots
+                .downloaded
+                .as_ref()
+                .is_some_and(|item| path_of(item) == removed_path)
+            {
+                slots.downloaded = None;
+            }
+        }
     }
 
     pub(super) fn complete_install(
@@ -273,18 +259,7 @@ impl<P: Clone, D: Clone> UpdateState<P, D> {
                 slots.pending = None;
             }
         }
-        for (other, slots) in self.slots_by_window.iter_mut() {
-            if other == label {
-                continue;
-            }
-            if slots
-                .downloaded
-                .as_ref()
-                .is_some_and(|item| path_of(item) == removed_path)
-            {
-                slots.downloaded = None;
-            }
-        }
+        self.clear_downloaded_path(removed_path, path_of);
     }
 
     pub(super) fn discard(&mut self, label: &str, generation: Option<u64>) {
