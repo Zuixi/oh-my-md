@@ -4,6 +4,7 @@ import {
   createDocumentIndexEngine,
   createTextAssembler,
   type DocumentIndexEngine,
+  type MarkdownSyntaxOptions,
 } from "@omd/engine/document-index"
 import type {
   DocumentIndexWorkerRequest,
@@ -35,6 +36,7 @@ export interface DocumentIndexWorkerHandlerOptions {
   readonly scheduleSlice?: (run: () => void) => () => void
   readonly maxDocs?: number
   readonly maxTotalChars?: number
+  readonly markdownSyntax?: Partial<MarkdownSyntaxOptions>
   readonly engine?: DocumentIndexEngine
 }
 
@@ -70,6 +72,7 @@ export function createDocumentIndexWorkerHandler(
   const engine = options?.engine ?? createDocumentIndexEngine({
     maxDocs: options?.maxDocs,
     maxTotalChars: options?.maxTotalChars,
+    markdownSyntax: options?.markdownSyntax,
   })
   const tabs = new Map<number, TabMeta>()
   const pendingOpens = new Map<number, PendingOpenStream>()
@@ -279,6 +282,15 @@ export function createDocumentIndexWorkerHandler(
         if (meta?.dirty) scheduleWork()
         return
       }
+      case "setMarkdownSyntax": {
+        if (!engine.setMarkdownSyntax(request.markdownSyntax)) return
+        for (const meta of tabs.values()) {
+          meta.dirty = true
+          meta.updatedAt = ++updateClock
+        }
+        if (pickNextDirtyTab() !== null) scheduleWork()
+        return
+      }
       case "close":
         pendingOpens.delete(request.tabId)
         tabs.delete(request.tabId)
@@ -293,12 +305,13 @@ export function createDocumentIndexWorkerHandler(
     try {
       dispatchRequest(request)
     } catch (error) {
-      const meta = tabs.get(request.tabId)
+      const tabId = "tabId" in request ? request.tabId : (activeTabId ?? 0)
+      const meta = tabs.get(tabId)
       if (meta) meta.dirty = false
       const { documentId, version } = requestIdentity(request, meta)
       postMessage({
         type: "error",
-        tabId: request.tabId,
+        tabId,
         documentId,
         version,
         message: formatError(error),

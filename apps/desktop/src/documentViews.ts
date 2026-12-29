@@ -457,6 +457,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       tabSize: settings.tabSize,
       spellcheck: settings.spellcheck,
       autoPair: settings.autoPair,
+      markdownSyntax: settings.markdownSyntax,
       readOnly,
       performancePolicy: documentScaleRegistry.performancePolicy(tabId),
       onInspectMedia: target => { if (isActiveBinding()) deps.onInspectMedia?.(target) },
@@ -475,6 +476,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       applyEditorSettings(view, {
         spellcheck: settings.spellcheck,
         autoPair: settings.autoPair,
+        markdownSyntax: settings.markdownSyntax,
         tabSize: settings.tabSize,
       })
       if (tabId !== undefined) {

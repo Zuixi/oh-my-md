@@ -13,7 +13,7 @@ import { extractSessionState } from "./sessionRestore"
 import type { DocumentStore } from "./documentStore"
 import type { EditorRegistry } from "./editorRegistry"
 import { forEachLiveView, type DocumentViews } from "./documentViews"
-import { applyEditorSettings } from "./Editor"
+import { applyEditorSettings, type EditorSettingsUpdate } from "./Editor"
 import { restoredFolderHandoffFor } from "./useAppWorkspaceRuntime"
 import type { TabLifecycle } from "./appTabs"
 import type { DocumentScaleRegistry } from "./documentScaleRegistry"
@@ -44,7 +44,7 @@ import { isMainWindow } from "./windowScope"
 import { isWindows } from "./platform"
 import type { AppTheme } from "./theme"
 import type { UserSettings } from "./settings"
-import type { AutoPairOptions } from "@omd/engine"
+import type { AutoPairOptions, MarkdownSyntaxOptions } from "@omd/engine"
 
 /** Session writes are debounced to one per quiet second. */
 export const SESSION_SAVE_DEBOUNCE_MS = 1000
@@ -103,6 +103,8 @@ export interface AppLifecycleHost {
   readonly setThemeSyncReady: () => void
   readonly applySpellcheck: (on: boolean) => void
   readonly applyAutoPair: (next: AutoPairOptions) => void
+  readonly applyMarkdownSyntax?: (next: MarkdownSyntaxOptions) => void
+  readonly applyEditorSettings?: (update: EditorSettingsUpdate) => void
   readonly applyTabSize?: (tabSize: number) => void
   readonly adoptRecovery: (draft: RecoveryDraft) => number | null
   readonly saveTab?: (tabId: number) => Promise<void>
@@ -144,8 +146,10 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
           isMounted: () => host.mountedRef.current,
           applySpellcheck: host.applySpellcheck,
           applyAutoPair: host.applyAutoPair,
+          applyMarkdownSyntax: host.applyMarkdownSyntax,
           applyTabSize: host.applyTabSize,
-          applyEditorSettings: update => forEachLiveView(host.registry, view => applyEditorSettings(view, update)),
+          applyEditorSettings: host.applyEditorSettings
+            ?? (update => forEachLiveView(host.registry, view => applyEditorSettings(view, update))),
           getSettingsState: host.getSettings,
           commitSettings: host.commitSettings,
           commitTheme: host.commitTheme,

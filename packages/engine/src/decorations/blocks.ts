@@ -15,6 +15,7 @@ import { TableWidget } from "./widgets/table"
 import { createComplexTableWidget } from "./widgets/complexTable"
 import { HtmlImageBlockWidget } from "./widgets/htmlImageBlock"
 import { parseComplexTableBlock } from "../parse/complexTable"
+import { markdownSyntaxFacet } from "../parse/syntaxOptions"
 import { parseSafeHtmlImgTag } from "../semantic/htmlImg"
 import { tableDataFromNode } from "../tables/model"
 import { isTableShownAsSource } from "../tables/sourceReveal"
@@ -288,6 +289,7 @@ export function blockRules(
             blockEmbed(node.node),
             state.facet(imageResolver),
             editorReferenceContext(state).resolveReference,
+            state.facet(markdownSyntaxFacet),
           ),
           block: true,
         }),

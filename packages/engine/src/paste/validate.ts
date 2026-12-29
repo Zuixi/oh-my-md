@@ -15,8 +15,9 @@
 
 import type { EditorState, Text } from "@codemirror/state"
 import { syntaxTree } from "@codemirror/language"
-import type { Parser, SyntaxNode, Tree } from "@lezer/common"
+import type { SyntaxNode, Tree } from "@lezer/common"
 import { markdownLanguageSupport } from "../parse/markdown"
+import { markdownSyntaxFacet, type MarkdownSyntaxOptions } from "../parse/syntaxOptions"
 import { canSerializeComplexTable } from "./serializeComplexTable"
 import {
   MAX_PASTE_VALIDATED_INSERT_CHARS,
@@ -40,11 +41,10 @@ export type PasteCandidateIntent =
 export interface PasteValidationRequest {
   readonly state: EditorState
   readonly range: PasteValidationRange
-  /** host 已规整（`normalizeBlockPaste`）过的最终候选文本。 */
   readonly text: string
-  /** serializer 给出的边界事实。 */
   readonly boundary: PasteBoundary
   readonly intent: PasteCandidateIntent
+  readonly markdownSyntax?: MarkdownSyntaxOptions
 }
 
 export type PasteValidationRejection =
@@ -83,9 +83,7 @@ let parseCalls = 0
 let maxContextChars = MAX_PASTE_VALIDATION_CONTEXT_CHARS
 let maxInsertChars = MAX_PASTE_VALIDATED_INSERT_CHARS
 let injectedParse: ((source: string) => Tree) | null = null
-let cachedParser: Parser | null = null
 
-/** 仅供测试：装/卸注入点并清零解析计数（`null` = 恢复生产路径）。 */
 export function setPasteValidationTestSeams(seams: PasteValidationTestSeams | null): void {
   maxContextChars = seams?.maxContextChars ?? MAX_PASTE_VALIDATION_CONTEXT_CHARS
   maxInsertChars = seams?.maxInsertChars ?? MAX_PASTE_VALIDATED_INSERT_CHARS
@@ -93,16 +91,14 @@ export function setPasteValidationTestSeams(seams: PasteValidationTestSeams | nu
   parseCalls = 0
 }
 
-/** 仅供测试：自上次 `setPasteValidationTestSeams` 以来的解析次数。 */
 export function pasteValidationTestParseCalls(): number {
   return parseCalls
 }
 
-function parseOnce(source: string): Tree {
+function parseOnce(source: string, markdownSyntax?: MarkdownSyntaxOptions): Tree {
   parseCalls++
   if (injectedParse !== null) return injectedParse(source)
-  cachedParser ??= markdownLanguageSupport().language.parser
-  return cachedParser.parse(source)
+  return markdownLanguageSupport(markdownSyntax).language.parser.parse(source)
 }
 
 // ----------------------------------------------------------------- entry
@@ -125,7 +121,8 @@ export function validatePasteCandidate(request: PasteValidationRequest): PasteVa
 
   const prefix = doc.sliceString(window.start, from)
   const suffix = doc.sliceString(to, window.end)
-  const parsed = parseOnce(prefix + text + suffix)
+  const syntax = request.markdownSyntax ?? request.state.facet(markdownSyntaxFacet)
+  const parsed = parseOnce(prefix + text + suffix, syntax)
   const reason = inspectSyntheticTree(parsed, prefix.length, prefix.length + text.length, request)
   return reason === null ? { kind: "accepted" } : { kind: "rejected", reason }
 }

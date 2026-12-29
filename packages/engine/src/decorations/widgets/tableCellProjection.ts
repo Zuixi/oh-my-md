@@ -60,8 +60,8 @@ interface RenderCtx {
   readonly references: MarkdownReferenceContext
 }
 
-function parser(): { parse(source: string): { topNode: SyntaxNode } } {
-  return cellLanguage().parser
+function parser(options?: EditableCellOptions): { parse(source: string): { topNode: SyntaxNode } } {
+  return cellLanguage(options?.markdownSyntax).parser
 }
 
 function referenceContext(source: string, options?: EditableCellOptions): MarkdownReferenceContext {
@@ -127,7 +127,7 @@ export function hiddenCellMarkSpans(
     }
     for (let child = node.firstChild; child; child = child.nextSibling) visit(child)
   }
-  visit(parser().parse(source).topNode)
+  visit(parser(options).parse(source).topNode)
   if (raw.length <= 1) return raw
   raw.sort((a, b) => a[0] - b[0] || a[1] - b[1])
   const merged: [number, number][] = [raw[0]]
@@ -188,8 +188,9 @@ export function stepOverHiddenCellMarks(
   source: string,
   pos: number,
   dir: 1 | -1,
+  options?: EditableCellOptions,
 ): HiddenMarkStep | null {
-  const spans = hiddenCellMarkSpans(source)
+  const spans = hiddenCellMarkSpans(source, options)
   if (spans.length === 0) return null
   const leading = source.length - source.trimStart().length
   const trailing = source.trimEnd().length
@@ -215,7 +216,7 @@ export function renderEditableCell(
     options,
     references: referenceContext(source, options),
   }
-  const top = parser().parse(source).topNode
+  const top = parser(options).parse(source).topNode
   if (top.from > 0) appendText(parent, source.slice(0, top.from), 0, top.from)
   renderChildren(parent, top, ctx, source.length)
   if (selection && selection.to > selection.from) {

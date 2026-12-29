@@ -27,5 +27,10 @@ export {
   type HtmlAnchor,
   type OutlineHeading,
 } from "./types"
+export {
+  DEFAULT_MARKDOWN_SYNTAX,
+  sameMarkdownSyntax,
+  type MarkdownSyntaxOptions,
+} from "../parse/syntaxOptions"
 export type { ReferenceDefinition, ReferenceTarget } from "../semantic/referenceModel"
 export type { DocumentStats } from "../stats"

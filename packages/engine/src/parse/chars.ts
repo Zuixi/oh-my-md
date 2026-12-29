@@ -35,3 +35,5 @@ export const CHAR_LOWER_Z = 122
 export const CHAR_LOWER_F = 102
 export const CHAR_LOWER_H = 104
 export const CHAR_LOWER_W = 119
+export const CHAR_NBSP = 160
+export const CHAR_IDEOGRAPHIC_SPACE = 0x3000

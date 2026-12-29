@@ -3,6 +3,10 @@ import type { EditorState } from "@codemirror/state"
 import type { SyntaxNode } from "@lezer/common"
 import { headingSlug } from "../links"
 import { markdownStructureParser } from "../parse/markdownStructure"
+import {
+  markdownSyntaxFacet,
+  type MarkdownSyntaxOptions,
+} from "../parse/syntaxOptions"
 import { TextInput } from "../parse/textInput"
 import {
   referenceContextForTree,
@@ -22,6 +26,7 @@ export interface CancelExportOptions {
 export interface ExportContext {
   readonly topNode: SyntaxNode
   readonly refs: MarkdownReferenceContext
+  readonly markdownSyntax: MarkdownSyntaxOptions
   readonly nextHeadingId: (plainText: string) => string
   readonly schedule: <T>(task: () => Promise<T>) => Promise<T>
   readonly cancel: (reason?: unknown, options?: CancelExportOptions) => void
@@ -134,12 +139,17 @@ function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
   return { schedule, cancel }
 }
 
-function buildExportContext(topNode: SyntaxNode, refs: MarkdownReferenceContext): ExportContext {
+function buildExportContext(
+  topNode: SyntaxNode,
+  refs: MarkdownReferenceContext,
+  markdownSyntax: MarkdownSyntaxOptions,
+): ExportContext {
   let mathPresent = false
   const limiter = createConcurrencyLimiter(EXPORT_ASYNC_CONCURRENCY)
   return {
     topNode,
     refs,
+    markdownSyntax,
     nextHeadingId: createHeadingIdGenerator(),
     schedule: limiter.schedule,
     cancel: limiter.cancel,
@@ -154,33 +164,29 @@ function buildExportContext(topNode: SyntaxNode, refs: MarkdownReferenceContext)
 }
 
 export function prepareExportDocument(state: EditorState): ExportContext {
+  const syntax = state.facet(markdownSyntaxFacet)
   const liveTree = syntaxTree(state)
   if (liveTree.length >= state.doc.length) {
-    return buildExportContext(liveTree.topNode, snapshotReferenceContext(state))
+    return buildExportContext(liveTree.topNode, snapshotReferenceContext(state), syntax)
   }
-  // HTML export never inspects nested code language ASTs, so the structure-only
-  // Markdown parser matches the full outer tree without running nested grammars.
-  const fullTree = markdownStructureParser().parse(new TextInput(state.doc))
+  const fullTree = markdownStructureParser(syntax).parse(new TextInput(state.doc))
   return buildExportContext(
     fullTree.topNode,
     referenceContextForTree(fullTree, state.doc.length, (from, to) => state.doc.sliceString(from, to)),
+    syntax,
   )
 }
 
-/**
- * Prepares an export AST and reference index without blocking the main thread
- * on large documents: streams the CodeMirror rope through `TextInput` and
- * yields between time-budgeted parser slices.
- */
 export async function prepareExportDocumentAsync(
   state: EditorState,
   options: PrepareExportAsyncOptions = {},
 ): Promise<ExportContext> {
+  const syntax = state.facet(markdownSyntaxFacet)
   const liveTree = syntaxTree(state)
   if (liveTree.length >= state.doc.length) {
-    return buildExportContext(liveTree.topNode, snapshotReferenceContext(state))
+    return buildExportContext(liveTree.topNode, snapshotReferenceContext(state), syntax)
   }
-  const parse = markdownStructureParser().startParse(new TextInput(state.doc))
+  const parse = markdownStructureParser(syntax).startParse(new TextInput(state.doc))
   const budgetMs = Math.max(0, options.budgetMs ?? EXPORT_PARSE_SLICE_MS)
   const now = options.now ?? (() => performance.now())
   const yieldSlice = options.yieldSlice ?? defaultYieldSlice
@@ -193,6 +199,7 @@ export async function prepareExportDocumentAsync(
       return buildExportContext(
         tree.topNode,
         referenceContextForTree(tree, state.doc.length, (from, to) => state.doc.sliceString(from, to)),
+        syntax,
       )
     }
     iterations += 1

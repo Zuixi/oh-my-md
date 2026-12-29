@@ -3,10 +3,21 @@ import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { makeState } from "./helpers"
 
+const ALL_RISE = { subscript: true, superscript: true } as const
+
 const COMBO_TABLE = [
   "| cell |",
   "|------|",
   "| <kbd>Ctrl</kbd> H~2~O 2^10^ [ref][id] ![pic][img] `a \\| b` |",
+  "",
+  '[id]: https://r.example "RT"',
+  '[img]: ./c.png "CT"',
+].join("\n")
+
+const COMBO_HTML_RISE_TABLE = [
+  "| cell |",
+  "|------|",
+  "| <kbd>Ctrl</kbd> H<sub>2</sub>O 2<sup>10</sup> [ref][id] ![pic][img] `a \\| b` |",
   "",
   '[id]: https://r.example "RT"',
   '[img]: ./c.png "CT"',
@@ -218,7 +229,7 @@ describe("exportRichHtml", () => {
     const doc = [
       "| pipe | break | list | image | math | rise |",
       "|---|---|---|---|---|---|",
-      "| a \\| b | before<br>after | 1. one<br>2. `two` | ![alt](x.png) | $x_1$ | H~2~O 2^10^ |",
+      "| a \\| b | before<br>after | 1. one<br>2. `two` | ![alt](x.png) | $x_1$ | H<sub>2</sub>O 2<sup>10</sup> |",
     ].join("\n")
     const html = await exportRichHtml(makeState(doc), {
       resolveImageSrc: src => `data:image/png;base64,${src}`,
@@ -232,6 +243,14 @@ describe("exportRichHtml", () => {
     expect(html).not.toContain("<code>x_1</code>")
     expect(html).toContain("<sub>2</sub>")
     expect(html).toContain("<sup>10</sup>")
+
+    const shorthandDoc = "| rise |\n|---|\n| H~2~O 2^10^ |"
+    const defaultHtml = await exportRichHtml(makeState(shorthandDoc))
+    expect(defaultHtml).toContain("H~2~O 2^10^")
+    expect(defaultHtml).not.toContain("<sub>2</sub>")
+    const optInHtml = await exportRichHtml(makeState(shorthandDoc, [], undefined, ALL_RISE))
+    expect(optInHtml).toContain("<sub>2</sub>")
+    expect(optInHtml).toContain("<sup>10</sup>")
   })
 
   it("resolves cell references defined after the table, with titles", async () => {
@@ -362,7 +381,7 @@ describe("exportRichHtml", () => {
   })
 
   it("projects kbd beside sub/sup, titled references and a shielded pipe without loss", async () => {
-    const html = await exportRichHtml(makeState(COMBO_TABLE), {
+    const html = await exportRichHtml(makeState(COMBO_HTML_RISE_TABLE), {
       resolveImageSrc: src => `data:image/png;base64,${src}`,
     })
     expect(html).toContain("<kbd>Ctrl</kbd>")
@@ -371,6 +390,14 @@ describe("exportRichHtml", () => {
     expect(html).toContain('<a href="https://r.example" title="RT">ref</a>')
     expect(html).toContain('<img src="data:image/png;base64,./c.png" alt="pic" title="CT">')
     expect(html).toContain("<code>a | b</code>")
+
+    const optInHtml = await exportRichHtml(makeState(COMBO_TABLE, [], undefined, ALL_RISE), {
+      resolveImageSrc: src => `data:image/png;base64,${src}`,
+    })
+    expect(optInHtml).toContain("<kbd>Ctrl</kbd>")
+    expect(optInHtml).toContain("<sub>2</sub>")
+    expect(optInHtml).toContain("<sup>10</sup>")
+    expect(optInHtml).toContain("<code>a | b</code>")
   })
 
   it("does not rewrite remote http image src", async () => {

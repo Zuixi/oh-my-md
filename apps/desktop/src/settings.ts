@@ -1,17 +1,21 @@
 import {
   DEFAULT_AUTO_PAIR,
+  DEFAULT_MARKDOWN_SYNTAX,
   DEFAULT_PRINT_SETUP,
   MARGIN_MAX_MM,
   MARGIN_MIN_MM,
+  sameMarkdownSyntax,
   sanitizePrintSetup,
   type AutoPairOptions,
   type HeadingPageBreak,
+  type MarkdownSyntaxOptions,
   type PageOrientation,
   type PaperName,
 } from "@omd/engine"
 import type { StoredLocale } from "./i18n"
 
 export { pageSetupFromSettings } from "./exportPolicy"
+export { sameMarkdownSyntax }
 
 export type AppTheme = "system" | "light" | "dark"
 export type DefaultEditorMode = "live" | "source"
@@ -69,8 +73,8 @@ export interface UserSettings {
   tabSize: TabSize
   defaultMode: DefaultEditorMode
   spellcheck: boolean
-  /** Engine-owned auto pairing toggles; persisted as one nested settings field. */
   autoPair: AutoPairOptions
+  markdownSyntax: MarkdownSyntaxOptions
   locale: StoredLocale
   /** CSS pixel width the PNG exporter renders at (see `EXPORT_WIDTH_MIN/MAX`). */
   exportWidth: number
@@ -113,9 +117,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
   tabSize: 2,
   defaultMode: "live",
   spellcheck: false,
-  // 引擎默认值的单一来源（packages/engine/src/format/autoPair.ts）；此处只做浅拷贝，
-  // 避免 desktop 侧再维护一份必须与引擎一致的字面量。
   autoPair: { ...DEFAULT_AUTO_PAIR },
+  markdownSyntax: { ...DEFAULT_MARKDOWN_SYNTAX },
   locale: "auto",
   // A 4K/Retina-safe PNG: 800 CSS px at 2x yields 1600 px wide.
   exportWidth: EXPORT_WIDTH_DEFAULT,
@@ -160,10 +163,6 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
 
   const spellcheck = Boolean(raw.spellcheck)
 
-  // settings.json written before the toggles existed has no `autoPair` (and a
-  // hand-edited file may carry only some of the three): booleanize every flag
-  // so `undefined` never reaches the engine's compartment. The fallback for each
-  // flag is the engine constant — one source of truth for the defaults.
   const storedAutoPair: Partial<AutoPairOptions> = raw.autoPair ?? {}
   const flag = (value: boolean | undefined, fallback: boolean): boolean =>
     typeof value === "boolean" ? value : fallback
@@ -171,6 +170,12 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
     brackets: flag(storedAutoPair.brackets, DEFAULT_AUTO_PAIR.brackets),
     quotes: flag(storedAutoPair.quotes, DEFAULT_AUTO_PAIR.quotes),
     markdownSyntax: flag(storedAutoPair.markdownSyntax, DEFAULT_AUTO_PAIR.markdownSyntax),
+  }
+
+  const storedMarkdownSyntax: Partial<MarkdownSyntaxOptions> = raw.markdownSyntax ?? {}
+  const markdownSyntax: MarkdownSyntaxOptions = {
+    subscript: flag(storedMarkdownSyntax.subscript, DEFAULT_MARKDOWN_SYNTAX.subscript),
+    superscript: flag(storedMarkdownSyntax.superscript, DEFAULT_MARKDOWN_SYNTAX.superscript),
   }
 
   const locale: StoredLocale =
@@ -219,6 +224,7 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
     defaultMode,
     spellcheck,
     autoPair,
+    markdownSyntax,
     locale,
     exportWidth,
     exportScale,

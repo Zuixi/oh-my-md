@@ -1,3 +1,4 @@
+import { markdownSyntaxKey } from "../../parse/syntaxOptions"
 import { trimmedCellLeadingOffset } from "../../tables/edit"
 import { cellEdgeOffsetAt, spanOffsetAtPoint } from "./tableCellHit"
 import { renderEditableCell, type EditableCellOptions } from "./tableCellProjection"
@@ -16,6 +17,7 @@ interface SyncSnapshot {
   readonly composing: boolean
   readonly resolveSrc: EditableCellOptions["resolveSrc"]
   readonly resolveReference: EditableCellOptions["resolveReference"]
+  readonly markdownSyntaxKey: number
   readonly readOnly: boolean
 }
 
@@ -73,6 +75,7 @@ function sameSyncSnapshot(prev: SyncSnapshot, next: SyncSnapshot): boolean {
     && prev.composing === next.composing
     && prev.resolveSrc === next.resolveSrc
     && prev.resolveReference === next.resolveReference
+    && prev.markdownSyntaxKey === next.markdownSyntaxKey
     && prev.readOnly === next.readOnly
 }
 
@@ -91,6 +94,7 @@ export function syncEditableCell(
     composing: options?.composing ?? false,
     resolveSrc: options?.resolveSrc,
     resolveReference: options?.resolveReference,
+    markdownSyntaxKey: markdownSyntaxKey(options?.markdownSyntax),
     readOnly: options?.readOnly ?? false,
   }
   const previous = lastSyncSnapshots.get(projection)

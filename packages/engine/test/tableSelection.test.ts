@@ -366,7 +366,7 @@ describe("cellVisibleSelectionRuns", () => {
     renderTableCellContent(root, source, undefined, { pipeEscapes: "gfm-table", resolveReference })
     const visible = root.textContent ?? ""
     expect(visible).toBe("ref tail")
-    expect(cellVisibleSelectionRuns(source, visible, 1, 4, resolveReference))
+    expect(cellVisibleSelectionRuns(source, visible, 1, 4, { resolveReference }))
       .toEqual([{ start: 0, end: 3 }])
   })
 

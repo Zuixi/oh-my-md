@@ -1,5 +1,7 @@
 import type { StateEffect } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
+import type { CellParseOptions } from "../../parse/cell"
+import { markdownSyntaxKey, type MarkdownSyntaxOptions } from "../../parse/syntaxOptions"
 import { closeTableEdit, getTableEditSession } from "../../tables/directEdit"
 import { tableCellAt, type TableCellData, type TableData } from "../../tables/model"
 import { tableAt } from "../../tables/navigate"
@@ -51,6 +53,7 @@ export type { ResolveReference, ResolveSrc }
 
 export class TableWidget extends BlockWidget implements TableWidgetHost {
   readonly table: TableData
+  readonly cellOptions: CellParseOptions
   private _view: EditorView | undefined
   private wrap: HTMLDivElement | undefined
   private equalityKeyCache: string | undefined
@@ -62,9 +65,15 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     embed?: BlockEmbed,
     readonly resolveSrc?: ResolveSrc,
     readonly resolveReference?: ResolveReference,
+    readonly markdownSyntax?: MarkdownSyntaxOptions,
   ) {
     super(src, pos, embed)
     this.table = table
+    this.cellOptions = {
+      pipeEscapes: "gfm-table",
+      resolveReference,
+      markdownSyntax,
+    }
   }
 
   get view(): EditorView | undefined { return this._view }
@@ -82,6 +91,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       && this.equalityKey === other.equalityKey
       && this.resolveSrc === other.resolveSrc
       && this.resolveReference === other.resolveReference
+      && markdownSyntaxKey(this.markdownSyntax) === markdownSyntaxKey(other.markdownSyntax)
   }
 
   override get estimatedHeight() {
@@ -117,6 +127,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     const cells = tableRowCellCollections(body ?? dom)
     if (cells.length === 0) return false
     const referenceChanged = prev.resolveReference !== this.resolveReference
+    const markdownSyntaxChanged = markdownSyntaxKey(prev.markdownSyntax) !== markdownSyntaxKey(this.markdownSyntax)
     const imageSrcChanged = prev.resolveSrc !== this.resolveSrc
     const hasImages = imageSrcChanged
       && (body ?? dom).querySelector("img.omd-image, .omd-image-broken") !== null
@@ -143,9 +154,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       active.destroy()
       const el = cells[active.row]?.[active.column]
       if (el) {
-        renderCellSlot(
-          el, this.cellDataAt(active.row, active.column), this.resolveSrc, this.resolveReference,
-        )
+        renderCellSlot(el, this.cellDataAt(active.row, active.column), this.resolveSrc, this.cellOptions)
       }
     } else if (moveInput && viewActive && viewActive.host !== body) {
       viewActive.destroy()
@@ -164,7 +173,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
           painted = true
         }
       }
-      if (!painted && (referenceChanged || hasImages)) {
+      if (!painted && (referenceChanged || markdownSyntaxChanged || hasImages)) {
         active.paint()
       }
     }
@@ -182,8 +191,8 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
           const now = afterRow?.cells[c] ?? null
           const cellNeedsImageRefresh = hasImages
             && el.querySelector("img.omd-image, .omd-image-broken") !== null
-          if (referenceChanged || cellNeedsImageRefresh || was?.source !== now?.source) {
-            renderCellSlot(el, now, this.resolveSrc, this.resolveReference)
+          if (referenceChanged || markdownSyntaxChanged || cellNeedsImageRefresh || was?.source !== now?.source) {
+            renderCellSlot(el, now, this.resolveSrc, this.cellOptions)
           }
         }
         if (before.aligns[c] !== after.aligns[c]) {
@@ -245,7 +254,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       (row, column) => tableCellAt(owner.table, row, column),
       clientX,
       clientY,
-      owner.resolveReference,
+      owner.cellOptions,
     )
   }
 
@@ -257,7 +266,13 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
   ): DOMRect[] {
     const host = findBlockBody(dom) ?? dom
     const owner = domOwner.get(host) ?? this
-    return renderedTableSelectionRects(owner.table, dom, blockRange, selRange, owner.resolveReference)
+    return renderedTableSelectionRects(
+      owner.table,
+      dom,
+      blockRange,
+      selRange,
+      owner.cellOptions,
+    )
   }
 
   override ignoreEvent(event: Event) {
@@ -296,7 +311,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       host,
       table,
       (row, column) => tableCellAt(owner.table, row, column),
-      owner.resolveReference,
+      owner.cellOptions,
     )
     if (event.shiftKey) {
       const active = viewInputControllers.get(view)
@@ -309,7 +324,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
         restoreTableCell(active.host, active.row, active.column)
       }
       const head = table.from + cell.from
-        + renderedCellSourceOffset(cell, slot.element, event.clientX, event.clientY, owner.resolveReference)
+        + renderedCellSourceOffset(cell, slot.element, event.clientX, event.clientY, owner.cellOptions)
       view.dispatch({ selection: { anchor, head }, effects: [closeTableEdit()], scrollIntoView: false })
       view.focus()
       const drag = startTableSelectionDrag({
@@ -329,7 +344,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       view,
       event,
       anchor: table.from + cell.from
-        + pressCaretOffset(cell, slot.element, controller?.input ?? null, event, owner.resolveReference),
+        + pressCaretOffset(cell, slot.element, controller?.input ?? null, event, owner.cellOptions),
       renderedOffset,
       onPromote: closeActiveInput,
       promoteEffects: [closeTableEdit()],
@@ -361,7 +376,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     const hr = document.createElement("tr")
     for (const [i, c] of this.table.header.cells.entries()) {
       const th = document.createElement("th")
-      renderCellSlot(th, c ?? null, this.resolveSrc, this.resolveReference)
+      renderCellSlot(th, c ?? null, this.resolveSrc, this.cellOptions)
       if (this.table.aligns[i]) th.style.textAlign = this.table.aligns[i]
       hr.appendChild(th)
     }
@@ -373,7 +388,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       for (let i = 0; i < this.table.header.cells.length; i++) {
         const cell = row.cells[i]
         const td = document.createElement("td")
-        renderCellSlot(td, cell ?? null, this.resolveSrc, this.resolveReference)
+        renderCellSlot(td, cell ?? null, this.resolveSrc, this.cellOptions)
         if (this.table.aligns[i]) td.style.textAlign = this.table.aligns[i]
         tr.appendChild(td)
       }

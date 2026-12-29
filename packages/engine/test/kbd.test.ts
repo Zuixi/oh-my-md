@@ -147,8 +147,12 @@ describe("cell projection", () => {
         { type: "code", text: "c" },
       ],
     }])
-    const mixed = parseCell("H~2~O <kbd>Ctrl</kbd> **b**")
-    expect(mixed.map(node => node.type)).toEqual(["text", "sub", "text", "kbd", "text", "strong"])
+    const mixedDefault = parseCell("H<sub>2</sub>O <kbd>Ctrl</kbd> **b**")
+    expect(mixedDefault.map(node => node.type)).toEqual(["text", "sub", "text", "kbd", "text", "strong"])
+    const mixedOptIn = parseCell("H~2~O <kbd>Ctrl</kbd> **b**", {
+      markdownSyntax: { subscript: true, superscript: false },
+    })
+    expect(mixedOptIn.map(node => node.type)).toEqual(["text", "sub", "text", "kbd", "text", "strong"])
   })
 
   it("keeps invalid forms as visible literal cell text", () => {

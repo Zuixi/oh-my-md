@@ -14,7 +14,13 @@
 import { EditorState } from "@codemirror/state"
 import type { Extension } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { exportHtml, inVerbatim, isLivePreview } from "@omd/engine"
+import {
+  exportHtml,
+  inVerbatim,
+  isLivePreview,
+  markdownSyntaxFacet,
+  type MarkdownSyntaxOptions,
+} from "@omd/engine"
 
 /** Marks the HTML flavor as an oh-my-md Markdown copy (see `isInternalMarkdownCopyHtml`). */
 export const OMD_INTERNAL_COPY_ATTR = "data-omd-markdown-copy"
@@ -66,7 +72,7 @@ function writeRichCopy(event: ClipboardEvent, view: EditorView, cut: boolean): b
     return false
   const markdown = view.state.sliceDoc(sel.from, sel.to)
   if (markdown.length === 0) return false
-  const html = richCopyHtml(markdown)
+  const html = richCopyHtml(markdown, view.state.facet(markdownSyntaxFacet))
   if (html === null) return false
 
   event.preventDefault()
@@ -84,8 +90,11 @@ function writeRichCopy(event: ClipboardEvent, view: EditorView, cut: boolean): b
  * document shell (CSP meta, print CSS, title) belongs to file export, and a
  * styled container would fight the destination app's own styles.
  */
-function richCopyHtml(markdown: string): string | null {
-  const full = exportHtml(EditorState.create({ doc: markdown }))
+function richCopyHtml(markdown: string, markdownSyntax: MarkdownSyntaxOptions): string | null {
+  const full = exportHtml(EditorState.create({
+    doc: markdown,
+    extensions: [markdownSyntaxFacet.of(markdownSyntax)],
+  }))
   const body = EXPORT_BODY.exec(full)?.[1] ?? ""
   if (body.trim() === "") return null
   return `<div ${OMD_INTERNAL_COPY_ATTR}="1">${body}</div>`

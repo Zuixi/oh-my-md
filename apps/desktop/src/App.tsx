@@ -96,7 +96,7 @@ export default function App(props: AppProps) {
   const lightbox = useMediaLightbox(workspace.activeId, session.documentId)
 
   // ---- UI state ----------------------------------------------------------
-  const chrome = useAppChrome({ services, registry })
+  const chrome = useAppChrome({ services, registry, documentIndex })
   const {
     transientStatus, setTransientStatus, showTransientStatus,
     updateState, setUpdateState, updateStatus, setUpdateStatus,
@@ -109,7 +109,8 @@ export default function App(props: AppProps) {
     openingProgress, setOpeningProgress, openingLabel, setOpeningLabel,
     paletteOpen, setPaletteOpen, quickOpenState, setQuickOpenState,
     largeDocNotices, setLargeDocNotice, conflictFocusToken, setConflictFocusToken,
-    skippedMarkersMessage, showSkippedMarkersStatus, applySpellcheck, applyAutoPair, applyTabSize,
+    skippedMarkersMessage, showSkippedMarkersStatus, applySpellcheck, applyAutoPair,
+    applyMarkdownSyntax, applyTabSize, applyEditorSettings,
   } = chrome
   const {
     treeModel, treeModelRef, treeErrorSignaturesRef, treePollInFlightRef,
@@ -276,7 +277,7 @@ export default function App(props: AppProps) {
     commitSettings: next => { settingsRef.current = next; setSettings(next) },
     commitTheme: setTheme,
     setThemeSyncReady: () => setThemeSyncReady(true),
-    applySpellcheck, applyAutoPair, applyTabSize,
+    applySpellcheck, applyAutoPair, applyMarkdownSyntax, applyTabSize, applyEditorSettings,
     adoptRecovery,
     saveTab: tabId => saveFileRef.current(tabId, "explicit"),
     isOpening: () => openingRef.current,
