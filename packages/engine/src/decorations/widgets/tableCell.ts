@@ -1,6 +1,8 @@
 import { parseCell, type CellNode, type CellParseOptions } from "../../parse/cell"
-import type { TableCellData, TableData } from "../../tables/model"
+import { tableCellAt, type TableCellData, type TableData } from "../../tables/model"
 import { applyCachedImageAttributes } from "./image"
+
+export { tableCellAt }
 
 export type ResolveSrc = (src: string) => string
 
@@ -15,7 +17,6 @@ function renderCellContainer(
   parent.appendChild(el)
 }
 
-// CellNode 的 DOM 投影：Preview 与表格 widget 共用这一份，导出侧的 HTML 版见 export/html.ts。
 function renderCellNode(parent: HTMLElement, node: CellNode, resolveSrc?: ResolveSrc): void {
   switch (node.type) {
     case "text": parent.appendChild(document.createTextNode(node.text)); return
@@ -43,7 +44,6 @@ function renderCellNode(parent: HTMLElement, node: CellNode, resolveSrc?: Resolv
     case "link": {
       const a = document.createElement("a")
       a.href = node.href
-      // title 是可选语义：没有就不写属性，避免空 title 弹出空提示。
       if (node.title !== null) a.title = node.title
       a.target = "_blank"
       a.rel = "noopener noreferrer"
@@ -77,25 +77,9 @@ function renderCellNode(parent: HTMLElement, node: CellNode, resolveSrc?: Resolv
     }
     case "br": parent.appendChild(document.createElement("br")); return
     case "hr": parent.appendChild(document.createElement("hr")); return
-    case "ul": renderCellContainer(parent, "ul", node.children, resolveSrc); return
-    case "ol": renderCellContainer(parent, "ol", node.children, resolveSrc); return
-    case "li": renderCellContainer(parent, "li", node.children, resolveSrc); return
-    case "blockquote": renderCellContainer(parent, "blockquote", node.children, resolveSrc); return
-    case "pre": {
-      const pre = document.createElement("pre")
-      const code = document.createElement("code")
-      code.textContent = node.text
-      pre.appendChild(code)
-      parent.appendChild(pre)
-      return
-    }
   }
 }
 
-// cell 内容按引擎自有的 markdown parser 解析后再渲染（任意语法：粗体/斜体/删除线/
-// 高亮/下划线/上下标/行内代码/行内数学/链接/autolink/图片/emoji/HTML 实体/`<br>`/
-// 列表/引用/代码块/分隔线），不再是手写正则。`options` 原样交给 `parseCell`
-// （GFM 管道屏蔽、表格外引用定义）。
 export function renderTableCellContent(
   parent: HTMLElement,
   source: string,
@@ -105,16 +89,8 @@ export function renderTableCellContent(
   for (const node of parseCell(source, options)) renderCellNode(parent, node, resolveSrc)
 }
 
-/** Accessible label for a synthesized missing cell (ragged row visual fill). */
 const MISSING_CELL_TITLE = "Missing source cell; add a column or edit Markdown source"
 
-/**
- * Full visual state of one cell slot: content plus the ragged-row missing-slot semantics.
- * `renderInto`, the in-place `updateDOM` patch, and the restore after a cell session all
- * share this so the missing-slot semantics live in one place.
- * `cell === null` is a ragged row's synthesized placeholder: it has no source slot, so it is
- * visually unavailable and never participates in editing.
- */
 export function renderCellSlot(
   el: HTMLElement,
   cell: TableCellData | null,
@@ -134,12 +110,9 @@ export function renderCellSlot(
     el.removeAttribute("aria-disabled")
     el.removeAttribute("title")
   }
-  // The table layer already consumed the `\|` shielding backslash, so the cell source is GFM
-  // table semantics; reference definitions come from outside the table.
   renderTableCellContent(el, cell.text, resolveSrc, { pipeEscapes: "gfm-table", resolveReference })
 }
 
-/** Structural key (cell sources + shape + alignments) for lazy `TableWidget.eq`. */
 export function tableEqualityKey(table: TableData): string {
   const parts: string[] = []
   const encode = (cells: readonly (TableCellData | null)[]) =>
@@ -160,7 +133,6 @@ function findChildTable(root: HTMLElement): HTMLTableElement | null {
 
 function sectionRows(section: HTMLTableSectionElement | null | undefined): ArrayLike<Element> | undefined {
   if (!section) return undefined
-  // `happy-dom` leaves `HTMLTableSectionElement.rows` undefined; `.children` holds the `<tr>` elements.
   return section.rows ?? section.children
 }
 
@@ -170,10 +142,6 @@ function rowCells(row: Element | undefined): ArrayLike<HTMLElement> | undefined 
   return (cells ?? row.children) as ArrayLike<HTMLElement>
 }
 
-/**
- * Direct `HTMLTableElement` row-by-row cell collection traversal (`tHead` + `tBodies`),
- * avoiding `querySelectorAll` and per-row `Array.from` allocations.
- */
 export function tableRowCellCollections(root: HTMLElement): ArrayLike<HTMLElement>[] {
   const table = findChildTable(root)
   if (!table) return []
@@ -197,22 +165,6 @@ export function tableCellElements(body: HTMLElement): HTMLElement[][] {
   return tableRowCellCollections(body).map(cells => Array.from(cells))
 }
 
-/** O(1) cell lookup by slot row (0 = header, 1..n = body rows) and column index. */
-export function tableCellAt(
-  table: TableData,
-  row: number,
-  column: number,
-): TableCellData | null {
-  if (row < 0 || column < 0) return null
-  const cells = row === 0 ? table.header.cells : table.rows[row - 1]?.cells
-  return cells?.[column] ?? null
-}
-
-export function tableCellDataRows(table: TableData): readonly (readonly (TableCellData | null)[])[] {
-  return [table.header.cells, ...table.rows.map(row => row.cells)]
-}
-
-/** Only unchanged row/column shapes qualify for in-place `updateDOM` patching. */
 export function sameTableShape(a: TableData, b: TableData): boolean {
   return a.header.cells.length === b.header.cells.length
     && a.rows.length === b.rows.length

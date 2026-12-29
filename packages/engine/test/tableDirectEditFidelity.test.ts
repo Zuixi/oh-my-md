@@ -5,9 +5,9 @@ import { EditorView } from "@codemirror/view"
 import { makeState } from "./helpers"
 import {
   beginTableEdit,
-  experimentalTableDirectEdit,
   getTableEditSession,
   tableCellInputSpec,
+  tableDirectEdit,
   type TableEditTarget,
 } from "../src/tables/directEdit"
 import { tableAt } from "../src/tables/navigate"
@@ -16,7 +16,7 @@ function mount(doc: string) {
   const parent = document.createElement("div")
   document.body.appendChild(parent)
   const view = new EditorView({
-    state: makeState(doc, [history(), experimentalTableDirectEdit]),
+    state: makeState(doc, [history(), tableDirectEdit]),
     parent,
   })
   return { view, cleanup: () => { view.destroy(); parent.remove() } }
@@ -96,14 +96,12 @@ describe("table direct edit source fidelity", () => {
     const pipeless = "A |  B\n:-----|---:\nC | D"
     const { view, cleanup } = mount(pipeless)
 
-    // Clearing header col 0 adds only the leading pipe on the header row.
     view.dispatch({ effects: beginTableEdit(targetOf(view, 0, 0)) })
     editCell(view, "", 1_000)
     expect(view.state.doc.toString()).toBe("|  |  B\n:-----|---:\nC | D")
     expect(getTableEditSession(view.state)).not.toBeNull()
     expect(tableAt(view.state, 0)?.data.header.cells).toHaveLength(2)
 
-    // Clearing body last col adds only the trailing pipe on that body row.
     view.dispatch({ effects: beginTableEdit(targetOf(view, 1, 1)) })
     editCell(view, "", 2_000)
     expect(view.state.doc.toString()).toBe("|  |  B\n:-----|---:\nC |  |")

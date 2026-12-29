@@ -3,7 +3,7 @@ import { ensureSyntaxTree, forceParsing, syntaxTree } from "@codemirror/language
 import { EditorState } from "@codemirror/state"
 import { EditorView, keymap } from "@codemirror/view"
 import { describe, expect, it } from "vitest"
-import { editorExtensions } from "../src"
+import { editorExtensions, setLivePreview } from "../src"
 import { drainPendingLiveBuild, livePreviewField } from "../src/decorations/build"
 import { getTableEditSession } from "../src/tables/directEdit"
 import { tableNextRowSpec } from "../src/format/tableKeymap"
@@ -22,7 +22,7 @@ function mountLive(doc = "", options?: Parameters<typeof editorExtensions>[0]) {
       selection: { anchor: doc.length },
       extensions: [
         keymap.of(defaultKeymap),
-        editorExtensions({ experimentalTableDirectEdit: true, ...options }),
+        editorExtensions(options),
         EditorView.exceptionSink.of(err => errors.push(err)),
       ],
     }),
@@ -67,92 +67,61 @@ function pressEnter(view: EditorView) {
   return event
 }
 
-async function waitForTable(view: EditorView, timeout = 1000): Promise<HTMLElement | null> {
-  const started = Date.now()
-  while (Date.now() - started < timeout) {
-    const table = view.dom.querySelector<HTMLElement>(".omd-table")
-    if (table) return table
-    await new Promise(resolve => setTimeout(resolve, 5))
-  }
-  return null
-}
-
 describe("authoring a GFM table in live preview", () => {
-  it("keeps typed table lines as source until the caret leaves, then renders the completed table", async () => {
+  it("keeps mid-delimiter typing in source, then immediately renders the HTML table on Enter and opens cell (1, 0)", async () => {
     const { view, errors, cleanup } = mountLive()
     try {
       typeChars(view, TYPED)
       expect(view.state.doc.toString()).toBe(TYPED)
       expect(syntaxTree(view.state).resolveInner(TYPED.length, -1).name).not.toBe("Document")
       expect(view.dom.querySelector(".omd-table")).toBeNull()
-      expect(
-        view.state.field(livePreviewField).specs.some(spec => spec.tag === "widget:block:table"),
-      ).toBe(false)
 
       await nextFrames()
       expect(view.dom.querySelector(".omd-table-cell-input")).toBeNull()
       expect(getTableEditSession(view.state)).toBeNull()
 
       pressEnter(view)
-      expect(view.state.doc.toString()).toBe(`${TYPED}\n`)
-      expect(view.dom.querySelector(".omd-table")).toBeNull()
+      expect(view.state.doc.toString()).toBe(`${TYPED}\n|  |  |`)
+      expect(isTableSourceRevealed(view.state)).toBe(false)
+      expect(view.dom.querySelector(".omd-table table")).not.toBeNull()
+      expect(view.dom.querySelector(".omd-table-src")).toBeNull()
 
-      typeChars(view, "a|b")
-      expect(view.state.doc.toString()).toBe(`${TYPED}\na|b`)
-      expect(view.dom.querySelector(".omd-table")).toBeNull()
-      expect(view.dom.querySelector(".omd-table-cell-input")).toBeNull()
-      expect(
-        view.state.field(livePreviewField).specs.some(spec => spec.tag === "widget:block:table"),
-      ).toBe(false)
+      await nextFrames()
+      expect(getTableEditSession(view.state)?.target).toMatchObject({ row: 1, column: 0 })
+      expect(view.dom.querySelector(".omd-table-cell-input")).not.toBeNull()
       expect(errors).toEqual([])
     } finally {
       cleanup()
     }
   })
 
-  it("renders the completed table with the exact typed header once the caret leaves", async () => {
+  it("renders the table immediately as soon as the caret moves onto the blank line below", () => {
     const { view, errors, cleanup } = mountLive(PREFIX)
     try {
-      typeChars(view, TYPED)
-      pressEnter(view)
-      typeChars(view, "a|b")
-      expect(view.state.doc.toString()).toBe(`${PREFIX}${TYPED}\na|b`)
-      expect(view.dom.querySelector(".omd-table")).toBeNull()
-
-      view.dispatch({ selection: { anchor: 0 } })
+      typeChars(view, "|fdafds|fdasfs|\n|---|---|\n")
+      forceParsing(view, view.state.doc.length, 10_000)
       drainPendingLiveBuild(view)
-
-      const table = await waitForTable(view)
-      expect(table).toBeTruthy()
-      const header = [...table!.querySelectorAll(".omd-table thead th")].map(th => th.textContent)
-      expect(header).toEqual(["head1", "head2-"])
-      const rows = [...table!.querySelectorAll(".omd-table tbody tr")]
-      expect(rows).toHaveLength(1)
-      const cells = [...rows[0].querySelectorAll("td")].map(td => td.textContent)
-      expect(cells).toEqual(["a", "b"])
-      expect(view.state.doc.toString()).toBe(`${PREFIX}${TYPED}\na|b`)
-      expect(errors).toEqual([])
-    } finally {
-      cleanup()
-    }
-  })
-
-  it("drops the source lines when the caret leaves from the blank line below the table", async () => {
-    const { view, errors, cleanup } = mountLive(PREFIX)
-    try {
-      typeChars(view, TYPED)
-      pressEnter(view)
-      // Caret sits on the blank line below the header-only table (still source).
-      expect(view.dom.querySelector(".omd-table-src-head")).not.toBeNull()
-      expect(view.dom.querySelector(".omd-table")).toBeNull()
-
-      // Selection-only jump away touches neither endpoint inside the table node.
-      view.dispatch({ selection: { anchor: 0 } })
-      drainPendingLiveBuild(view)
-
       expect(view.state.field(tableSourceRevealed)).toBeNull()
-      expect(await waitForTable(view)).not.toBeNull()
-      expect(view.dom.querySelector(".omd-table-src-head")).toBeNull()
+      expect(view.dom.querySelector(".omd-table table")).not.toBeNull()
+      expect(view.dom.querySelector(".omd-table-src")).toBeNull()
+      const header = [...view.dom.querySelectorAll(".omd-table thead th")].map(th => th.textContent)
+      expect(header).toEqual(["fdafds", "fdasfs"])
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it("clears any stale source reveal when toggling from Source mode back to Live Preview", () => {
+    const { view, errors, cleanup } = mountLive()
+    try {
+      view.dispatch(setLivePreview(false))
+      typeChars(view, "|fdafds|fdasfs|\n|---|---|\n|fs1|fdfdd3|")
+      view.dispatch(setLivePreview(true))
+      drainPendingLiveBuild(view)
+      expect(isTableSourceRevealed(view.state)).toBe(false)
+      expect(view.dom.querySelector(".omd-table table")).not.toBeNull()
+      expect(view.dom.querySelector(".omd-table-src")).toBeNull()
       expect(errors).toEqual([])
     } finally {
       cleanup()
@@ -179,7 +148,7 @@ describe("authoring a GFM table in live preview", () => {
     }
   })
 
-  it("keeps Enter cell-below/exit behavior on an explicitly revealed table", () => {
+  it("keeps Enter row navigation/append on an explicitly revealed table", () => {
     const tableDoc = "| A | B |\n| --- | --- |\n| a | b |"
     const { view, errors, cleanup } = mountLive(tableDoc)
     try {
@@ -210,15 +179,12 @@ describe("authoring a GFM table in live preview", () => {
     }
   })
 
-  it("keeps an authored table in source when the parser catches up asynchronously", () => {
-    // A document too large for CodeMirror's synchronous parse budget leaves the edited
-    // region outside the tree; the Table node only appears in a later parse-completion
-    // transaction that has no document change of its own.
+  it("keeps mid-delimiter typing in source when the parser catches up asynchronously", () => {
     const prefix = "intro\n\n" + "a\n".repeat(4000)
     let state = EditorState.create({
       doc: prefix,
       selection: { anchor: prefix.length },
-      extensions: [editorExtensions({ experimentalTableDirectEdit: true })],
+      extensions: [editorExtensions()],
     })
     for (const ch of TYPED) {
       const head = state.selection.main.head
@@ -235,5 +201,78 @@ describe("authoring a GFM table in live preview", () => {
     const range = completed.field(tableSourceRevealed)
     expect(range).not.toBeNull()
     expect(completed.doc.sliceString(range!.from, range!.to)).toBe(TYPED)
+  })
+
+  it("never flips an existing rendered table into source when deleting adjacent blank lines", () => {
+    const doc = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+    const { view, errors, cleanup } = mountLive(doc)
+    try {
+      expect(view.dom.querySelector(".omd-table table")).not.toBeNull()
+      const endPos = view.state.doc.length
+      view.dispatch({
+        changes: { from: endPos - 1, to: endPos, insert: "" },
+        selection: { anchor: endPos - 1 },
+        userEvent: "delete.backward",
+      })
+      forceParsing(view, view.state.doc.length, 10_000)
+      drainPendingLiveBuild(view)
+      expect(isTableSourceRevealed(view.state)).toBe(false)
+      expect(view.dom.querySelector(".omd-table table")).not.toBeNull()
+      expect(view.dom.querySelector(".omd-table-src")).toBeNull()
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it("keeps authored source view when completing a new delimiter row by deleting a typo", () => {
+    const draft = "| A | B |\n| --- | ---x |"
+    const { view, errors, cleanup } = mountLive()
+    try {
+      typeChars(view, draft)
+      expect(isTableSourceRevealed(view.state)).toBe(false)
+      const typoAt = draft.indexOf("x")
+      view.dispatch({
+        changes: { from: typoAt, to: typoAt + 1, insert: "" },
+        selection: { anchor: typoAt },
+        userEvent: "delete.backward",
+      })
+      forceParsing(view, view.state.doc.length, 10_000)
+      drainPendingLiveBuild(view)
+      expect(view.state.field(tableSourceRevealed)?.reason).toBe("authored")
+      expect(view.dom.querySelector(".omd-table")).toBeNull()
+      expect(view.dom.querySelectorAll(".omd-table-src").length).toBeGreaterThan(0)
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it("clears source reveal instead of transferring it to an adjacent table when deleting the revealed table", () => {
+    const first = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    const second = "| C | D |\n| --- | --- |\n| 3 | 4 |"
+    const doc = `${first}\n\n${second}`
+    const { view, errors, cleanup } = mountLive(doc)
+    try {
+      view.dispatch({
+        selection: { anchor: 2 },
+        effects: revealTableSource.of(null),
+      })
+      drainPendingLiveBuild(view)
+      expect(isTableSourceRevealed(view.state)).toBe(true)
+
+      view.dispatch({
+        changes: { from: 0, to: first.length + 2, insert: "" },
+        selection: { anchor: 0 },
+        userEvent: "delete.selection",
+      })
+      forceParsing(view, view.state.doc.length, 10_000)
+      drainPendingLiveBuild(view)
+      expect(isTableSourceRevealed(view.state)).toBe(false)
+      expect(view.dom.querySelector(".omd-table table")).not.toBeNull()
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
   })
 })

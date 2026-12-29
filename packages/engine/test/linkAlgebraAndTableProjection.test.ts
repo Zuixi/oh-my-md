@@ -43,7 +43,6 @@ function mountView(
   options: {
     anchor?: number
     readOnly?: boolean
-    directEdit?: boolean
     resolveImageSrc?: (src: string) => string
   } = {},
 ) {
@@ -55,7 +54,6 @@ function mountView(
       selection: { anchor: options.anchor ?? doc.length },
       extensions: [
         editorExtensions({
-          experimentalTableDirectEdit: options.directEdit ?? true,
           resolveImageSrc: options.resolveImageSrc,
         }),
         ...(options.readOnly ? [EditorState.readOnly.of(true)] : []),
@@ -124,7 +122,6 @@ describe("empty-destination inline links and images (HIGH-7)", () => {
       },
     })
 
-    // Heading link + 3 paragraph inline links.
     expect(linkNodes.length).toBeGreaterThanOrEqual(4)
     expect(linkParts(linkNodes[1], ctx)).toMatchObject({ href: "", title: null, text: "docs" })
     expect(linkParts(linkNodes[2], ctx)).toMatchObject({ href: "", title: null, text: "docs" })
@@ -135,7 +132,6 @@ describe("empty-destination inline links and images (HIGH-7)", () => {
     expect(imageNodes.length).toBeGreaterThanOrEqual(2)
     expect(imageParts(imageNodes[1], ctx)).toEqual({ alt: "alt", src: "", title: null })
 
-    // Outline and visibleInlineText treat empty inline destinations as resolved both with and without definitions.
     expect(collectOutline(state)[0]?.text).toBe("Heading docs and alt")
     const noDefDoc = "## Heading [docs]() and ![alt]()"
     expect(collectOutline(makeState(noDefDoc))[0]?.text).toBe("Heading docs and alt")
@@ -143,7 +139,6 @@ describe("empty-destination inline links and images (HIGH-7)", () => {
     expect(visibleInlineText({ sliceString: (a, b) => noDefDoc.slice(a, b) }, headingNode, 3, noDefDoc.length))
       .toBe("Heading docs and alt")
 
-    // Live preview folds [docs](   ) cleanly and keeps ![alt]() source-visible without an empty ImageWidget.
     const previewDoc = "[docs](   )\n\n![alt]()\n\ntail"
     const previewState = makeState(previewDoc).update({ selection: { anchor: previewDoc.length } }).state
     const specs = collectDecorationSpecs(previewState, 0, previewState.doc.length)
@@ -151,7 +146,6 @@ describe("empty-destination inline links and images (HIGH-7)", () => {
     expect(specs.some(s => s.tag === "replace:URL" && s.from === 7 && s.to === 10)).toBe(true)
     expect(specs.some(s => s.tag === "widget:image")).toBe(false)
 
-    // HTML and rich HTML exports degrade empty href/src safely and never emit https://evil.example.
     const syncHtml = exportHtml(state)
     const richHtml = await exportRichHtml(state, { includeReadyScript: false })
     for (const html of [syncHtml, richHtml]) {
@@ -160,7 +154,6 @@ describe("empty-destination inline links and images (HIGH-7)", () => {
       expect(html).toContain("<td><span>docs</span></td>")
     }
 
-    // Synthetic inline tail with LinkTitle and no URL child (`[docs]( "Tip")`).
     const raw = '[docs]( "Tip")'
     const nodeSet = new NodeSet([
       NodeType.define({ id: 0, name: "Document", top: true }),
@@ -218,7 +211,6 @@ describe("table selection & single-line cell projection parity (HIGH-8)", () => 
     expect(editable.querySelector("em")?.textContent).toBe("em")
     expect(hiddenCellMarkSpans(withEm)).toEqual([[5, 6], [8, 9]])
 
-    // Visible indices: 0:'[', 1:'W', 2:'I', 3:'P', 4:' ', 5:'e'(src 6), 6:'m'(src 7), 7:']'(src 9), 8:' '(src 10)
     expect(cellVisibleSourceOffset(withEm, visibleWithEm, 0)).toBe(0)
     expect(cellVisibleSourceOffset(withEm, visibleWithEm, 5)).toBe(5)
     expect(cellVisibleSourceOffset(withEm, visibleWithEm, 6)).toBe(7)
@@ -229,7 +221,6 @@ describe("table selection & single-line cell projection parity (HIGH-8)", () => 
     const resolvedBoldLink = "[**bold**](https://a.b) *bold*"
     const visibleBoldLink = projectedCellText(resolvedBoldLink)
     expect(visibleBoldLink).toBe("bold bold")
-    // Boundary before second "bold" (visible index 5) must land past `](https://a.b) *`, never inside URL or label.
     expect(cellVisibleSourceOffset(resolvedBoldLink, visibleBoldLink, 0)).toBe(3)
     expect(cellVisibleSourceOffset(resolvedBoldLink, visibleBoldLink, 4)).toBe(7)
     expect(cellVisibleSourceOffset(resolvedBoldLink, visibleBoldLink, 5)).toBe(24)
@@ -301,7 +292,6 @@ describe("BlockWidget link clicks, footnotes, and read-only safety (CRITICAL-5)"
         expect(click.defaultPrevented).toBe(true)
       }
 
-      // Unmodified left click on a `.omd-footnote` inside a BlockWidget must not unfold source.
       const complexTd = view.dom.querySelector<HTMLElement>(".omd-complex-table td")!
       const fn = document.createElement("sup")
       fn.className = "omd-footnote"
@@ -314,7 +304,6 @@ describe("BlockWidget link clicks, footnotes, and read-only safety (CRITICAL-5)"
       cleanup()
     }
 
-    // Read-only mode: unmodified mousedown + click on links inside ComplexTableWidget and TableWidget never unfolds or navigates.
     const ro = mountView(doc, { anchor: 0, readOnly: true })
     try {
       await Promise.resolve()
@@ -366,7 +355,6 @@ describe("percent-encoded #anchor slug resolution (HIGH-6)", () => {
       expect(findAnchorPosition(snapshot, href), href).toBe(expectedPos)
     }
 
-    // Punctuation-only unmatched anchors must not match the empty `##` heading.
     expect(headingPositionForAnchor(state, "#???")).toBeNull()
     expect(findAnchorPosition(snapshot, "#???")).toBeNull()
   })
@@ -460,7 +448,6 @@ describe("engine polish: linkAt, classifyLink, imageResolver compartment, table 
       const plainCellNodeBefore = tables[0].querySelector("tbody td")?.firstChild
       expect(plainCellNodeBefore).toBeTruthy()
 
-      // Open cell editor on the image table and simulate active IME composition.
       const imgTd = tables[1].querySelector<HTMLElement>("tbody td")!
       imgTd.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
       const input = tables[1].querySelector<HTMLInputElement>(".omd-table-cell-input")!
@@ -472,9 +459,7 @@ describe("engine polish: linkAt, classifyLink, imageResolver compartment, table 
         setImageResolver(view, src => `v${i + 2}://${src.replace(/^\.\//, "")}`)
       }
 
-      // Image-less table cell text node was not rebuilt at all.
       expect(tables[0].querySelector("tbody td")?.firstChild).toBe(plainCellNodeBefore)
-      // Composing input preserved its uncommitted IME value while the overlay image updated.
       expect(input.value).toBe("note ![pic](./pic.png) 拼")
       expect(imgTd.querySelector<HTMLImageElement>("img.omd-image")?.getAttribute("src")).toBe("v11://pic.png")
     } finally {

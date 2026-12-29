@@ -1,28 +1,17 @@
 import type { CellParseOptions } from "../../parse/cell"
-import type { TableData } from "../../tables/model"
+import { tableRowAt, type TableData } from "../../tables/model"
 import type { BlockSourceRange } from "../blockWidget"
 import { clipRect } from "./blockDragController"
-import { tableCellDataRows, tableCellElements } from "./tableCell"
+import { tableCellElements } from "./tableCell"
 import { alignVisibleGlyphs } from "./tableSelection"
 
 export interface VisibleRun {
-  /** Inclusive UTF-16 start offset in the cell's visible text. */
   readonly start: number
-  /** Exclusive UTF-16 end offset in the cell's visible text. */
   readonly end: number
 }
 
-/** Width (px) of the fallback selection nub painted when a selection spans an empty cell. */
 const EMPTY_CELL_NUB_PX = 4
 
-/**
- * Inverse of `cellVisibleSourceOffset`: map a cell-local source interval `[from, to)` onto
- * contiguous UTF-16 runs in `visible` using the shared `alignVisibleGlyphs` alignment.
- *
- * Unspellable glyphs (emoji shortcodes, decoded HTML entities) have no literal character in
- * `source`, so they are included whenever the source span between their neighbouring
- * spellable glyphs intersects `[from, to)`.
- */
 export function cellVisibleSelectionRuns(
   source: string,
   visible: string,
@@ -148,10 +137,6 @@ function emptyCellNub(
   )
 }
 
-/**
- * Project a partial document selection intersecting a rendered table into clipped
- * viewport-space rectangles over its cells.
- */
 export function renderedTableSelectionRects(
   table: TableData,
   dom: HTMLElement,
@@ -164,15 +149,14 @@ export function renderedTableSelectionRects(
   if (clip.width <= 0 || clip.height <= 0) return []
 
   const cellEls = tableCellElements(body)
-  const dataRows = tableCellDataRows(table)
   const out: DOMRect[] = []
   const paddingByTag = new Map<string, CellPadding>()
 
   for (let r = 0; r < cellEls.length; r++) {
-    const rowData = dataRows[r]
+    const rowData = tableRowAt(table, r)
     if (!rowData) continue
     for (let c = 0; c < cellEls[r].length; c++) {
-      const cell = rowData[c]
+      const cell = rowData.cells[c]
       if (!cell) continue
       const cellEl = cellEls[r][c]
       const cellFrom = blockRange.from + cell.from

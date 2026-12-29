@@ -1,14 +1,7 @@
-// E2E harness: mounts the real desktop editor (src/Editor.ts + styles.css) in a
-// plain browser page — no React App, no Tauri IPC. The visual-regression class we
-// keep shipping (zero-height elements, container seams, collapsed rows) is invisible
-// to happy-dom, which has no layout engine; only a real browser layout can see it.
-// Playwright loads /e2e/harness.html?doc=<encodeURIComponent(markdown)>&theme=light|dark
 import "../src/styles.css"
 import { undo } from "@codemirror/commands"
 import { createEditor } from "../src/Editor"
 import { setLivePreview } from "@omd/engine"
-// Spike-only: the retained controller count lives in the engine's internal table
-// widget module, never in the supported barrel (see the plan's Task 5).
 import { activeTableInputControllerCountForTest } from "@omd/engine/src/decorations/widgets/table"
 import type { Text } from "@codemirror/state"
 import { buildSearchFixture, type SearchFixture } from "../bench/searchFixtures"
@@ -77,11 +70,6 @@ type SearchSpikeGuards = {
   readonly countPublishes: number
 }
 
-/**
- * Table direct-edit memory spike driver (`?tableMemorySpike=1`, opt-in). It owns the
- * fixture bytes and drives tight, bounded control/experiment cycles in-page because
- * 1,000 Playwright round-trips per sample point would not be practical.
- */
 type TableAuditSnapshot = {
   readonly doc: string | null
   readonly docLength: number | null
@@ -126,9 +114,6 @@ declare global {
 const params = new URLSearchParams(location.search)
 document.documentElement.dataset.theme = params.get("theme") ?? "light"
 
-// `apBrackets` / `apQuotes` / `apMarkdown` let a spec construct the editor with one
-// auto-pair toggle off (`?apQuotes=0`). Absent params keep the shipped defaults
-// (`DEFAULT_AUTO_PAIR`, all true), so every existing spec is unaffected.
 const autoPair = {
   brackets: params.get("apBrackets") !== "0",
   quotes: params.get("apQuotes") !== "0",
@@ -150,15 +135,11 @@ window.__view = createEditor(host, {
   getDocPath: () => null,
   getDocumentId: () => 1,
   autoPair,
-  // Match production default (on). Pass `tableDirectEdit=0` to force legacy source-on-click.
-  experimentalTableDirectEdit: params.get("tableDirectEdit") !== "0",
   onDocumentUpdate: update => {
     if (update.docChanged) window.__docChangeCount++
   },
   onError: message => { window.__harnessErrors.push(message) },
 })
-// Default caret sits at the document end (rendered-block territory), and the
-// view owns focus so keyboard-driven specs can type without clicking first.
 window.__view.dispatch({ selection: { anchor: window.__view.state.doc.length } })
 window.__view.focus()
 
@@ -360,12 +341,7 @@ if (params.get("searchSpike") === "1") {
 }
 
 const TABLE_AUDIT_INPUT_CLASS = "omd-table-cell-input"
-/** Committed cell value; only needs to differ from the fixture cell ("A"). */
 const TABLE_AUDIT_COMMIT_VALUE = "19"
-/**
- * 块 widget 的表格 DOM 在 `toDOM` 之后的微任务里才渲染（BlockWidget 的 `start()`）。
- * 有限次微任务让 1,000 次循环无需定时器，也不需要忙等。
- */
 const TABLE_AUDIT_RENDER_TICKS = 64
 
 function createTableAudit(
@@ -387,7 +363,6 @@ function createTableAudit(
     return root
   }
 
-  // 每轮都重新查询：widget/输入框节点会轮换（pass-1 复用、undo 回放、关闭重渲染）。
   const cellElement = (): HTMLElement => {
     const cell = tableRoot().querySelector<HTMLElement>("thead th, tbody td")
     if (!cell) throw new Error("table audit: expected a rendered table cell")
@@ -413,12 +388,10 @@ function createTableAudit(
     }
   }
 
-  /** 两种模式唯一共用的入口：预览单元格的 mousedown。 */
   const pressCell = () => {
     cellElement().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
   }
 
-  /** 控制组：预览格 mousedown 进源码，外层选区回文末重新挂载预览。 */
   const controlCycle = async (): Promise<void> => {
     pressCell()
     if (document.querySelector(".omd-table") !== null) {
@@ -434,10 +407,6 @@ function createTableAudit(
     expectControllers(0, "control cycle")
   }
 
-  /**
-   * 实验组：格 mousedown 开输入框 → 一次输入提交改掉该格 → 外层 undo 还原成逐字节相同的
-   * fixture（输入框必须仍存活）→ Escape 关闭。
-   */
   const experimentCycle = (): void => {
     pressCell()
     expectControllers(1, "experiment cell mousedown")
@@ -486,7 +455,6 @@ function createTableAudit(
   }
 }
 
-// Opt-in only: every other harness URL keeps its exact previous surface.
 if (params.get("tableMemorySpike") === "1") {
   window.__tableDirectEditAudit = createTableAudit(window.__view, window.__view.state.doc.toString())
 }

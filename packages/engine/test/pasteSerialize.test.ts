@@ -9,8 +9,6 @@ import type {
 import { serializePasteDocument, type SerializePasteOptions } from "../src/paste/serialize"
 import { parseCell } from "../src/parse/cell"
 
-// serializer 契约（plan 02 Task 3）：手写的精确 Markdown 期望 + 确定性 + 边界事实。
-// 期望字符串一律用 String.raw，反斜杠就是输出里的反斜杠。
 
 const text = (value: string): PasteInline => ({ type: "text", value })
 const code = (value: string): PasteInline => ({ type: "code", value })
@@ -49,7 +47,6 @@ function cell(blocks: PasteBlock[], extra: Partial<PasteTableCell> = {}): PasteT
   return { header: false, scope: null, rowSpan: 1, colSpan: 1, align: null, blocks, ...extra }
 }
 
-/** 1 列 GFM 表：行首 `| ` 与行尾 ` |` 之间的就是 cell 源码。 */
 function table(rows: PasteBlock[][][], extra: Partial<PasteTable> = {}): PasteTable {
   return {
     rows: rows.map(cells => ({ cells: cells.map(blocks => cell(blocks)) })),
@@ -58,11 +55,10 @@ function table(rows: PasteBlock[][][], extra: Partial<PasteTable> = {}): PasteTa
   }
 }
 
-/** cell 源码的可见文本（Escape/Entity 已解码，容器展平）。 */
 function flat(nodes: readonly ReturnType<typeof parseCell>[number][]): string {
   return nodes.map(node => {
     switch (node.type) {
-      case "text": case "code": case "math": case "pre": return node.text
+      case "text": case "code": case "math": return node.text
       case "image": return node.alt
       case "br": return "<br>"
       case "hr": return "<hr>"
@@ -117,7 +113,6 @@ describe("links and images", () => {
   })
 
   it("falls back to the href when the label is empty", () => {
-    // label 里的 `:` 按 linkLabel 规则转义（可见文本不变）。
     expect(markdown(doc(paragraph(link("https://x.dev/a", null)))))
       .toBe(String.raw`[https\://x.dev/a](https://x.dev/a)`)
   })
@@ -399,7 +394,6 @@ describe("cell model round trips", () => {
   it("round-trips two literal backslashes before a code pipe", () => {
     const document = doc({ type: "table", table: table([[ [paragraph(code("a\\\\|b"))] ]]) })
     const source = tableCellSource(markdown(document), 0)
-    // 偶数 run 补一个屏蔽反斜杠 → 源码 3 个反斜杠；解码时正好去掉一个。
     expect(source).toBe("`" + String.raw`a\\\|b` + "`")
     expect(parseCell(source, GFM)).toEqual([{ type: "code", text: String.raw`a\\|b` }])
   })

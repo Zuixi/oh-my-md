@@ -1,19 +1,13 @@
 import { isolateHistory, redo, undo } from "@codemirror/commands"
+import type { TransactionSpec } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
-import { exitTableSpec } from "../../format/tableKeymap"
+import { exitTableAboveSpec, exitTableBelowSpec } from "../../format/tableKeymap"
 import { getTableEditSession } from "../../tables/directEdit"
+import { CELL_LINE_BREAK, trimmedCellLeadingOffset } from "../../tables/edit"
+import { tableCellAt } from "../../tables/model"
 import { tableAt, type TableContext } from "../../tables/navigate"
-import { applyTableToolAt } from "../../tables/sourceToolbar"
-import { tableCellDataRows } from "./tableCell"
+import { applyTableToolAt } from "../../tables/tools"
 import { stepOverHiddenCellMarks } from "./tableCellProjection"
-
-/**
- * Keyboard model of a live in-cell session (the `<input>` of `table.ts`). A single-line input
- * cannot move between cells on its own, so the keys the native input would swallow or clamp
- * (Enter, arrows at a cell edge, Tab on the last cell) are translated into cell navigation.
- * Source-mode tables use `format/tableKeymap.ts`; both share `exitTableSpec` and
- * `insertTableRow`, so exit/append semantics cannot drift.
- */
 
 export type CellKeyIntent =
   | { readonly kind: "move"; readonly row: number; readonly column: number; readonly caret?: number }
@@ -26,10 +20,8 @@ export type CellKeyIntent =
 export interface CellKeyContext {
   readonly row: number
   readonly column: number
-  /** Total rows including the header. */
   readonly rows: number
   readonly columns: number
-  /** Source of the cell at a slot, `null` for a missing ragged cell. */
   readonly cell: (row: number, column: number) => string | null
   readonly value: string
   readonly start: number
@@ -44,7 +36,6 @@ export interface CellKeyEvent {
   readonly altKey: boolean
 }
 
-/** Next/previous existing cell in reading order, or `null` at the table's edge. */
 function neighbor(ctx: CellKeyContext, step: 1 | -1): { row: number; column: number } | null {
   let index = ctx.row * ctx.columns + ctx.column + step
   while (index >= 0 && index < ctx.rows * ctx.columns) {
@@ -57,7 +48,6 @@ function neighbor(ctx: CellKeyContext, step: 1 | -1): { row: number; column: num
 }
 
 const CELL_BREAK_TAG_RE = /<\s*br\s*\/?>/gi
-/** Standard DOM keyCode emitted while an IME owns the keydown event. */
 const IME_COMPOSITION_KEYCODE = 229
 
 interface CellLine {
@@ -65,7 +55,6 @@ interface CellLine {
   readonly to: number
 }
 
-/** Split a cell's source around HTML `<br>` tags into visual line segments. */
 function cellLines(value: string): CellLine[] {
   const lines: CellLine[] = []
   let start = 0
@@ -89,7 +78,6 @@ function clampCaret(source: string | null, wanted: number): number {
   return Math.min(Math.max(wanted, 0), (source ?? "").trimEnd().length)
 }
 
-/** Caret offset when entering a target cell vertically: first line from above, last line from below. */
 function verticalEntryCaret(source: string, colOffset: number, fromAbove: boolean): number {
   const trimmed = source.trimEnd()
   const lines = cellLines(trimmed)
@@ -97,7 +85,6 @@ function verticalEntryCaret(source: string, colOffset: number, fromAbove: boolea
   return line.from + Math.min(Math.max(colOffset, 0), line.to - line.from)
 }
 
-/** Pure decision: what a key does in the active cell, `null` to leave it to the native input. */
 export function cellKeyIntent(event: CellKeyEvent, ctx: CellKeyContext): CellKeyIntent | null {
   if (event.altKey) return null
   const mod = event.ctrlKey || event.metaKey
@@ -134,7 +121,7 @@ export function cellKeyIntent(event: CellKeyEvent, ctx: CellKeyContext): CellKey
       : { kind: "move", row, column: ctx.column, caret: verticalEntryCaret(target, colOffset, down) }
   }
   if (!collapsed) return null
-  const leading = ctx.value.length - ctx.value.trimStart().length
+  const leading = trimmedCellLeadingOffset(ctx.value)
   if (event.key === "ArrowLeft") {
     if (ctx.start <= leading) {
       const prev = neighbor(ctx, -1)
@@ -168,24 +155,21 @@ export interface CellKeyDeps {
   readonly column: number
   readonly input: HTMLInputElement
   readonly composing: () => boolean
-  /** Repaints the projected cell caret after an intra-cell selection move. */
   readonly repaint: () => void
-  /** Commits a synthetic in-cell edit (e.g. Shift+Enter inserting `<br>`). */
   readonly commit: (value: string) => void
-  /** Ends the active session and restores the rendered cell. */
-  readonly close: () => void
+  readonly close: (extraSpec?: TransactionSpec) => void
   readonly activate: (row: number, column: number, table: TableContext, caret?: number) => void
+  readonly openNewRowCell: (table: TableContext, row: number) => boolean
 }
 
 function keyContext(table: TableContext, deps: CellKeyDeps): CellKeyContext {
-  const rows = tableCellDataRows(table.data)
   const { input } = deps
   return {
     row: deps.row,
     column: deps.column,
-    rows: rows.length,
+    rows: table.data.rows.length + 1,
     columns: table.data.header.cells.length,
-    cell: (row, column) => rows[row]?.[column]?.source ?? null,
+    cell: (row, column) => tableCellAt(table.data, row, column)?.source ?? null,
     value: input.value,
     start: input.selectionStart ?? 0,
     end: input.selectionEnd ?? input.selectionStart ?? 0,
@@ -195,16 +179,22 @@ function keyContext(table: TableContext, deps: CellKeyDeps): CellKeyContext {
 function appendRow(table: TableContext, deps: CellKeyDeps): void {
   const { view } = deps
   deps.close()
-  // `rows.length` is the last data row's slot index (header = 0): insert after it.
-  if (!applyTableToolAt(view, table.from, table.source, table.data, table.data.rows.length, 0, "insert-row")) return
-  // The rebuilt widget does not exist yet: park the caret in the new row and let
-  // `tableCaretFollower` reopen the cell session once the rendered table is back.
+  if (!applyTableToolAt(view, table.from, table.source, table.data, table.data.rows.length, 0, "insert-row")) {
+    view.focus()
+    return
+  }
   const next = tableAt(view.state, table.from)
-  const created = next?.data.rows[next.data.rows.length - 1]?.cells[0]
-  if (next && created) view.dispatch({ selection: { anchor: next.from + created.from }, scrollIntoView: true })
+  if (!next) {
+    view.focus()
+    return
+  }
+  if (deps.openNewRowCell(next, next.data.rows.length)) {
+    return
+  }
+  const created = next.data.rows[next.data.rows.length - 1]?.cells[0]
+  if (created) view.dispatch({ selection: { anchor: next.from + created.from }, scrollIntoView: true })
+  view.focus()
 }
-
-const CELL_LINE_BREAK = "<br>"
 
 function run(intent: CellKeyIntent, table: TableContext, deps: CellKeyDeps): void {
   const { view } = deps
@@ -232,20 +222,13 @@ function run(intent: CellKeyIntent, table: TableContext, deps: CellKeyDeps): voi
     appendRow(table, deps)
     return
   }
-  deps.close()
-  // The document caret may be parked anywhere while a cell session is live: anchor it on this
-  // table before `exitTableSpec` resolves "the table under the caret".
-  if (intent.kind === "exit-below") {
-    view.dispatch({ selection: { anchor: table.from } })
-    const spec = exitTableSpec(view.state)
-    if (spec) view.dispatch({ ...spec, scrollIntoView: true })
-  } else if (table.from > 0) {
-    view.dispatch({ selection: { anchor: table.from - 1 }, scrollIntoView: true })
-  }
+  const exitSpec = intent.kind === "exit-below"
+    ? exitTableBelowSpec(view.state, table)
+    : exitTableAboveSpec(table)
+  deps.close({ ...exitSpec, scrollIntoView: true })
   view.focus()
 }
 
-/** Tab / Shift-Tab: next or previous cell; Tab past the last cell appends a row. */
 function tabIntent(event: CellKeyEvent, ctx: CellKeyContext): CellKeyIntent | null {
   const target = neighbor(ctx, event.shiftKey ? -1 : 1)
   if (target) return { kind: "move", ...target }
@@ -253,7 +236,6 @@ function tabIntent(event: CellKeyEvent, ctx: CellKeyContext): CellKeyIntent | nu
 }
 
 export function handleCellKeyDown(event: KeyboardEvent, deps: CellKeyDeps): void {
-  // Never steal Escape/Enter/arrows from an active IME candidate window.
   if (deps.composing() || event.isComposing || event.keyCode === IME_COMPOSITION_KEYCODE) return
   const { view } = deps
   const key = event.key
@@ -263,7 +245,6 @@ export function handleCellKeyDown(event: KeyboardEvent, deps: CellKeyDeps): void
     else undo(view)
     return
   }
-  // Windows/Linux redo chord; the platform keymap of the outer editor never sees input keys.
   if (event.ctrlKey && !event.metaKey && !event.shiftKey && key.toLowerCase() === "y") {
     event.preventDefault()
     redo(view)
@@ -272,13 +253,8 @@ export function handleCellKeyDown(event: KeyboardEvent, deps: CellKeyDeps): void
   if (key === "Escape") {
     event.preventDefault()
     const tableFrom = getTableEditSession(view.state)?.target.tableFrom
-    deps.close()
-    // Anchor outer selection at `table.from` so later typing stays at the table
-    // instead of jumping scroll back to wherever the document caret sat earlier.
-    // `table.from` keeps the table rendered and will not re-trigger `tableCaretFollower`.
-    if (tableFrom !== undefined && tableFrom >= 0 && tableFrom <= view.state.doc.length) {
-      view.dispatch({ selection: { anchor: tableFrom }, scrollIntoView: false })
-    }
+    const validAnchor = tableFrom !== undefined && tableFrom >= 0 && tableFrom <= view.state.doc.length
+    deps.close(validAnchor ? { selection: { anchor: tableFrom }, scrollIntoView: false } : undefined)
     view.focus()
     return
   }
@@ -293,9 +269,7 @@ export function handleCellKeyDown(event: KeyboardEvent, deps: CellKeyDeps): void
   }
   const ctx = keyContext(table, deps)
   const intent = key === "Tab" ? tabIntent(event, ctx) : cellKeyIntent(event, ctx)
-  // Finish the typing run on cell moves/exits so each cell stays its own undo step;
-  // in-cell `<br>` insertion stays in the active cell's typing flow.
-  if ((key === "Enter" || key === "Tab") && intent?.kind !== "insert-break") {
+  if ((key === "Enter" || key === "Tab") && (intent === null || intent.kind === "move" || intent.kind === "move-caret")) {
     view.dispatch({ annotations: isolateHistory.of("after") })
   }
   if (!intent) return

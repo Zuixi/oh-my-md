@@ -23,9 +23,9 @@ M1 交付物：一个能 Cmd+O 打开 .md → Live Preview 编辑 → Cmd+S 保�
 - [ ] 选区左缘与正文对齐：整行被选中时色带左缘和文字左缘齐平，不向左悬出到内容内边距里（Typora 行为）；在缩进列表、引用块内也复查一次
 - [ ] 混合预览选区复制 Markdown 与富文本：从段落拖过代码块、表格、列表、引用以及全选时，深色/浅色主题下文字始终可读；Live Preview 下 Cmd/Ctrl+C 同时写入原始 Markdown（`text/plain`）与语义 HTML（`text/html`），粘贴回 oh-my-md 逐字节还原原始 Markdown（含 `==高亮==`、引用链接、缩进），粘贴到 Notion / Docs / 飞书 / 邮件保留富文本排版；Source 模式与代码块/公式内复制保持纯文本
 - [ ] 在已渲染代码块内部正向/反向拖选部分文字、跨空行/引用块拖选、以及从外部段落拖入代码块：代码块保持渲染态不翻成带行号源码，逐字选区高亮清晰且复制精确源码；单击仍进入带行号的源码编辑，进入源码后再拖选保持源码态；只读文档仍可拖选复制，文档不被改写
-- [ ] 已渲染表格单击单元格仍可输入、IME 合成正常（单元格内 Shift+Arrow / Cmd+A / 双击选词 / 三击全选均有选区高亮）；拖选单格/跨格/跨到段落、从外部段落拖入或 Shift+Click 扩展选区时，表格保持渲染态并绘制逐字选区高亮（不翻成 `| ... |` 源码行），复制精确 Markdown（包括 `\|`、行内标记），显式看源码仍走 `</>` 按钮；引用或列表内、缺失格、非规范行及只读文档中复查，不复制合成单元格文本，也不破坏工具栏和键盘导航
-- [ ] 选区几何对设置免疫：把 Settings 里字号在 12/16/24、行高在 1.4/1.6/2.0 之间切换，逐一复查上面三条仍然成立（行框吸附不依赖 `defaultLineHeight`）
-- [ ] 表格单元格内的指针与键盘（对照 Typora）：点击文字右侧的单元格空白，光标落在文末（含 `**粗体** 文字` 这类带折叠标记的格，不落在 `**` 之前）；点击文字左侧空白落在文首；Enter 移到下一行同列、末行 Enter 与 Ctrl/Cmd+Enter 退出到表后段落且不加行；Shift+Enter 在格内插入 `<br>` 并换行；↑/↓ 按行移动并保持列位，表头 ↑ 与末行 ↓ 离开表格；光标在格首/格尾时 ←/→ 进入相邻格；末格 Tab 追加一行并落在新行首格，且空行保持正常行高不塌陷；Escape 关闭单元格且后续输入仍进入编辑器；Ctrl+Shift+Z 与 Ctrl+Y 重做刚撤销的单元格编辑；拖选跨格（或 Shift+Click 跨格）后直接输入或按 Delete：只替换/清空格内文字，竖线与表格形状不变，不出现多余行或「Missing source cell」；聚焦任意单元格即可使用工具栏（含上方插行、左侧插列、删除整表，表头行时上方插行与删行禁用）
+- [ ] Rendered tables have zero floating toolbars or hover `</>` buttons, render as a clean thin-grid table (single 1px borders, subtle header tint and bottom separator), and support direct cell clicking/typing with IME composition (`Shift+Arrow`, `Cmd+A`, double/triple click selection); dragging across one or more cells or into surrounding prose paints `.omd-widget-selected-text` rects without flipping into raw `| ... |` lines and copies exact Markdown; right-clicking any cell opens the localized floating context menu (`Insert row above/below`, `Insert column left/right`, `Alignment`, `Delete row/column/table`, `Clear cell`, `View source` / `Exit source view`), while `Shift+Right-Click` and read-only documents pass through to the native browser context menu
+- [ ] Selection geometry stays accurate across font sizes (12/16/24) and line heights (1.4/1.6/2.0) in Settings
+- [ ] Table cell pointer, keyboard, and context-menu behavior: clicking trailing cell whitespace places the caret at text end (including folded `**bold** text`), and leading whitespace at text start; `Enter` moves to the cell below in the same column, and `Enter` on the last row exits to the content area after the table without adding a row; `Ctrl/Cmd+Enter` exits to the paragraph after the table; `Shift+Enter` inserts `<br>` in-cell; `↑`/`↓` moves row-wise (crossing `<br>` lines first) and exits above the header / below the final row; `←`/`→` crosses adjacent cells at cell boundaries; only `Tab` on the final cell appends a new row focusing column 0 without row-height collapse; `Escape` closes the cell session and returns focus to the editor; `Ctrl+Shift+Z` and `Ctrl+Y` redo undone cell edits; typing or pressing Delete over a multi-cell selection edits/clears only cell text while keeping pipes intact; right-click context menu disables `Insert row above` and `Delete row` on the header row (`Delete row` also when 1 data row remains, `Delete column` when 1 column remains, `Clear cell` on empty/missing cells)
 - [ ] 单击段落、代码块、表格、公式块：都不出现蓝色当前行底色；开启专注模式后，光标所在行/块保持正常亮度、其余行变暗
 - [ ] 点击数学块：块正下方弹出源码编辑框（`omd-math-popup`），逐键输入实时更新上方 KaTeX 渲染且块 DOM 不重建/不闪烁；弹窗编辑器为 CodeMirror：LaTeX 语法高亮可见（命令/注释/括号着色，深浅主题各正确）；弹窗内 Cmd+Z 撤销上一步并写回文档；Tab 插入两个空格、不触发焦点导航关闭弹窗；中文 IME 组词期间外部变更（如撤销/自动保存回写）不打断预输入；Escape 或失焦（点到编辑框外）关闭编辑框；再次点击块把焦点还给编辑框；键盘把光标移入块内仍显示 `$$` 源码、编辑框随块卸载消失；只读文档点击不弹编辑框（桌面端只读场景如适用）；在多行 TeX 的开头/中间/结尾附近点击并输入，确认插入发生在点击的光标位置；用鼠标拖选后输入，确认选区被替换；用户在设置里选定的等宽编辑器字体同样作用于弹窗编辑器
 - [ ] ↑/↓ 从块上下相邻行进入代码块/表格/公式块：落点为块内首/末**内容**行（跳过 ``` / $$ 围栏行；表格落在表头/末数据行），源码显现，再按离开后恢复渲染；普通段落间移动不受影响
@@ -169,17 +169,13 @@ M1 交付物：一个能 Cmd+O 打开 .md → Live Preview 编辑 → Cmd+S 保�
 - [ ] **代码块编辑态观感（Typora）**：点击进入后 header（标题/语言）仍在块顶、内容行带行号、容器保持圆角边框、``` 围栏不可见；在编辑态改标题或切换语言会写回 fence info；把光标移到块尾围栏行（↑ 到最后一行再 ↑）时尾围栏以裸文本出现可编辑；编辑态代码有语法高亮（明暗两主题）；mermaid 块编辑态保持朴素源码行（无 chrome）；删除尾 ``` 后的未闭合块：内容行照常编号、最后一行代码不被折叠吞掉
 - [ ] **Mermaid 进源码**：点击 mermaid 块或其 `</>` 按钮、↑/↓ 进入，卸载为源码行可编辑；光标离开恢复图表
 - [ ] **表格三态**：表外 → HTML 表格；格内会话 → 同表 + 插入点；显式源码 → 等宽网格（对齐正确）
-- [ ] **表格导航**：Tab/Shift-Tab 逐格前后移动、Enter/Shift-Enter 纵向移动（Enter 到末行退出表格，Shift-Enter 不动）；20×10 表格连按 Tab 走一遍不卡顿、不落错格，文档内容不变
-- [ ] **表格退出**：Mod-Enter 在表后插入空段落并落光标
-- [ ] **表格结构操作**：光标在表内时浮动工具栏可用（插行/插列/删行/删列/对齐）；光标在表外时渲染态工具栏仍可用，未 hover 任何单元格时按钮禁用，hover 后可用（右上角图标按钮，悬停有 title）
-- [ ] **表格结构操作连点**：形状一变就会全量重建、hover 目标清零 —— 连续插两行需要重新 hover 一次（有意行为，不是失灵）
-- [ ] **表格只读**：只读文档下浮动工具栏隐藏、渲染态工具栏全部禁用、源码态 Tab 不移动光标；结构操作一律不写文档
+- [ ] **Table navigation & row append:** `Tab`/`Shift-Tab` walks cells in reading order, and only `Tab` on the final cell appends a new row focusing column 0; `Enter` moves vertically to the same column below and exits the table when pressed on the final row; `Shift-Enter` inserts `<br>` inside the cell; `Mod-Enter` or `ArrowDown` on the final row also exits the table
+- [ ] **Table structural actions (right-click context menu):** Right-clicking a cell in Live Preview (rendered or source-revealed) or global Source mode opens `.omd-table-menu` (`Insert row above/below`, `Insert column left/right`, `Alignment`, `Delete row/column/table`, `Clear cell`, `View source` / `Exit source view`); no floating toolbar or hover `</>` button appears above the table; `Shift+Right-Click` opens the native browser context menu
+- [ ] **Table read-only:** Read-only documents suppress `.omd-table-menu` (allowing native copy), refuse all structural edits, and ignore `Tab` in source mode
 - [ ] 表格源码忠实：转义管道单元格（`a\|b` 显示为 `a|b`、源码不改写）与 ragged 行表格（某行缺列尾）均正常渲染；执行一次结构操作（插行/插列/删行/删列/对齐）后，其它行与分隔行的源码字节、间距、单边外管风格不变（改一处不重排全表）
-- [ ] 表格末尾补行与退出：Tab 从最后一格离开会在表尾插入空行并落到新行首格；Enter 在末行**不追加行**，而是退出到表后的空段（已有空行则只移光标、文档一字不改；表格在文末则补一个空段）；退出后再按 Enter 是普通段落换行
-- [ ] 表格 IME：在源码态表格里组词时按 Enter 是「确认候选」，不换行、不跳格；组词结束后的 Enter 才移动
-- [ ] 表格工具栏边界：仅剩一行时「−row」禁用、仅剩一列时「−col」禁用、只读文档全部编辑控件禁用；禁用态不改变表格布局
-- [ ] **表格浮动工具栏不贴边**：把光标留在表内后把该表滚出视口 → 浮动工具栏隐藏（不粘在编辑器顶边）；滚回来重新出现
-- [ ] **表格浮动工具栏 Source 模式**：⌘E 源码模式下光标在表内时浮动工具栏**仍出现**（Source 模式没有渲染态工具栏，它是唯一的结构操作入口；这是有意行为）；只读文档下仍然隐藏
+- [ ] **Table end append & exit:** `Tab` from the last cell appends a row focusing column 0; `Enter`, `Mod-Enter`, or `ArrowDown` on the last row exits to the blank paragraph after the table without adding a row
+- [ ] **Table IME:** Pressing `Enter` or `Escape` during IME composition confirms/cancels candidates without navigating cells or closing the session; right-click structural menu does not open mid-composition
+- [ ] **Table context menu boundaries:** `Insert row above` and `Delete row` are disabled on the header row; `Delete row` is disabled when 1 data row remains; `Delete column` is disabled when 1 column remains; `Clear cell` is disabled on empty/missing cells; viewport edges clamp the menu cleanly
 - [ ] 表格进度一致性：表格内的 ⌘Z 撤销上一个按键（不是整格回滚）、⌘F 能搜到表格里已提交的内容、自动保存与崩溃恢复覆盖表格输入
 - [ ] 多标签表格互不干扰：两个标签各含一个表格，在其中一个标签里点单元格/按 Tab 导航时，另一个标签的选区、焦点与滚动位置不变
 - [ ] 引用/列表内表格的行列操作保留前缀：blockquote（`> `）或列表缩进内的表格执行插行/插列/删行/删列后，新增与改动的行仍带正确前缀（`> `/缩进），外层块结构与对齐不破坏

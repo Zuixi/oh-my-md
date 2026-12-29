@@ -1,7 +1,3 @@
-/* Scoped styles for embedded @omd/engine CodeMirror 6 views on oh-my-md.app.
- * Mirrors the desktop app's .editor-host rules so the live preview, tables,
- * Shiki code blocks, KaTeX math, and Mermaid diagrams render authentically.
- */
 
 html[data-theme="dark"] .shiki,
 html[data-theme="dark"] .shiki span {
@@ -138,7 +134,6 @@ html[data-theme="dark"] .editor-host .omd-highlight {
   margin: 0.7em 0;
 }
 
-/* Block widgets */
 .editor-host .omd-block { position: relative; padding: 0.45em 0; }
 .editor-host .omd-block-edit {
   position: absolute;
@@ -168,36 +163,55 @@ html[data-theme="dark"] .editor-host .omd-highlight {
   color: var(--omd-error-fg);
 }
 
-/* Tables */
-.editor-host .omd-table { max-width: 100%; padding: 0.6em 0; }
+.editor-host .omd-table { max-width: 100%; padding: 0.8em 0; }
 .editor-host .omd-table .omd-block-body {
   overflow-x: auto;
-  border-radius: var(--radius-md, 4px);
-  border: 1px solid var(--omd-border);
 }
 .editor-host .omd-table table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.92em;
-  line-height: 1.55;
+  table-layout: auto;
+  font-size: 0.93em;
+  line-height: 1.6;
 }
 .editor-host .omd-table.omd-table-editing table { table-layout: fixed; }
 .editor-host .omd-table th,
 .editor-host .omd-table td {
   border: 1px solid var(--omd-border);
-  padding: 7px 10px;
+  padding: 6px 8px;
   vertical-align: top;
+  word-break: normal;
+  overflow-wrap: break-word;
+  white-space: normal;
   min-width: 0;
 }
 .editor-host .omd-table th {
-  background: var(--omd-chrome);
+  background-color: var(--omd-code-bg);
+  border-bottom-color: var(--omd-bar);
   font-weight: 600;
   color: var(--omd-fg);
+  word-break: keep-all;
+}
+.editor-host .omd-table th.omd-table-cell-context-target,
+.editor-host .omd-table td.omd-table-cell-context-target {
+  background-color: var(--omd-row-active);
 }
 .editor-host .omd-table th:empty::after,
 .editor-host .omd-table td:empty::after { content: "\200b"; }
+.editor-host .omd-table .omd-table-cell-view {
+  min-height: 1.6em;
+}
+.editor-host .omd-table th code,
+.editor-host .omd-table td code {
+  font-family: var(--omd-font-family-mono);
+  font-size: 0.88em;
+  background: var(--omd-code-bg);
+  padding: 2px 5px;
+  border-radius: 4px;
+}
 .editor-host .omd-table .omd-table-cell-input {
   display: block;
+  box-sizing: border-box;
   width: 100%;
   margin: 0;
   padding: 0;
@@ -215,41 +229,133 @@ html[data-theme="dark"] .editor-host .omd-highlight {
   margin-left: -1px;
   vertical-align: text-bottom;
   pointer-events: none;
+  animation: omd-table-caret-blink 1.2s step-end infinite;
 }
-.editor-host .omd-table-toolbar {
+@keyframes omd-table-caret-blink {
+  50% { opacity: 0; }
+}
+.editor-host .omd-table-menu {
+  position: fixed;
+  z-index: 60;
   display: flex;
-  justify-content: flex-end;
-  gap: 4px;
-  padding: 4px 28px 4px 6px;
-}
-.editor-host .omd-table-toolbar button,
-.editor-host .omd-table-toolbar-floating button {
-  font-size: 11px;
-  padding: 2px 6px;
-  border: 1px solid var(--omd-border);
-  border-radius: 4px;
-  background: var(--omd-chrome);
-  color: var(--omd-muted);
-  cursor: pointer;
-}
-.editor-host .omd-table-toolbar-floating {
-  position: absolute;
-  display: flex;
+  flex-direction: column;
   gap: 2px;
-  z-index: 6;
-  padding: 2px;
-  border-radius: var(--radius-md, 4px);
-  background: var(--omd-chrome);
+  min-width: 192px;
+  padding: 5px;
   border: 1px solid var(--omd-border);
+  border-radius: 8px;
+  background: var(--omd-panel-bg);
+  color: var(--omd-fg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  font-family: var(--omd-ui-font-family);
+  font-size: 13px;
+  line-height: 1.4;
+  user-select: none;
 }
-.editor-host .omd-table-toolbar-floating[hidden] { display: none; }
+.editor-host .omd-table-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  padding: 6px 10px;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+.editor-host .omd-table-menu-label {
+  flex: 1;
+  white-space: nowrap;
+}
+.editor-host .omd-table-menu-item svg.omd-icon {
+  color: var(--omd-muted);
+  font-size: 14px;
+}
+.editor-host .omd-table-menu-item:hover:not(:disabled),
+.editor-host .omd-table-menu-item:focus-visible:not(:disabled) {
+  background: var(--omd-row-hover);
+  outline: none;
+}
+.editor-host .omd-table-menu-item:hover:not(:disabled) svg.omd-icon,
+.editor-host .omd-table-menu-item:focus-visible:not(:disabled) svg.omd-icon {
+  color: currentColor;
+}
+.editor-host .omd-table-menu-item:focus-visible:not(:disabled),
+.editor-host .omd-table-menu-align-btn:focus-visible:not(:disabled) {
+  box-shadow: inset 0 0 0 1.5px var(--omd-link);
+  outline: none;
+}
+.editor-host .omd-table-menu-item:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.editor-host .omd-table-menu-item.is-danger,
+.editor-host .omd-table-menu-item.is-danger svg.omd-icon {
+  color: var(--omd-error-fg);
+}
+.editor-host .omd-table-menu-item.is-danger:hover:not(:disabled),
+.editor-host .omd-table-menu-item.is-danger:focus-visible:not(:disabled) {
+  background: var(--omd-error-bg);
+}
+.editor-host .omd-table-menu-separator {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--omd-border);
+}
+.editor-host .omd-table-menu-align-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 6px 3px 10px;
+}
+.editor-host .omd-table-menu-align-label {
+  color: var(--omd-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.editor-host .omd-table-menu-align-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--omd-code-bg);
+}
+.editor-host .omd-table-menu-align-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--omd-muted);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+}
+.editor-host .omd-table-menu-align-btn:hover:not(:disabled) {
+  color: var(--omd-fg);
+  background: var(--omd-row-hover);
+}
+.editor-host .omd-table-menu-align-btn.is-active {
+  color: var(--omd-link);
+  border-color: var(--omd-link);
+  background: var(--omd-row-active);
+}
 .editor-host .omd-table-src {
   font-family: var(--omd-font-family-mono);
   background-color: var(--omd-code-bg);
   box-shadow: inset 2px 0 0 var(--omd-border);
 }
 
-/* Code blocks */
 .editor-host .omd-code {
   border: 1px solid var(--omd-border);
   border-radius: var(--radius-md, 4px);
@@ -323,7 +429,6 @@ html[data-theme="dark"] .editor-host .omd-highlight {
   user-select: none;
 }
 
-/* Math & Mermaid */
 .editor-host .omd-math { overflow-x: auto; padding: 6px 0; cursor: pointer; text-align: center; }
 .editor-host .omd-inline-math { padding: 0 2px; cursor: pointer; }
 .editor-host .omd-mermaid .omd-block-body { overflow-x: auto; text-align: center; }
@@ -341,7 +446,6 @@ html[data-theme="dark"] .editor-host .omd-highlight {
   font-family: var(--omd-font-family-mono);
 }
 
-/* Source mode monospace */
 .editor-host[data-mode="source"] .cm-content {
   font-family: var(--omd-font-family-mono);
   font-size: 14px;

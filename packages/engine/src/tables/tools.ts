@@ -1,19 +1,18 @@
+import type { EditorView } from "@codemirror/view"
 import {
-  deleteTable,
   deleteTableColumn,
   deleteTableRow,
+  ensurePipelessBoundaryPipes,
   insertTableColumn,
   insertTableColumnBefore,
   insertTableRow,
   setTableColumnAlignment,
+  tableSourceMatches,
+  trimmedCellLeadingOffset,
   type TableSourceChange,
 } from "./edit"
-import type { TableData } from "./model"
-import type { IconName } from "../decorations/icons"
+import { tableCellAt, tableRowAt, type TableData } from "./model"
 
-// 表格结构工具栏的 action 词汇表。源码态浮层（tables/sourceToolbar.ts）与渲染态
-// 工具栏（decorations/widgets/table.ts）共用同一套名词，避免两个工具栏对同一动作
-// 各写一份源码改写逻辑（此前渲染态把映射逻辑内嵌在 widget 私有方法里）。
 export type TableToolAction =
   | "insert-row-above"
   | "insert-row"
@@ -22,11 +21,34 @@ export type TableToolAction =
   | "delete-row"
   | "delete-col"
   | "delete-table"
+  | "clear-cell"
   | "align-left"
   | "align-center"
   | "align-right"
 
-/** row 为 0-based 行序（0 = 表头）；删除与上插行内部转成数据行下标。 */
+export function clearTableCell(
+  source: string,
+  table: TableData,
+  row: number,
+  col: number,
+): readonly TableSourceChange[] | null {
+  if (!tableSourceMatches(source, table)) return null
+  const rowData = tableRowAt(table, row)
+  const cell = tableCellAt(table, row, col)
+  if (!rowData || !cell) return null
+  const lead = trimmedCellLeadingOffset(cell.source)
+  if (lead === cell.source.length) return null
+  const trail = cell.source.length - cell.source.trimEnd().length
+  const { changes } = ensurePipelessBoundaryPipes(rowData, [{
+    column: col,
+    from: cell.from + lead,
+    to: cell.to - trail,
+    insert: "",
+    leavesEmpty: true,
+  }])
+  return changes
+}
+
 export function tableToolChanges(
   act: TableToolAction,
   source: string,
@@ -34,38 +56,66 @@ export function tableToolChanges(
   row: number,
   col: number,
 ): readonly TableSourceChange[] | null {
-  // Header row (0) cannot have a row inserted above it in GFM; data row r>=1 inserts before index r-1.
   if (act === "insert-row-above") {
     return row <= 0 ? null : insertTableRow(source, table, Math.min(row - 1, table.rows.length))
   }
-  // 插行一律"插在当前行之后"：表头行之后 = 首数据行之前。row 越界时夹到表尾，
-  // 由 insertTableRow 自己校验 afterRow 边界（表头 → 0 = 首数据行之前）。
   if (act === "insert-row") return insertTableRow(source, table, Math.min(row, table.rows.length))
   if (act === "insert-col-left") return insertTableColumnBefore(source, table, col)
   if (act === "insert-col") return insertTableColumn(source, table, col)
-  // 表头（row 0）映射到 -1，被 deleteTableRow 的边界检查自然拒绝。
   if (act === "delete-row") return deleteTableRow(source, table, row - 1)
   if (act === "delete-col") return deleteTableColumn(source, table, col)
-  if (act === "delete-table") return deleteTable(source, table)
+  if (act === "delete-table") {
+    return tableSourceMatches(source, table) ? [{ from: 0, to: source.length, insert: "" }] : null
+  }
+  if (act === "clear-cell") return clearTableCell(source, table, row, col)
   const alignment = act === "align-left" ? "left" : act === "align-center" ? "center" : "right"
   const change = setTableColumnAlignment(source, table, col, alignment)
   return change ? [change] : null
 }
 
-/**
- * 结构工具栏的按钮表（图标 + 文案）。渲染态工具栏（TableWidget.renderInto）与
- * 源码态浮层（sourceToolbar）共用这一份 —— 两处各写一遍会漂移，而漂移的症状是
- * "同一个按钮在两个状态下叫法/图标不一样"，很难被测试发现。
- */
-export const TABLE_TOOL_BUTTONS: readonly [TableToolAction, IconName, string][] = [
-  ["align-left", "align-left", "Align column left"],
-  ["align-center", "align-center", "Align column center"],
-  ["align-right", "align-right", "Align column right"],
-  ["insert-row-above", "row-insert-top", "Insert row above"],
-  ["insert-row", "row-insert-bottom", "Insert row below"],
-  ["insert-col-left", "column-insert-left", "Insert column left"],
-  ["insert-col", "column-insert-right", "Insert column right"],
-  ["delete-row", "row-remove", "Delete row"],
-  ["delete-col", "column-remove", "Delete column"],
-  ["delete-table", "trash-2", "Delete table"],
-]
+export function tableDeleteRange(
+  sliceDoc: (from: number, to: number) => string,
+  from: number,
+  to: number,
+  docLength?: number,
+): { from: number; to: number } {
+  const afterEnd = docLength === undefined ? to + 2 : Math.min(docLength, to + 2)
+  const after = sliceDoc(to, afterEnd)
+  const before = sliceDoc(Math.max(0, from - 2), from)
+  if (after.startsWith("\n\n")) {
+    return { from, to: to + (from === 0 || before.endsWith("\n\n") ? 2 : 1) }
+  }
+  if (after.startsWith("\n")) return { from, to: to + 1 }
+  if (before.endsWith("\n\n")) return { from: from - 2, to }
+  if (before.endsWith("\n")) return { from: from - 1, to }
+  return { from, to }
+}
+
+export function applyTableToolAt(
+  view: EditorView,
+  from: number,
+  source: string,
+  table: TableData,
+  row: number,
+  col: number,
+  act: TableToolAction,
+): boolean {
+  if (view.state.readOnly) return false
+  if (view.state.sliceDoc(from, from + source.length) !== source) return false
+  const changes = tableToolChanges(act, source, table, row, col)
+  if (!changes) return false
+  if (act === "delete-table") {
+    const range = tableDeleteRange(
+      (a, b) => view.state.sliceDoc(a, b),
+      from,
+      from + source.length,
+      view.state.doc?.length,
+    )
+    view.dispatch({ changes: { from: range.from, to: range.to, insert: "" } })
+    return true
+  }
+  view.dispatch({
+    changes: changes.map(c => ({ from: from + c.from, to: from + c.to, insert: c.insert })),
+  })
+  return true
+}

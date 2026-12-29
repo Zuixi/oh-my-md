@@ -3,43 +3,20 @@ import type { EditorState, Line } from "@codemirror/state"
 import { Prec } from "@codemirror/state"
 import { BlockType, EditorView, keymap, type Command } from "@codemirror/view"
 import type { SyntaxNode } from "@lezer/common"
-import { openRenderedTableCell } from "../decorations/widgets/tableCellEdit"
-import { tableDirectEditEnabled } from "../decorations/widgets/table"
+import { openRenderedTableCell } from "../decorations/widgets/tableInputController"
 import { blockPrefixOf } from "../format/blockPrefix"
 import { beginTableEdit } from "../tables/directEdit"
 import { cellAt, tableAt } from "../tables/navigate"
-import { isTableSourceRevealed } from "../tables/sourceReveal"
-
-/**
- * ArrowUp/ArrowDown line-by-line entry into rendered block widgets.
- *
- * CodeMirror's vertical motion skips non-text block widgets as a unit (`posAtCoords`
- * `scanY` steps around widget blocks; see discuss.codemirror.net/t/9491). Entering a
- * non-table block moves the caret inside `[from, to]`, triggering `blockSelected` to
- * unmount the widget and reveal source on the same path as clicking; leaving remounts
- * the widget. Entering a rendered GFM table opens an in-cell edit session with the
- * document selection parked on `table.from`.
- *
- * Shift+ArrowUp/Down is intentionally not intercepted: extending a selection across a
- * block covers the rendered widget (`blockSelectionOverlay`) rather than revealing source.
- */
+import { isTableShownAsSource } from "../tables/sourceReveal"
 
 const FENCED_BLOCKS = new Set(["FencedCode", "MathBlock", "FrontMatter"])
 
-// Fallback fence patterns used only when the incremental syntax tree has not reached `blockTo`.
-// CommonMark §4.5 forbids backticks in backtick fence info strings (tilde is allowed, e.g.
-// `title="~/app.ts"`), while tilde fence info strings allow both backticks and tildes.
 const FALLBACK_OPEN_BACKTICK_FENCE = /^\s{0,3}`{3,}[^`]*$/
 const FALLBACK_OPEN_TILDE_FENCE = /^\s{0,3}~{3,}.*$/
 const FALLBACK_OPEN_MATH_FENCE = /^\s{0,3}\$\$\s*$/
 const FALLBACK_CLOSE_FENCE = /^\s{0,3}(?:`{3,}|~{3,}|\$\$)\s*$/
 const FALLBACK_FRONT_MATTER_FENCE = /^---\s*$/
 
-/**
- * Width of any leading quote/list prefix (mark + trailing space) on `line`, or 0.
- * Fence detection strips this prefix first, and the landing offset sits past it:
- * landing at `line.from` inside a `QuoteMark` would unfold the raw `> ` marker.
- */
 function prefixWidth(state: EditorState, line: Line): number {
   return blockPrefixOf(state, line)?.text.length ?? 0
 }
@@ -106,13 +83,6 @@ function fenceLineSkips(
   return { skipFirst, skipLast }
 }
 
-/**
- * Maps a rendered block's `[blockFrom, blockTo]` bounds to its keyboard entry offset.
- * Downward entry lands on the first content line (skipping a pure opening fence line,
- * while keeping table header rows); upward entry lands on the last content line
- * (skipping a real closing fence line, never an unclosed content line).
- * Single-line blocks (`---`, `$$x$$`) land on the block start so `blockSelected` holds.
- */
 export function blockEntryPosition(
   state: EditorState,
   blockFrom: number,
@@ -136,19 +106,14 @@ export function blockEntryPosition(
   return line.from + prefixWidth(state, line)
 }
 
-// Paragraphs and rendered blocks are commonly separated by blank lines. Probe across
-// blank lines to reach the adjacent widget block; stop immediately on non-empty text.
 const BLANK_LINE_PROBES = 4
 
-// Adjacent widget block in direction `dir` (`BlockInfo.type !== Text` covers Widget/BlockWidget).
 function adjacentWidgetBlock(view: EditorView, dir: 1 | -1): { from: number; to: number } | null {
   const head = view.state.selection.main.head
   const here = view.lineBlockAt(head)
   const rect = view.coordsAtPos(head)
   const line = view.defaultLineHeight
   const half = line / 2
-  // `elementAtHeight` uses document-top-relative `y`. Layout-free hosts return rects
-  // outside the current line block; fall back to the height map (`± half` past the line).
   const edge = rect ? (dir === 1 ? rect.bottom : rect.top) - view.documentTop : null
   const rectOnThisLine = edge !== null && edge >= here.top && edge <= here.top + here.height
   let y = rectOnThisLine
@@ -166,30 +131,24 @@ function adjacentWidgetBlock(view: EditorView, dir: 1 | -1): { from: number; to:
   return null
 }
 
-/** GFM `Table` that is still rendered: open the entry cell instead of source. */
 function enterRenderedTable(
   view: EditorView,
   block: { from: number; to: number },
   dir: 1 | -1,
 ): boolean {
-  if (view.state.readOnly || !view.state.facet(tableDirectEditEnabled)) return false
-  if (isTableSourceRevealed(view.state)) return false
+  if (view.state.readOnly) return false
+  if (isTableShownAsSource(view.state, block.from, block.to)) return false
   const probe = Math.min(block.from + 1, block.to)
   const table = tableAt(view.state, probe)
   if (!table || table.from !== block.from || table.to !== block.to) return false
   const hit = cellAt(view.state, blockEntryPosition(view.state, block.from, block.to, dir))
   if (!hit || hit.table.from !== table.from) return false
-  // Open via `openRenderedTableCell` directly so only ONE `beginTableEdit` effect is
-  // dispatched and the target cell (bottom row on ArrowUp, header row on ArrowDown)
-  // scrolls into view instead of jumping to `table.from`.
   if (openRenderedTableCell(view, table, hit.slot.row, hit.slot.col, undefined, {
     anchorAtTable: true,
     scrollTargetCell: true,
   })) {
     return true
   }
-  // Fallback when the table widget DOM has not mounted yet: dispatch a single
-  // `beginTableEdit` and scroll the target cell offset into view.
   view.dispatch({
     effects: beginTableEdit({
       tableFrom: table.from,
@@ -216,11 +175,6 @@ function enterBlock(dir: 1 | -1): Command {
   }
 }
 
-/**
- * `Prec.highest` runs ahead of `caretClamp` (`Prec.high`), whose `cursorLineDown`
- * would otherwise skip the entire widget block first. Returning `false` delegates
- * back to normal clamped vertical motion. Mounted only in Live mode.
- */
 export const blockMotionKeymap = Prec.highest(keymap.of([
   { key: "ArrowDown", run: enterBlock(1) },
   { key: "ArrowUp", run: enterBlock(-1) },

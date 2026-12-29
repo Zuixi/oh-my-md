@@ -35,11 +35,6 @@ function cellOf(page: Page, table: number, row: number, column: number): Locator
     : root.locator("tbody tr").nth(row - 1).locator("td").nth(column)
 }
 
-/**
- * Opens a cell session: the IME-anchor input mounts with the cell's source. A centre click lands
- * right of short text, which now parks the caret at the end of the cell (see
- * `table-cell-click.spec.ts`); these specs are about other contracts, so start from offset 0.
- */
 async function openCell(page: Page, table: number, row: number, column: number): Promise<Locator> {
   await cellOf(page, table, row, column).click()
   const input = page.locator(".omd-table-cell-input")
@@ -54,7 +49,6 @@ test("one click opens exactly one cell session for canonical and noncanonical ta
     await expect(page.locator(".omd-table")).toHaveCount(1)
     const input = await openCell(page, 0, 1, 1)
     await expect(input).toHaveValue(value)
-    // 格内会话不翻源码：投影网格还在，源码网格不出现。
     await expect(page.locator(".omd-table-cell-view")).toHaveCount(1)
     await expect(page.locator(".omd-table-src")).toHaveCount(0)
     expect(await docText(page)).toBe(doc)
@@ -71,7 +65,6 @@ test("typing lands at the caret and only changes the target table", async ({ pag
   await expect(page.locator(".omd-table")).toHaveCount(2)
   const input = await openCell(page, 1, 1, 0)
   await expect(input).toHaveValue("3")
-  // 会话光标落在格内容起点：输入前插到既有文本之前（probe 实测语义）。
   await page.keyboard.type("9")
 
   expect(await docText(page)).toBe(TWO_TABLES.replace("| 3 | 4 |", "| 93 | 4 |"))
@@ -132,7 +125,6 @@ test("a composition sequence produces exactly one document transaction after com
     }))
   })
   expect(await docChangeCount(page)).toBe(1)
-  // 会话光标在格首；compositionend 用整值替换该格（日本 替换 2）。
   expect(await docText(page)).toBe(CANONICAL.replace("| 2 |", "| 日本 |"))
   await expect(page.locator(".omd-table-cell-input")).toHaveCount(1)
 })
@@ -167,10 +159,7 @@ test("input-focused undo and redo keep the same cell session alive", async ({ pa
   const input = await openCell(page, 0, 0, 0)
 
   await page.keyboard.type("X")
-  // First edit patches only the active cell's bytes (caret at start: A -> XA),
-  // leaving pipeless boundaries and delimiter padding untouched.
   expect(await docText(page)).toBe(NONCANONICAL_EDITED)
-  // Second history group must be >500ms (CM newGroupDelay) later so undo steps twice.
   await page.waitForTimeout(600)
   await page.keyboard.type("Y")
   expect(await docText(page)).toBe(NONCANONICAL_EDITED.replace("XA|  B", "XYA|  B"))
@@ -198,15 +187,11 @@ test("editing one cell in a hand-aligned table leaves padding and other rows byt
   expect(await docText(page)).toBe(HAND_ALIGNED)
 })
 
-// probe 实测：会话打开时光标在格内容起点（selectionStart=0），输入是前插；
-// End 后光标到格尾，输入变追加。Y 在 X 之后 → XYA。
 
 test("switching cells does not run a second whole-table normalization", async ({ page }) => {
   await page.goto(editUrl(CANONICAL))
   const first = await openCell(page, 0, 1, 0)
 
-  // 前插语义下输入 "9 " 得 "9 1"；整表归一化会 trim 非当前格，而当前格必须
-  // 原样保留 —— 尾随空格留在格中间正是「没有第二次整表重写」的证据。
   await page.keyboard.type("9 ")
   const afterFirst = await docText(page)
   expect(afterFirst).toBe(CANONICAL.replace("| 1 |", "| 9 1 |"))
@@ -217,9 +202,7 @@ test("switching cells does not run a second whole-table normalization", async ({
   await expect(second).toHaveValue("2")
   await page.keyboard.type("8")
 
-  // 只有目标格变化；整表再次归一化会把上一格的 "9 1" 擦成 "9 1"→"91"。
   expect(await docText(page)).toBe(CANONICAL.replace("| 1 | 2 |", "| 9 1 | 82 |"))
-  // 单元格切换同时开启新历史组：一次撤销回到切格之后的文档，再撤销才回到原文。
   await page.keyboard.press("ControlOrMeta+z")
   expect(await docText(page)).toBe(afterFirst)
   await page.keyboard.press("ControlOrMeta+z")
@@ -233,8 +216,6 @@ test("Tab on the final cell appends a row and closes the session history group",
   await page.keyboard.type("9")
   const afterFirst = await docText(page)
   expect(afterFirst).toBe(CANONICAL.replace("| 2 |", "| 92 |"))
-  // The last cell has no neighbour: Tab appends a row, opens its first cell, and the typed
-  // run before it is a separate history step from what is typed after it.
   await page.keyboard.press("Tab")
   await expect(page.locator(".omd-table tbody tr")).toHaveCount(2)
   await expect(page.locator(".omd-table-cell-input")).toHaveCount(1)
@@ -253,7 +234,6 @@ test("Shift-Tab on the first cell closes the session history group", async ({ pa
   await page.keyboard.type("X")
   const afterFirst = await docText(page)
   expect(afterFirst).toBe(CANONICAL.replace("| A |", "| XA |"))
-  // 首格 Shift-Tab 没有前置格可去：它仍必须结束当前历史组。
   await page.keyboard.press("Shift+Tab")
   await page.keyboard.type("Y")
   expect(await docText(page)).toBe(CANONICAL.replace("| A |", "| XYA |"))
@@ -268,7 +248,6 @@ test("canonical bytes stay after clearing a cell to empty and typing", async ({ 
   const input = await openCell(page, 0, 1, 0)
   await expect(input).toHaveValue("1")
 
-  // 光标在格首时 Backspace 无字符可删：先 End 到格尾，再逐字符清空。
   await page.keyboard.press("End")
   await page.keyboard.press("Backspace")
   await expect(input).toHaveValue("")
@@ -346,8 +325,7 @@ test("clicking a cell in a second table closes the first table session without l
   expect(await docText(page)).toBe(TWO_TABLES.replace("| 3 | 4 |", "| 73 | 4 |"))
 })
 
-test("the default harness URL opens a cell session; tableDirectEdit=0 keeps source-on-click", async ({ page }) => {
-  // 生产默认（harness 与 Editor.ts 一致）：点格 = 格内会话。
+test("clicking a cell opens a cell session and context-menu View source enters source grid", async ({ page }) => {
   await page.goto(url(CANONICAL))
   await expect(page.locator(".omd-table")).toHaveCount(1)
 
@@ -356,10 +334,8 @@ test("the default harness URL opens a cell session; tableDirectEdit=0 keeps sour
   await expect(page.locator(".omd-table-src")).toHaveCount(0)
   expect(await docText(page)).toBe(CANONICAL)
 
-  // 显式关掉 cell 会话才回到旧的「点格进源码」路径。
-  await page.goto(`/e2e/harness.html?tableDirectEdit=0&doc=${encodeURIComponent(CANONICAL)}`)
-  await expect(page.locator(".omd-table")).toHaveCount(1)
-  await cellOf(page, 0, 1, 1).click()
+  await cellOf(page, 0, 1, 1).click({ button: "right" })
+  await page.locator(".omd-table-menu [data-act='view-source']").click()
   await expect(page.locator(".omd-table-src")).toHaveCount(3)
   await expect(page.locator(".omd-table-cell-input")).toHaveCount(0)
   expect(await docText(page)).toBe(CANONICAL)

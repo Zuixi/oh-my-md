@@ -58,24 +58,19 @@ describe("block widget pipeline", () => {
     const { blockSelected } = await import("../src/decorations/blockWidget")
     const { makeState } = await import("./helpers")
     const state = makeState("before\n\n```\ncode\n```\n\nafter")
-    // 光标在 before（pos 0）→ 代码块未选中
     expect(blockSelected(state, 7, 19)).toBe(false)
     const inside = state.update({ selection: { anchor: 10 } }).state
     expect(blockSelected(inside, 7, 19)).toBe(true)
-    // 光标恰在块结束边界 → 仍算块内（打字到块尾不被 widget 吞掉；彻底离开才渲染）
     const atEnd = state.update({ selection: { anchor: 19 } }).state
     expect(blockSelected(atEnd, 7, 19)).toBe(true)
-    // 光标越过边界 → 块恢复渲染态
     const past = state.update({ selection: { anchor: 21 } }).state
     expect(blockSelected(past, 7, 19)).toBe(false)
-    // 完整包含（Cmd+A / 跨块拖选 / Shift+↓ 跨块）→ 保持渲染，不显源码
     const selectAll = state.update({ selection: { anchor: 0, head: 26 } }).state
     expect(blockSelected(selectAll, 7, 19)).toBe(false)
     const cover = state.update({ selection: { anchor: 0, head: 20 } }).state
     expect(blockSelected(cover, 7, 19)).toBe(false)
     const exactCover = state.update({ selection: { anchor: 7, head: 19 } }).state
     expect(blockSelected(exactCover, 7, 19)).toBe(false)
-    // 部分重叠（选区一端扎进块内）→ 编辑意图，显源码
     const partial = state.update({ selection: { anchor: 7, head: 18 } }).state
     expect(blockSelected(partial, 7, 19)).toBe(true)
     const partialEnd = state.update({ selection: { anchor: 10, head: 25 } }).state
@@ -112,7 +107,6 @@ describe("block widget pipeline", () => {
   it("unmounts a mermaid widget when the cursor is inside the block", () => {
     const doc = "intro\n\n```mermaid\ngraph TD; A-->B\n```\n"
     const state = makeState(doc)
-    // 光标落在 mermaid 内容行（"graph..." 从 18 起）
     const on = state.update({ selection: { anchor: 20 } }).state
     const t = collectDecorationSpecs(on, 0, doc.length).map(d => d.tag)
     expect(t).not.toContain("widget:block:mermaid")
@@ -159,8 +153,6 @@ describe("block widget pipeline", () => {
     chrome.remove()
   })
 
-  // updateDOM 复用的是旧实例建的 DOM（CM pass-1）：嵌入类/深度属性只写一次就会
-  // 停留在旧值（深度停在 1、'omd-li' 与 'omd-quote-in-li' 并存）。
   describe("applyBlockEmbed synchronization", () => {
     it("drops embed state the new embed no longer carries", () => {
       const el = document.createElement("div")
@@ -214,10 +206,8 @@ describe("block widget pipeline", () => {
       cells: [{ source, text: source, from: 0, to: source.length }],
     })
     const table: TableData = { header: row("a"), delimiter: row("---"), rows: [row("1")], aligns: [""] }
-    // pos 已从 BlockWidget.eq 移除：src 相同时 DOM 可复用，click handler 用 posAtCoords 实时定位
-    expect(new ProbeWidget("same", 1).eq(new ProbeWidget("same", 2))).toBe(true)   // 新行为
-    expect(new ProbeWidget("a", 0).eq(new ProbeWidget("b", 0))).toBe(false)        // src 不同则不相等
-    // CheckboxWidget resolves its offset dynamically via view.posAtDOM on click, so pos is excluded from eq.
+    expect(new ProbeWidget("same", 1).eq(new ProbeWidget("same", 2))).toBe(true)
+    expect(new ProbeWidget("a", 0).eq(new ProbeWidget("b", 0))).toBe(false)
     expect(new CheckboxWidget(false, 1).eq(new CheckboxWidget(false, 2))).toBe(true)
     expect(new CheckboxWidget(false, 1).eq(new CheckboxWidget(true, 1))).toBe(false)
     expect(new ImageWidget("a.png", "first", "/a.png")
@@ -271,12 +261,12 @@ describe("block widget pipeline", () => {
     const probe = new ProbeWidget("x", 0).toDOM(view)
     const editBtn = probe.querySelector(".omd-block-edit") as HTMLElement
     expect(editBtn.querySelector("svg.omd-icon")).toBeTruthy()
-    expect(editBtn.textContent).toBe("")            // ✎ 文本字形退役
+    expect(editBtn.textContent).toBe("")
     expect(editBtn.getAttribute("aria-label")).toBe("View source")
     probe.remove()
   })
 
-  it("renders the table toolbar with svg icons and semantic labels", async () => {
+  it("renders GFM TableWidget without floating toolbar or block-edit button", async () => {
     const view = { requestMeasure: () => {} } as never
     const row = (source: string): TableRowData => ({
       from: 0, to: source.length, lineFrom: 0, lineTo: source.length,
@@ -285,20 +275,10 @@ describe("block widget pipeline", () => {
     })
     const table: TableData = { header: row("a"), delimiter: row("---"), rows: [row("1")], aligns: [""] }
     const dom = new TableWidget("| a |\n|---|\n| 1 |", 0, table).toDOM(view)
-    await new Promise(resolve => setTimeout(resolve, 0))   // renderInto 走微任务
-    const buttons = [...dom.querySelectorAll(".omd-table-toolbar button")] as HTMLElement[]
-    // 10 toolbar buttons: 3 alignments + 6 row/column operators + delete table
-    expect(buttons).toHaveLength(10)
-    for (const btn of buttons) {
-      expect(btn.querySelector("svg.omd-icon")).toBeTruthy()
-      expect(btn.textContent).toBe("")
-    }
-    expect(buttons.map(btn => btn.getAttribute("aria-label"))).toEqual([
-      "Align column left", "Align column center", "Align column right",
-      "Insert row above", "Insert row below",
-      "Insert column left", "Insert column right",
-      "Delete row", "Delete column", "Delete table",
-    ])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(dom.querySelector(".omd-table-toolbar")).toBeNull()
+    expect(dom.querySelector(".omd-block-edit")).toBeNull()
+    expect(dom.querySelector("table")).toBeTruthy()
     dom.remove()
   })
 
@@ -353,10 +333,6 @@ describe("block widget pipeline", () => {
     }
   })
 
-  // 空行契约：Shiki 对空行输出 <span class="line"></span>（无任何子节点）。
-  // display:block 的空元素高度为 0 —— 空行会整行消失（用户实测"渲染时空行被
-  // 取消"）。CSS 侧必须给 .line:empty 提供行框（::after 零宽空格），桌面
-  // blockWidgetLayout 漂移测试守护该规则。
   it("keeps blank lines as empty .line spans the CSS must prop open", async () => {
     const widget = new CodeWidget({
       src: "const a = 1\n\nconst b = 2", pos: 0, lang: "js", title: "",
@@ -450,7 +426,6 @@ describe("block widget pipeline", () => {
     const dom = widget.toDOM({ requestMeasure: () => {} } as never)
     widget.destroy(dom)
     await new Promise(resolve => setTimeout(resolve, 600))
-    // 编辑按钮自带 svg.omd-icon，这里只断言 mermaid 渲染输出未写入
     expect(dom.querySelector("svg.omd-mermaid-svg")).toBeNull()
     expect(dom.querySelector<HTMLElement>(".omd-block-body")?.dataset.omdRender).toBe("loading")
   }, 2000)
@@ -534,7 +509,6 @@ describe("block widget pipeline", () => {
     } as never)
     document.body.appendChild(dom)
     try {
-      // Flip theme while initial renderInto is still inside its debounce window.
       document.documentElement.dataset.theme = "dark"
       const body = dom.querySelector<HTMLElement>(".omd-block-body")!
       await vi.waitFor(() => {
@@ -575,10 +549,8 @@ describe("block widget pipeline", () => {
     } as never)
     document.body.appendChild(dom)
     try {
-      // Deterministically wait until the light render has started before switching themes.
       await started
       document.documentElement.dataset.theme = "dark"
-      // Allow MutationObserver to deliver the dark transition and queue the dark render.
       await new Promise(resolve => setTimeout(resolve, 0))
       rejectFirst(new Error("stale light failure"))
       const body = dom.querySelector<HTMLElement>(".omd-block-body")!
@@ -615,11 +587,9 @@ describe("block widget pipeline", () => {
       x: 0, y: 100, left: 0, top: 100, right: 800, bottom: 315, width: 800, height: 215, toJSON: () => ({}),
     })
 
-    // Mousedown inside horizontal scrollbar track (clientY = 308 >= 100 + 200) must not unfold source.
     body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 308 }))
     expect(dispatched).toBe(false)
 
-    // Mousedown inside diagram content area (clientY = 180 < 300) still invokes onWrapClick.
     body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 180 }))
     expect(dispatched).toBe(true)
     widget.destroy(dom)
@@ -642,17 +612,14 @@ describe("block widget pipeline", () => {
     const dom1 = widget.toDOM(view)
     await started
 
-    // Seed cache via another render call or pre-populate before reviving widget on tile #2.
     const { renderMermaidSvg } = await import("../src/mermaid/renderer")
     const cachedPromise = renderMermaidSvg(src, { useCache: true })
     resolveFirst({ svg: '<svg class="omd-mermaid-svg"><text>stale-tile-1</text></svg>' })
     await cachedPromise
 
-    // Start a fresh uncached widget render on tile #1, then revive tile #2 synchronously via cache.
     const widget2 = new MermaidWidget(src, 0)
     const dom2 = widget2.toDOM(view)
     expect(dom2.querySelector<HTMLElement>(".omd-block-body")?.dataset.omdRender).toBe("svg")
-    // Reviving the first widget onto a new tile bumps renderVersion so tile #1 stays clean.
     const dom1Revived = widget.toDOM(view)
     expect(dom1Revived.querySelector<HTMLElement>(".omd-block-body")?.dataset.omdRender).toBe("svg")
     widget.destroy(dom1Revived)

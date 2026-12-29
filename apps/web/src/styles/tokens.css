@@ -1,40 +1,27 @@
-/* Shared design tokens for oh-my-md.app.
- * Modern airy light default (inspired by crisp developer product showcases)
- * paired with a calm, balanced carbon dark mode — both anchored by
- * oh-my-md's signature cobalt/sapphire blue accent from logo.png.
- *
- * Editor surface variables (--omd-*) mirror apps/desktop/src/styles.css 1:1.
- * Theme state shares html[data-theme="light"|"dark"] and
- * localStorage["starlight-theme"] seamlessly with Starlight (/docs).
- */
 
 :root,
 html[data-theme="light"] {
   color-scheme: only light;
 
-  /* Site surfaces */
   --site-bg: #f4f5f6;
   --site-bg-surface: #ffffff;
   --site-bg-subtle: #eceef1;
   --site-bg-elevated: #ffffff;
   --site-bg-canvas: #ffffff;
 
-  /* Ink & borders */
   --site-fg: #111315;
   --site-fg-secondary: #4b525c;
   --site-muted: #5f6672;
   --site-border: rgba(17, 19, 21, 0.085);
   --site-border-strong: rgba(17, 19, 21, 0.16);
 
-  /* Signature cobalt / sapphire accent (WCAG AA verified) */
-  --site-accent: #0d3b8e;        /* deep rich sapphire for pill CTA (#fff = 10.6:1) */
-  --site-accent-hover: #092c6b;  /* deeper sapphire on hover */
-  --site-accent-signal: #0066ff; /* vivid logo cobalt for active indicators & focus */
-  --site-accent-text: #0052cc;   /* crisp accessible blue for inline links (6.8:1) */
+  --site-accent: #0d3b8e;
+  --site-accent-hover: #092c6b;
+  --site-accent-signal: #0066ff;
+  --site-accent-text: #0052cc;
   --site-accent-soft: rgba(0, 102, 255, 0.09);
   --site-accent-fg: #ffffff;
 
-  /* Semantic diff & notice */
   --site-diff-add-bg: rgba(22, 163, 74, 0.09);
   --site-diff-add-fg: #116329;
   --site-diff-del-bg: rgba(220, 38, 38, 0.08);
@@ -43,13 +30,11 @@ html[data-theme="light"] {
   --site-warn-border: rgba(180, 105, 0, 0.35);
   --site-warn-fg: #8a5300;
 
-  /* Typography — crisp modern sans for UI/display, mono for specs, serif inside editor */
   --font-display: "Plus Jakarta Sans", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --font-serif: "Newsreader", Georgia, "Songti SC", "Noto Serif CJK SC", serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  /* Radii & layout */
   --header-height: 60px;
   --radius-none: 0px;
   --radius-sm: 6px;
@@ -57,18 +42,15 @@ html[data-theme="light"] {
   --radius-lg: 14px;
   --radius-pill: 999px;
 
-  /* Motion */
   --ease-press: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-fast: 140ms;
   --dur-base: 220ms;
 
-  /* Elevation */
   --shadow-none: none;
   --shadow-sm: 0 1px 2px rgba(17, 19, 21, 0.05);
   --shadow-window: 0 28px 72px rgba(8, 28, 72, 0.26), 0 4px 16px rgba(8, 28, 72, 0.12), 0 0 0 1px rgba(17, 19, 21, 0.07);
   --shadow-folio: 0 18px 44px rgba(17, 19, 21, 0.09);
 
-  /* Desktop @omd/engine mirror tokens (light) */
   --omd-bg: #ffffff;
   --omd-fg: #1a1a1a;
   --omd-muted: #666666;
@@ -91,6 +73,7 @@ html[data-theme="light"] {
   --omd-selection-bg: #d7d4f0;
   --omd-selection-bg-unfocused: #d9d9d9;
   --omd-row-hover: rgba(0, 0, 0, 0.045);
+  --omd-row-active: rgba(9, 105, 218, 0.08);
   --omd-syn-keyword: #cf222e;
   --omd-syn-string: #0a3069;
   --omd-syn-number: #0550ae;
@@ -118,10 +101,10 @@ html[data-theme="dark"] {
   --site-border: rgba(255, 255, 255, 0.09);
   --site-border-strong: rgba(255, 255, 255, 0.18);
 
-  --site-accent: #1d5fd6;        /* rich cobalt for dark pill CTA (#fff = 5.9:1) */
+  --site-accent: #1d5fd6;
   --site-accent-hover: #174eb3;
   --site-accent-signal: #3b82f6;
-  --site-accent-text: #6ea8ff;   /* 7.9:1 on #121212 */
+  --site-accent-text: #6ea8ff;
   --site-accent-soft: rgba(59, 130, 246, 0.15);
   --site-accent-fg: #ffffff;
 
@@ -137,7 +120,6 @@ html[data-theme="dark"] {
   --shadow-window: 0 32px 84px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.1);
   --shadow-folio: 0 24px 60px rgba(0, 0, 0, 0.45);
 
-  /* Desktop @omd/engine mirror tokens (dark) */
   --omd-bg: #1e1e1e;
   --omd-fg: #e8e8e8;
   --omd-muted: #9a9a9a;
@@ -157,6 +139,7 @@ html[data-theme="dark"] {
   --omd-selection-bg: #264f78;
   --omd-selection-bg-unfocused: #3a3d41;
   --omd-row-hover: rgba(255, 255, 255, 0.06);
+  --omd-row-active: rgba(56, 139, 253, 0.16);
   --omd-syn-keyword: #ff7b72;
   --omd-syn-string: #a5d6ff;
   --omd-syn-number: #79c0ff;

@@ -6,8 +6,8 @@ import {
   decodeShieldedPipes,
   type CellParseOptions,
 } from "../../parse/cell"
-import { decodeHtmlEntity } from "../../parse/entities"
 import { resolveEmoji } from "../../parse/emoji"
+import { decodeHtmlEntity } from "../../parse/entities"
 import { escapeParts } from "../../semantic/breaks"
 import { parseSafeHtmlImgTag } from "../../semantic/htmlImg"
 import { imageParts } from "../../semantic/image"
@@ -19,13 +19,6 @@ import {
 } from "../../semantic/references"
 import { applySafeHtmlImgSize } from "./image"
 import type { ResolveSrc } from "./tableCell"
-
-/**
- * In-cell live projection for GFM tables. Emphasis and inline code keep their
- * syntax marks folded; when the caret enters links, images, inline math, escapes,
- * entities, emoji shortcodes, or footnote references, the whole node unfolds to source.
- * Shares `cellLanguage()` with `parseCell` without altering `CellNode`.
- */
 
 const EMPHASIS_TAG: Record<string, string> = {
   Emphasis: "em",
@@ -43,6 +36,7 @@ const REVEAL_WHOLE = new Set([
   "Autolink",
   "Image",
   "InlineMath",
+  "MathBlock",
   "Escape",
   "HardBreak",
   "Entity",
@@ -110,11 +104,6 @@ function isResolvedRevealNode(node: SyntaxNode, references: MarkdownReferenceCon
   return true
 }
 
-/**
- * Collect sorted, merged spans of permanently zero-width `*Mark` nodes inside an
- * editable cell (emphasis marks and inline code backticks, excluding marks inside
- * resolved `REVEAL_WHOLE` constructs like `InlineMath` which unfold when entered).
- */
 export function hiddenCellMarkSpans(
   source: string,
   options?: EditableCellOptions,
@@ -195,12 +184,6 @@ export type HiddenMarkStep =
   | { readonly kind: "edge" }
   | { readonly kind: "move"; readonly caret: number }
 
-/**
- * Compute horizontal arrow movement across permanently hidden `*Mark` spans so
- * pressing `ArrowLeft`/`ArrowRight` in a cell with `**bold**` or `` `code` ``
- * never stalls on zero-width syntax marks. Returns `null` when native input
- * movement already advances one visible character.
- */
 export function stepOverHiddenCellMarks(
   source: string,
   pos: number,
@@ -291,7 +274,6 @@ function paintCellSelection(root: HTMLElement, selFrom: number, selTo: number): 
       continue
     }
     const spanLen = to - from
-    // Unspellable / decoded tokens (entities, emoji) highlight as a whole unit.
     if (spanLen !== text.length) {
       span.classList.add("omd-table-cell-selected")
       continue
@@ -355,7 +337,7 @@ function renderNode(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void
     return
   }
   if (node.name === "InlineCode") {
-    renderInlineCode(parent, node, ctx)
+    renderFolded(parent, node, ctx)
     return
   }
   if (REVEAL_WHOLE.has(node.name)) {
@@ -377,10 +359,7 @@ function renderNode(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void
     parent.appendChild(el)
     return
   }
-  // Keep `<br>`/`<hr>` rendered as elements while typing on either side (including boundary
-  // offsets `caret === node.from` and `caret === node.to`), and reveal the raw tag only
-  // when the caret steps strictly inside `(node.from, node.to)`.
-  if (node.name === "HTMLTag" || node.name === "HTMLBlock") {
+  if (node.name === "HTMLTag") {
     const raw = ctx.source.slice(node.from, node.to)
     const tag = cellHtmlBreakTag(raw.trim())
     if (tag) {
@@ -422,9 +401,14 @@ function renderNode(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void
 
 function renderFolded(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {
   switch (node.name) {
-    case "InlineCode":
-      renderInlineCode(parent, node, ctx)
+    case "InlineCode": {
+      const inner = markedInner(node, ctx.source, "CodeMark")
+      const text = ctx.options?.pipeEscapes === "gfm-table" ? decodeShieldedPipes(inner.text) : inner.text
+      const code = document.createElement("code")
+      appendText(code, text, inner.from, inner.to)
+      parent.appendChild(code)
       return
+    }
     case "Link":
     case "Autolink":
       renderLink(parent, node, ctx)
@@ -433,34 +417,46 @@ function renderFolded(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): vo
       renderImage(parent, node, ctx)
       return
     case "InlineMath":
-      renderInlineMath(parent, node, ctx)
+    case "MathBlock": {
+      const inner = markedInner(node, ctx.source, "MathMark")
+      const code = document.createElement("code")
+      code.className = "omd-cell-math"
+      appendText(code, inner.text, inner.from, inner.to)
+      parent.appendChild(code)
       return
-    case "Escape":
-      renderEscape(parent, node, ctx)
+    }
+    case "Escape": {
+      const parts = escapeParts(node)
+      if (!parts) {
+        appendText(parent, ctx.source.slice(node.from, node.to), node.from, node.to)
+        return
+      }
+      appendText(parent, ctx.source.slice(parts.valueFrom, parts.valueTo), parts.valueFrom, parts.valueTo)
       return
-    case "HardBreak":
-      renderHardBreak(parent, node)
+    }
+    case "HardBreak": {
+      const br = document.createElement("br")
+      br.dataset.from = String(node.from)
+      br.dataset.to = String(node.to)
+      parent.appendChild(br)
       return
-    case "Entity":
-      renderEntity(parent, node, ctx)
+    }
+    case "Entity": {
+      const raw = ctx.source.slice(node.from, node.to)
+      appendText(parent, decodeHtmlEntity(raw) ?? raw, node.from, node.to)
       return
-    case "Emoji":
-      renderEmoji(parent, node, ctx)
+    }
+    case "Emoji": {
+      const raw = ctx.source.slice(node.from, node.to)
+      appendText(parent, resolveEmoji(raw.slice(1, -1)) ?? raw, node.from, node.to)
       return
+    }
     case "FootnoteReference":
       renderFootnote(parent, node, ctx)
       return
     default:
       appendText(parent, ctx.source.slice(node.from, node.to), node.from, node.to)
   }
-}
-
-function renderInlineCode(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {
-  const inner = markedInner(node, ctx.source, "CodeMark")
-  const text = ctx.options?.pipeEscapes === "gfm-table" ? decodeShieldedPipes(inner.text) : inner.text
-  const code = document.createElement("code")
-  appendText(code, text, inner.from, inner.to)
-  parent.appendChild(code)
 }
 
 function renderLink(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {
@@ -511,45 +507,6 @@ function renderImage(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): voi
   img.dataset.to = String(node.to)
   if (parts.title !== null) img.title = parts.title
   parent.appendChild(img)
-}
-
-function renderInlineMath(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {
-  const inner = markedInner(node, ctx.source, "MathMark")
-  const code = document.createElement("code")
-  code.className = "omd-cell-math"
-  appendText(code, inner.text, inner.from, inner.to)
-  parent.appendChild(code)
-}
-
-function renderEscape(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {
-  const parts = escapeParts(node)
-  if (!parts) {
-    appendText(parent, ctx.source.slice(node.from, node.to), node.from, node.to)
-    return
-  }
-  appendText(
-    parent,
-    ctx.source.slice(parts.valueFrom, parts.valueTo),
-    parts.valueFrom,
-    parts.valueTo,
-  )
-}
-
-function renderHardBreak(parent: HTMLElement, node: SyntaxNode): void {
-  const br = document.createElement("br")
-  br.dataset.from = String(node.from)
-  br.dataset.to = String(node.to)
-  parent.appendChild(br)
-}
-
-function renderEntity(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {
-  const raw = ctx.source.slice(node.from, node.to)
-  appendText(parent, decodeHtmlEntity(raw) ?? raw, node.from, node.to)
-}
-
-function renderEmoji(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {
-  const raw = ctx.source.slice(node.from, node.to)
-  appendText(parent, resolveEmoji(raw.slice(1, -1)) ?? raw, node.from, node.to)
 }
 
 function renderFootnote(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void {

@@ -21,7 +21,7 @@ function mountView(doc = DOC, extraOptions?: Parameters<typeof editorExtensions>
       selection: { anchor: 0 },
       extensions: [
         history(),
-        editorExtensions({ experimentalTableDirectEdit: true, ...extraOptions }),
+        editorExtensions(extraOptions),
         EditorView.exceptionSink.of(err => errors.push(err)),
         EditorView.updateListener.of(update => {
           for (const tr of update.transactions) transactions.push(tr)
@@ -156,27 +156,22 @@ describe("table direct edit UX hardening", () => {
     const { view, errors, cleanup } = mountView()
     try {
       const cells = await waitCells(view)
-      // Cell (0, 0) source is "**bold**" (`**` at 0..2, `bold` at 2..6, `**` at 6..8).
       openCell(cells, 0, 0)
       const input = onlyInput(view)
       expect(input.value).toBe("**bold**")
       input.setSelectionRange(0, 0)
 
-      // Pressing ArrowRight from offset 0 (before opening `**`) must jump past `**` + 'b' to 3 (no dead keypress!).
       const right1 = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })
       input.dispatchEvent(right1)
       expect(right1.defaultPrevented).toBe(true)
       expect(input.selectionStart).toBe(3)
 
-      // At offset 6 (after 'd', before closing `**`), ArrowRight reaches visual cell end -> moves to cell (0, 1).
       input.setSelectionRange(6, 6)
       const rightEdge = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })
       input.dispatchEvent(rightEdge)
       expect(rightEdge.defaultPrevented).toBe(true)
       expect(getTableEditSession(view.state)?.target).toMatchObject({ row: 0, column: 1 })
 
-      // Entering back from (0, 1) via ArrowLeft lands at trailing=8 (after closing `**`);
-      // pressing ArrowLeft from 8 must jump past `**` + 'd' to 5 (no dead keypress!).
       const nextInput = onlyInput(view)
       nextInput.setSelectionRange(0, 0)
       nextInput.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }))
@@ -204,11 +199,9 @@ describe("table direct edit UX hardening", () => {
       const scrollSpy = vi.fn()
       bottomCell.scrollIntoView = scrollSpy
 
-      // Park caret on `tail` below the tall table.
       view.dispatch({ selection: { anchor: tallDoc.indexOf("tail") } })
       const before = transactions.length
 
-      // Trigger blockMotionKeymap's ArrowUp command directly via keydown on contentDOM.
       view.contentDOM.dispatchEvent(
         new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
       )

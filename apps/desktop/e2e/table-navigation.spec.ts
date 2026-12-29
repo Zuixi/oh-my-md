@@ -10,7 +10,8 @@ const caretHead = (page: Page) =>
   page.evaluate(() => (window as any).__view.state.selection.main.head as number)
 
 async function revealTableSource(page: Page) {
-  await page.locator(".omd-table .omd-block-edit").click()
+  await page.locator(".omd-table tbody td").first().click({ button: "right" })
+  await page.locator(".omd-table-menu [data-act='view-source']").click()
   await expect(page.locator(".omd-table-src")).toHaveCount(TABLE_LINES)
 }
 
@@ -34,7 +35,6 @@ test("typing inside a rendered cell edits the document and undo restores it byte
   await expect(page.locator(".omd-table-src")).toHaveCount(0)
   const before = await docText(page)
 
-  // The centre click is right of the text (caret at the end); go to the start for this contract.
   await page.keyboard.press("Home")
   await page.keyboard.type("X")
   const typed = await docText(page)
@@ -70,29 +70,23 @@ test("End reaches the table end boundary, where Tab still belongs to the table",
   expect(await caretHead(page)).toBeGreaterThan(tableEnd)
 })
 
-test("Enter at the last row exits to the blank paragraph", async ({ page }) => {
+test("Enter at the last row leaves the table without adding a row", async ({ page }) => {
   await page.goto(`/e2e/harness.html?doc=${encodeURIComponent(DOC)}`)
   await revealTableSource(page)
-  const lastRowStart = DOC.indexOf("| a4 | b4 | c4 |") + 2
+  const lastRowSecondCol = DOC.indexOf("| a4 | b4 | c4 |") + 7
   await page.evaluate((pos) => {
     const view = (window as any).__view
     view.dispatch({ selection: { anchor: pos } })
-  }, lastRowStart)
+  }, lastRowSecondCol)
 
   await page.keyboard.press("Enter")
-  expect(await docText(page)).toBe(DOC)
-  const caret = await page.evaluate(() => {
-    const view = (window as any).__view
-    return { line: view.state.doc.lineAt(view.state.selection.main.head).number,
-      text: view.state.doc.lineAt(view.state.selection.main.head).text }
-  })
-  expect(caret).toEqual({ line: TABLE_LINES + 1, text: "" })
-
-  await page.keyboard.press("Enter")
-  await page.keyboard.type("outside")
   const after = await docText(page)
-  expect(after).toBe(DOC.replace("\n\nafter", "\n\noutside\nafter"))
   expect(after.split("\n").filter(line => line.startsWith("|"))).toHaveLength(TABLE_LINES)
+  const line = await page.evaluate(() => {
+    const view = (window as any).__view
+    return view.state.doc.lineAt(view.state.selection.main.head).text
+  })
+  expect(line).toBe("")
 })
 
 test("Mod-Enter leaves the table", async ({ page }) => {

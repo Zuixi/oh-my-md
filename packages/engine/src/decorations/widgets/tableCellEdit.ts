@@ -1,29 +1,6 @@
+import { trimmedCellLeadingOffset } from "../../tables/edit"
 import { cellEdgeOffsetAt, spanOffsetAtPoint } from "./tableCellHit"
-import {
-  renderEditableCell,
-  type EditableCellOptions,
-  type EditableCellSelection,
-} from "./tableCellProjection"
-import {
-  bindRenderedTableCellOpener,
-  openRenderedTableCell,
-  setTableSelectionDragActive,
-  tableCaretFollower,
-  type OpenTableCellOptions,
-  type RenderedTableCellOpener,
-} from "./tableCaretFollower"
-
-export {
-  bindRenderedTableCellOpener,
-  openRenderedTableCell,
-  renderEditableCell,
-  setTableSelectionDragActive,
-  tableCaretFollower,
-  type EditableCellOptions,
-  type EditableCellSelection,
-  type OpenTableCellOptions,
-  type RenderedTableCellOpener,
-}
+import { renderEditableCell, type EditableCellOptions } from "./tableCellProjection"
 
 const INPUT_ANCHOR_PX = "1px"
 
@@ -62,12 +39,7 @@ export function cellSourceOffsetAt(root: HTMLElement, clientX: number, clientY: 
   return spanOffsetAtPoint(span, from, to, clientX, clientY)
 }
 
-export function trimmedCellCaret(source: string): number {
-  return source.length - source.trimStart().length
-}
-
 export function freezeEditableTableColumns(cell: HTMLElement): HTMLTableColElement | null {
-  // Pixel width snapshot is freed when the session closes; avoids column jitter while editing.
   const table = cell.closest("table")
   if (!table) return null
   const widths = [...table.querySelectorAll("thead th")].map(th => th.getBoundingClientRect().width)
@@ -110,7 +82,7 @@ export function syncEditableCell(
   input: HTMLInputElement,
   options?: EditableCellSyncOptions,
 ): void {
-  const start = input.selectionStart ?? trimmedCellCaret(input.value)
+  const start = input.selectionStart ?? trimmedCellLeadingOffset(input.value)
   const end = input.selectionEnd ?? start
   const snapshot: SyncSnapshot = {
     source: input.value,
@@ -164,11 +136,9 @@ export function focusEditableCell(
   clickDetail = 1,
 ): void {
   if (projection.childNodes.length === 0) {
-    const start = trimmedCellCaret(input.value)
+    const start = trimmedCellLeadingOffset(input.value)
     input.setSelectionRange(start, start)
     if (cellCaret === undefined && clientX !== undefined && clientY !== undefined) {
-      // Initial pointer entry hits a folded cell; render with caret = -1 so leading
-      // entities/links/emojis do not unfold at offset 0 and shift the text under (clientX, clientY).
       lastSyncSnapshots.delete(projection)
       renderEditableCell(projection, input.value, -1, options)
       positionTableCellInput(cell, input)
@@ -177,15 +147,13 @@ export function focusEditableCell(
     }
   }
   input.focus()
-  // A press beside the glyphs (cell padding, past the end of a line) has no span under it:
-  // snap to the nearest edge instead of falling back to the cell start.
   const hit = clientX !== undefined && clientY !== undefined
     ? cellSourceOffsetAt(projection, clientX, clientY)
       ?? cellEdgeOffsetAt(projection, clientX, clientY, input.value)
     : null
   const caret = hit
     ?? (cellCaret !== undefined ? Math.min(Math.max(cellCaret, 0), input.value.length) : null)
-    ?? trimmedCellCaret(input.value)
+    ?? trimmedCellLeadingOffset(input.value)
   if (clickDetail >= 3) {
     input.setSelectionRange(0, input.value.length)
   } else if (clickDetail === 2) {

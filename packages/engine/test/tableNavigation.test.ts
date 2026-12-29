@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { cellAt, cellBelow, cellBelowFromHit, nextCell, nextCellFromHit, tableAt, tableStartAt } from "../src/tables/navigate"
+import { cellAt, cellBelow, cellBelowFromHit, nextCell, nextCellFromHit, tableAt } from "../src/tables/navigate"
 import { makeState } from "./helpers"
 
 const DOC = ["Intro.", "", "| A | B |", "| --- | --- |", "| a | b |", "", "Outro."].join("\n")
@@ -21,9 +21,6 @@ describe("tableAt", () => {
   })
 
   it("finds the table when the caret rests on its end boundary", () => {
-    // 表尾边界（最后一行的 to）是可达光标位（末行 End / Cmd+→）。装饰层刻意把两个
-    // 边界都算作"在表内"（blockWidget.ts::blockSelected），查询层必须一致 —— 否则
-    // 表格仍以源码网格呈现，但 Tab/Enter 全部落空。
     const state = makeState(DOC)
     const inside = tableAt(state, at("b"))!
     expect(inside).not.toBeNull()
@@ -31,7 +28,6 @@ describe("tableAt", () => {
     expect(boundary).not.toBeNull()
     expect(boundary!.from).toBe(inside.from)
     expect(boundary!.to).toBe(inside.to)
-    // 边界之后一格（表格后面的空行）仍然在表外：回退探测不能越过 to
     expect(tableAt(state, inside.to + 1)).toBeNull()
   })
 })
@@ -97,16 +93,13 @@ describe("nextCell", () => {
     const state = makeState(ragged)
     const posOf = (needle: string) => ragged.indexOf(needle)
 
-    // Header (row 0) boundaries
     expect(nextCell(state, posOf("H1"), -1)).toBeNull()
     expect(nextCell(state, posOf("H3"), 1)).toMatchObject({ row: 1, col: 0 })
 
-    // Ragged row 1 (missing col 2) jumps directly to row 2 col 0 and back
     expect(nextCell(state, posOf("r1c2"), 1)).toMatchObject({ row: 2, col: 0 })
     expect(nextCell(state, posOf("r2c1"), -1)).toMatchObject({ row: 1, col: 1 })
     expect(nextCell(state, posOf("r2c3"), 1)).toBeNull()
 
-    // Reuse hit directly via nextCellFromHit
     const hit = cellAt(state, posOf("r1c2"))!
     expect(nextCellFromHit(hit, 1)).toMatchObject({ row: 2, col: 0 })
     expect(nextCellFromHit(hit, -1)).toMatchObject({ row: 1, col: 0 })
@@ -124,33 +117,16 @@ describe("cellBelow", () => {
     const state = makeState(ragged)
     const posOf = (needle: string) => ragged.indexOf(needle)
 
-    // Above header is null; below header col 0 is row 1 col 0
     expect(cellBelow(state, posOf("H1"), -1)).toBeNull()
     expect(cellBelow(state, posOf("H1"), 1)).toMatchObject({ row: 1, col: 0 })
-    // Below header col 2 hits missing ragged cell -> null
     expect(cellBelow(state, posOf("H3"), 1)).toBeNull()
-    // Above row 1 col 1 is header col 1; below row 1 col 1 is row 2 col 1
     expect(cellBelow(state, posOf("r1c2"), -1)).toMatchObject({ row: 0, col: 1 })
     expect(cellBelow(state, posOf("r1c2"), 1)).toMatchObject({ row: 2, col: 1 })
-    // Above row 2 col 2 hits missing ragged cell -> null; below last row -> null
     expect(cellBelow(state, posOf("r2c3"), -1)).toBeNull()
     expect(cellBelow(state, posOf("r2c2"), 1)).toBeNull()
 
-    // Reuse hit directly via cellBelowFromHit
     const hit = cellAt(state, posOf("r1c2"))!
     expect(cellBelowFromHit(hit, -1)).toMatchObject({ row: 0, col: 1 })
     expect(cellBelowFromHit(hit, 1)).toMatchObject({ row: 2, col: 1 })
-  })
-})
-
-describe("tableStartAt", () => {
-  it("returns the table node start without building the cell model", () => {
-    const state = makeState(DOC)
-    expect(tableStartAt(state, at("a"))).toBe(DOC.indexOf("| A"))
-  })
-
-  it("returns null outside a table and when the tree cannot answer", () => {
-    const state = makeState(DOC)
-    expect(tableStartAt(state, at("Intro"))).toBeNull()
   })
 })

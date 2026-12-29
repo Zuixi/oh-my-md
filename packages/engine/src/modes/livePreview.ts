@@ -9,14 +9,9 @@ import { blockMotionKeymap } from "../navigation/blockEntry"
 import { orderedRenumber } from "../lists/ordered"
 import { mermaidWarmupPlugin } from "../decorations/mermaidWarmup"
 import { codeWarmupPlugin } from "../decorations/codeWarmup"
+import { hideTableSource } from "../tables/sourceReveal"
 
 export function livePreviewExt() {
-  // decorations via StateField；block widgets 只能走 field。
-  // liveBuildDriver 以 idle 分片消耗 LiveDeco.pending（不产出 decoration），
-  // orderedRenumber 编号写回源码走 ViewPlugin，不产出 block decoration。
-  // blockSelectionOverlay 只切 DOM 类（选区完整包含时给块加选中覆盖），不产 decoration。
-  // blockWidgetSelectionExtension 绘制块内局部选区并支持跨块指针映射（Source 模式不挂载）。
-  // blockMotionKeymap：↑/↓ 逐行进入相邻渲染块（Source 模式不挂载，走默认移动）。
   return [
     codeEditingField,
     livePreviewField,
@@ -39,19 +34,16 @@ export const isLivePreview = StateField.define<boolean>({
 
 export const toggleLivePreview = StateEffect.define<boolean>()
 
-// Pure: compute the transaction to force an explicit mode. No EditorView needed → testable headless.
 export function setLivePreview(on: boolean): TransactionSpec {
   return {
     effects: [
       toggleLivePreview.of(on),
+      hideTableSource.of(null),
       livePreviewCompartment.reconfigure(on ? livePreviewExt() : []),
     ],
   }
 }
 
-// Pure: compute the transaction to flip the mode. No EditorView needed → testable headless.
-// NOTE: packet used isLivePreview.get(state), but @codemirror/state 6.7.1 exposes the value
-// via state.field(isLivePreview). Same intent, correct API.
 export function applyToggle(state: EditorState): TransactionSpec {
   return setLivePreview(!state.field(isLivePreview))
 }
@@ -76,7 +68,6 @@ export const toggleShortcutLabels: Readonly<Record<string, string>> = Object.fro
   toggleKeyBindings.map(binding => [binding.id, binding.display]),
 )
 
-/** id → normalized CodeMirror key ("Mod-e"); hosts format per platform (spec D7). */
 export const toggleShortcutBindings: Readonly<Record<string, string>> = Object.fromEntries(
   toggleKeyBindings.map(binding => [binding.id, binding.key]),
 )

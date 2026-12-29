@@ -1,8 +1,8 @@
 import type { EditorView } from "@codemirror/view"
 import type { CellParseOptions } from "../../parse/cell"
-import type { TableData } from "../../tables/model"
-import { renderCellSlot, tableCellDataRows, tableCellElements, type ResolveSrc } from "./tableCell"
+import { tableCellAt, type TableData } from "../../tables/model"
 import type { BlockSelectionDragHandle } from "./blockDragController"
+import { renderCellSlot, tableCellElements, type ResolveSrc } from "./tableCell"
 
 export type ResolveReference = CellParseOptions["resolveReference"]
 
@@ -12,19 +12,13 @@ export const TABLE_INPUT_EVENT_TYPES = new Set([
   "compositionstart", "compositionupdate", "compositionend",
 ])
 
-/** Narrow host contract shared between `TableWidget`, `tableInputController`, and `tableToolbar`. */
 export interface TableWidgetHost {
   readonly table: TableData
   readonly src: string
   readonly view: EditorView | undefined
   readonly resolveSrc?: ResolveSrc
   readonly resolveReference?: ResolveReference
-  readonly directEdit: boolean
-  readonly targetRow: number
-  readonly targetCol: number
-  hasRowCol(): boolean
   livePos(): number
-  setTargetCell(wrap: HTMLElement, row: number, col: number): void
 }
 
 export interface TableInputController {
@@ -33,21 +27,13 @@ export interface TableInputController {
   readonly row: number
   readonly column: number
   composing: boolean
-  /** True while `commit()` dispatches its own table input transaction. */
   committing: boolean
-  /** Session revision this controller last saw; a mismatch means history moved the doc. */
   revision: number
   paint(): void
   focusAt(clientX?: number, clientY?: number, cellCaret?: number, clickDetail?: number): void
   destroy(): void
 }
 
-/**
- * DOM event listeners are attached by the widget instance that ran `toDOM`/`renderInto`,
- * while CodeMirror pass-1 reuse (`updateDOM`) swaps `tile.widget` to a newer instance.
- * Listeners therefore resolve the current owner from the DOM container (`wrap` or
- * `.omd-block-body`) rather than closing over `this`.
- */
 export const domOwner = new WeakMap<HTMLElement, TableWidgetHost>()
 export const tableInputControllers = new WeakMap<HTMLElement, TableInputController>()
 export const viewInputControllers = new WeakMap<EditorView, TableInputController>()
@@ -85,7 +71,7 @@ export function restoreTableCell(host: HTMLElement, row: number, column: number)
   if (!owner || !el) return
   renderCellSlot(
     el,
-    tableCellDataRows(owner.table)[row]?.[column] ?? null,
+    tableCellAt(owner.table, row, column),
     owner.resolveSrc,
     owner.resolveReference,
   )

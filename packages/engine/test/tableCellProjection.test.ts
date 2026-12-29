@@ -11,41 +11,34 @@ import { renderTableCellContent } from "../src/decorations/widgets/tableCell"
 import { replaceTableCell } from "../src/tables/edit"
 import { tableDataFromNode, type TableData } from "../src/tables/model"
 import { editorReferenceContext } from "../src/semantic/references"
-// 经 helpers 先进模块图（见 tableUpdateDOM.test.ts 的 ESM 环说明），再取 TableWidget。
 import { makeState } from "./helpers"
 import { TableWidget } from "../src/decorations/widgets/table"
 
-// parseCell 是唯一的 cell parser：Preview、表格 widget、两个导出器都消费它的 AST。
-// 这里钉住它新增的两条契约：GFM 表格管道屏蔽反斜杠（`pipeEscapes: "gfm-table"`）
-// 与 sub/sup 容器。管道切分（行/单元格边界）属于表格层，不属于本模块。
 
 const GFM: CellParseOptions = { pipeEscapes: "gfm-table" }
 
-/** 让 CellNode 的每个 kind 都必须被这条访问器覆盖（编译期穷尽检查）。 */
 function assertNever(node: never): never {
   throw new Error(`unhandled CellNode: ${JSON.stringify(node)}`)
 }
 
-/** CellNode 的可见文本；结构容器展平，`br` 写作其元素，图片取 alt。 */
 function flat(nodes: readonly CellNode[]): string {
   return nodes.map(flatNode).join("")
 }
 
 function flatNode(node: CellNode): string {
   switch (node.type) {
-    case "text": case "code": case "math": case "pre": return node.text
+    case "text": case "code": case "math": return node.text
     case "image": return node.alt
     case "br": return "<br>"
     case "hr": return "<hr>"
     case "em": case "strong": case "del": case "mark": case "underline":
-    case "link": case "ul": case "ol": case "li": case "blockquote":
+    case "link":
     case "sub": case "sup": case "kbd":
       return flat(node.children)
     default: return assertNever(node)
   }
 }
 
-/** 代码块（行内代码）可见值；用于只关心不透明值解码的用例。 */
 function codeText(source: string, options?: CellParseOptions): string {
   const nodes = parseCell(source, options)
   expect(nodes).toHaveLength(1)
@@ -65,7 +58,6 @@ function tableNodes(doc: string): SyntaxNode[] {
   return nodes
 }
 
-/** 唯一一张表的数据 + 它的源码切片（表格层偏移都相对于这个切片）。 */
 function tableModel(doc: string): { data: TableData; tableSource: string } {
   const nodes = tableNodes(doc)
   expect(nodes).toHaveLength(1)
@@ -77,8 +69,6 @@ function tableModel(doc: string): { data: TableData; tableSource: string } {
 }
 
 describe("backslash runs before a pipe outside inline code", () => {
-  // Standalone Markdown semantics: Lezer 的 Escape 节点已经把每一对反斜杠解码完，
-  // 两个模式在代码外必须完全一致（gfm-table 不得再做第二次替换）。
   const standalone: [number, string][] = [
     [1, "a | b"],
     [2, "a \\| b"],
@@ -108,7 +98,6 @@ describe("backslash runs before a pipe outside inline code", () => {
 })
 
 describe("backslash runs before a pipe inside opaque inline code", () => {
-  // 行内代码没有 Escape 子节点：GFM 行切分吃掉的「一个屏蔽反斜杠」只能在这里补。
   const shieldRemoved: [number, number][] = [
     [1, 0],
     [2, 2],
@@ -128,7 +117,6 @@ describe("backslash runs before a pipe inside opaque inline code", () => {
 
   it("renders the pinned raw cell source as the decoded code value", () => {
     expect(codeText("`a \\| b`", GFM)).toBe("a | b")
-    // 默认模式下同一份源码保持 Markdown 的字面值。
     expect(codeText("`a \\| b`")).toBe("a \\| b")
   })
 
@@ -151,15 +139,12 @@ describe("backslash runs before a pipe inside opaque inline code", () => {
     const second = parseCell(source, GFM)
     expect(source).toBe(before)
     expect(second).toEqual(first)
-    // 解码后的代码值与源码切片是不同字符串：没有就地改写，也没有二次替换。
     expect((first[0] as { text: string }).text).not.toBe("a \\| b")
     expect((first[0] as { text: string }).text).toBe("a | b")
   })
 })
 
 describe("table model keeps raw Markdown in `text`", () => {
-  // 表格层只切分边界；解码 `\\|` 是 cell parser 的事。模型里的 `text` 必须仍是
-  // 原始 Markdown，否则 parseCell 会再解一次（gfm-table 屏蔽反斜杠被吃掉两层）。
   it.each([1, 3])("keeps %i backslash(es) before a pipe byte-identical", count => {
     const raw = `a${bs(count)}|b`
     const { data } = tableModel(`| ${raw} | c |\n| --- | --- |\n| 1 | 2 |`)
@@ -170,7 +155,6 @@ describe("table model keeps raw Markdown in `text`", () => {
   })
 
   it.each([2, 4])("never hides an unshielded pipe behind %i backslashes", count => {
-    // 偶数个反斜杠没有屏蔽管道，Lezer 看到的是真分隔符：不构成表格，模型也就不伪造单元格。
     expect(tableNodes(`| a${bs(count)}|b | c |\n| --- | --- |\n| 1 | 2 |`)).toHaveLength(0)
   })
 
@@ -179,7 +163,6 @@ describe("table model keeps raw Markdown in `text`", () => {
     const cell = data.header.cells[0]!
     expect(cell.source).toBe("`a \\| b`")
     expect(cell.text).toBe("`a \\| b`")
-    // 渲染路径（widget / 导出）拿到原始字节后，只经过这一层解码。
     expect(flat(parseCell(cell.text, GFM))).toBe("a | b")
   })
 
@@ -220,7 +203,6 @@ describe("table model keeps raw Markdown in `text`", () => {
       for (const cell of row.cells) {
         if (!cell) continue
         expect(tableSource.slice(cell.from, cell.to)).toBe(cell.source)
-        // 原始字节回写是逐字节相同的：`replaceTableCell` 只补真分隔符需要的反斜杠。
         expect(replaceTableCell(tableSource, cell, cell.text)?.insert).toBe(cell.source)
       }
     }
@@ -311,8 +293,6 @@ describe("existing cell semantics stay on the sole parser", () => {
   })
 })
 
-// DOM 投影：widgets/tableCell.ts 是 Preview 与表格 widget 共用的唯一渲染器，
-// 这里钉住它扩展后的契约（title、引用解析、上下标、硬换行、GFM 管道、未解析字面量）。
 describe("cell DOM projection", () => {
   const render = (
     source: string,
@@ -412,7 +392,6 @@ describe("keyboard key containers", () => {
         { type: "code", text: "c" },
       ],
     }])
-    // 相邻容器（sub/sup/kbd）互不互相吞掉。
     expect(parseCell("~a~ ^b^ <kbd>K</kbd>").map(node => node.type))
       .toEqual(["sub", "text", "sup", "text", "kbd"])
   })
@@ -433,10 +412,7 @@ describe("keyboard key containers", () => {
   })
 })
 
-// 挂载态：TableWidget 的每个 cell 都必须按 GFM 表格语义解析，并且拿得到表格外的
-// 引用定义（resolver 来自 EditorState 的 reference context，不是 cell 自枚举）。
 describe("mounted table widget cell projection", () => {
-  /** 只实现 toDOM/renderInto 用到的 view 表面。 */
   const view = () => ({ requestMeasure: () => {}, state: { readOnly: false } }) as never
 
   function mount(doc: string, index = 0) {
@@ -447,7 +423,7 @@ describe("mounted table widget cell projection", () => {
     const data = tableDataFromNode(node, state)
     if (!data) throw new Error("expected table data")
     const resolveReference = editorReferenceContext(state).resolveReference
-    const widget = new TableWidget(doc.slice(node.from, node.to), node.from, data, undefined, undefined, false, resolveReference)
+    const widget = new TableWidget(doc.slice(node.from, node.to), node.from, data, undefined, undefined, resolveReference)
     return { widget, dom: widget.toDOM(view()), resolveReference }
   }
 
@@ -499,13 +475,12 @@ describe("mounted table widget cell projection", () => {
     const doc = "| link |\n|---|\n| [ref][id] |"
     const { widget, dom, resolveReference } = mount(doc)
     await Promise.resolve()
-    // 无定义时保持字面文本；换成能解出定义的 resolver 后，源码没变也要重渲。
     expect(dom.querySelector("td a")).toBeNull()
     const nextResolve = (label: string) =>
       label.replace(/^\[|\]$/g, "").toLowerCase() === "id"
         ? { href: "https://r.example", title: null }
         : null
-    const next = new TableWidget(widget.src, widget.pos, widget.table, undefined, undefined, false, nextResolve)
+    const next = new TableWidget(widget.src, widget.pos, widget.table, undefined, undefined, nextResolve)
     expect(next.eq(widget)).toBe(false)
     expect(next.updateDOM(dom, view(), widget)).toBe(true)
     expect(dom.querySelector("td a")?.getAttribute("href")).toBe("https://r.example")
@@ -513,9 +488,6 @@ describe("mounted table widget cell projection", () => {
   })
 })
 
-// 挂载态语义失效：表格 cell 的引用定义在表格外，定义增删改只换 resolver 身份，
-// 表格源码一字不动。所以 `widget:block:table` 必须和 `widget:image` 一样进入
-// semanticProjections —— 否则已挂载的表格永远停在旧定义上。
 const TABLE = "| link | image |\n| --- | --- |\n| [ref][id] | ![alt][id] |"
 
 function mountLive(doc: string) {
@@ -568,7 +540,6 @@ describe("mounted table widget reference invalidation", () => {
 
     const [after] = tableWidgets(view)
     const spec = tableSpecs(view)[0]
-    // 表格源码字节没变：只有语义依赖（resolver 身份）变了。
     expect(view.state.doc.sliceString(spec.from, spec.to)).toBe(TABLE)
     expect(after.src).toBe(TABLE)
     expect(after).not.toBe(before)
@@ -640,9 +611,7 @@ describe("mounted table widget reference invalidation", () => {
     const pos = view.state.doc.toString().indexOf("paragraph 7") + 3
     view.dispatch({ changes: { from: pos, insert: "X" } })
 
-    // widget 对象复用 = 定义集未变，表格投影没有被无谓重组。
     expect(tableWidgets(view)[0]).toBe(before)
-    // 只有被编辑的块被重新扫描（整篇 15 个顶层块），不是全文档扫描。
     expect(referenceIndexScanStats.scannedBlocks).toBeLessThanOrEqual(2)
     view.destroy()
     parent.remove()

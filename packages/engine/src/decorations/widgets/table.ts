@@ -1,11 +1,11 @@
-import { Facet, type StateEffect } from "@codemirror/state"
+import type { StateEffect } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { closeTableEdit, getTableEditSession } from "../../tables/directEdit"
-import type { TableCellData, TableData } from "../../tables/model"
+import { tableCellAt, type TableCellData, type TableData } from "../../tables/model"
 import { tableAt } from "../../tables/navigate"
 import { revealTableSource } from "../../tables/sourceReveal"
-import { BlockWidget, applyBlockEmbed, type BlockEmbed, type BlockSourceRange } from "../blockWidget"
 import { registerBlockWidget, unregisterBlockWidget } from "../blockSelectionOverlay"
+import { BlockWidget, applyBlockEmbed, type BlockEmbed, type BlockSourceRange } from "../blockWidget"
 import { icon } from "../icons"
 import { withinRenderBudget } from "../renderBudget"
 import { estimateTableHeightPx } from "../widgetHeights"
@@ -13,12 +13,10 @@ import {
   renderCellSlot,
   renderTableCellContent,
   sameTableShape,
-  tableCellAt,
   tableEqualityKey,
   tableRowCellCollections,
   type ResolveSrc,
 } from "./tableCell"
-import { bindRenderedTableCellOpener } from "./tableCaretFollower"
 import {
   TABLE_INPUT_CLASS,
   TABLE_INPUT_EVENT_TYPES,
@@ -47,36 +45,14 @@ import {
   tableCellSlotAt,
 } from "./tableSelection"
 import { renderedTableSelectionRects } from "./tableSelectionRects"
-import { buildTableToolbar, syncTableToolbar } from "./tableToolbar"
 
 export { activeTableInputControllerCountForTest, renderTableCellContent, tableEqualityKey }
 export type { ResolveReference, ResolveSrc }
 
-const TABLE_EDITING_CLASS = "omd-table-editing"
-
-function syncTableEditingClass(wrap: HTMLElement | null | undefined, host?: HTMLElement | null): void {
-  if (!wrap) return
-  const body = host ?? findBlockBody(wrap)
-  wrap.classList.toggle(TABLE_EDITING_CLASS, Boolean(body && tableInputControllers.has(body)))
-}
-
-export const tableDirectEditEnabled = Facet.define<boolean, boolean>({
-  combine: values => values.some(Boolean),
-})
-
-/**
- * Rendered GFM table widget in Live Preview: supports in-cell direct editing,
- * source-backed rendered text selection, and explicit `</>` source reveal.
- */
 export class TableWidget extends BlockWidget implements TableWidgetHost {
   readonly table: TableData
   private _view: EditorView | undefined
   private wrap: HTMLDivElement | undefined
-  /** Toolbar target row/col (slot order: 0 = header, 1 = first data row). */
-  private row = 0
-  private col = 0
-  /** True after pointer hover or cell focus established a target slot. */
-  private hovered = false
   private equalityKeyCache: string | undefined
 
   constructor(
@@ -85,7 +61,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     table: TableData,
     embed?: BlockEmbed,
     readonly resolveSrc?: ResolveSrc,
-    readonly directEdit = false,
     readonly resolveReference?: ResolveReference,
   ) {
     super(src, pos, embed)
@@ -93,8 +68,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
   }
 
   get view(): EditorView | undefined { return this._view }
-  get targetRow(): number { return this.row }
-  get targetCol(): number { return this.col }
 
   cellDataAt(row: number, column: number): TableCellData | null {
     return tableCellAt(this.table, row, column)
@@ -105,7 +78,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
   }
 
   eq(other: TableWidget) {
-    // Both `resolveSrc` and `resolveReference` can change without modifying `src`.
     return super.eq(other)
       && this.equalityKey === other.equalityKey
       && this.resolveSrc === other.resolveSrc
@@ -134,16 +106,9 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     this._view = view
     this.wrap = super.toDOM(view)
     ownTableDom(this, this.wrap)
-    const wrap = this.wrap
-    const sync = () => syncTableEditingClass(wrap)
-    wrap.addEventListener("focusin", sync)
-    wrap.addEventListener("focusout", sync)
-    wrap.addEventListener("keydown", sync)
-    return wrap
+    return this.wrap
   }
 
-  // Pass-1 in-place patch when `eq()` fails with unchanged table shape: reclaim DOM
-  // ownership for the new widget instance and patch only changed cells without rebuilding.
   override updateDOM(dom: HTMLElement, view: EditorView, prev: TableWidget): boolean {
     const before = prev.table
     const after = this.table
@@ -173,9 +138,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     const moveInput = !keepInput && sessionOnThisTable && (active !== undefined || viewActive !== undefined)
 
     applyBlockEmbed(dom, this.embed)
-    this.row = prev.row
-    this.col = prev.col
-    this.hovered = prev.hovered
 
     if (active && !keepInput) {
       active.destroy()
@@ -190,10 +152,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       restoreTableCell(viewActive.host, viewActive.row, viewActive.column)
     }
 
-    // History replay (undo/redo) advances `session.revision` outside `committing`:
-    // sync the live input's value to the restored cell source. Resolver changes
-    // repaint the read-only `.omd-table-cell-view` overlay even during IME composition
-    // without touching `active.input.value`.
     if (keepInput && active) {
       let painted = false
       if (session && !active.committing && !active.composing && !session.composing) {
@@ -251,9 +209,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
         moved.focusAt()
       }
     }
-    const toolbar = findToolbar(body ?? dom)
-    if (toolbar) syncTableToolbar(toolbar, this)
-    syncTableEditingClass(dom, body)
 
     if (prev && prev !== this) unregisterBlockWidget(prev)
     registerBlockWidget(this, dom, view)
@@ -263,8 +218,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
   override destroy(dom?: HTMLElement) {
     const targetDom = dom ?? this.currentDom
     const host = targetDom ? findBlockBody(targetDom) : undefined
-    // A gesture that already committed a selection may outlive an unrelated unmount; only a
-    // press that never moved would otherwise keep window listeners bound to this widget.
     const drag = host ? hostDragHandles.get(host) : undefined
     if (drag && !drag.dragging) drag.cancel()
     if (host) hostDragHandles.delete(host)
@@ -319,7 +272,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
   }
 
   protected nativePointerInteraction(event: MouseEvent): boolean {
-    if (!this.directEdit) return false
     const target = event.target
     if (!(target instanceof Element)) return false
     if (target.closest(`.${TABLE_INPUT_CLASS}`)) return true
@@ -327,7 +279,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     const host = slot?.element.closest<HTMLElement>(".omd-block-body")
     const owner = host ? domOwner.get(host) : undefined
     const view = owner?.view ?? this._view
-    if (!slot || !host || !owner || !owner.directEdit || !view) return false
+    if (!slot || !host || !owner || !view) return false
     const table = tableAt(view.state, owner.livePos())
     const cell = table ? tableCellAt(owner.table, slot.row, slot.column) : null
     if (!table || !cell) return false
@@ -338,7 +290,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       if (!active) return
       active.destroy()
       restoreTableCell(active.host, active.row, active.column)
-      syncTableEditingClass(hostWrap, host)
     }
     const renderedOffset = (move: MouseEvent) => renderedTablePointerOffset(
       move,
@@ -356,7 +307,6 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       if (active) {
         active.destroy()
         restoreTableCell(active.host, active.row, active.column)
-        syncTableEditingClass(hostWrap, host)
       }
       const head = table.from + cell.from
         + renderedCellSourceOffset(cell, slot.element, event.clientX, event.clientY, owner.resolveReference)
@@ -387,59 +337,25 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
     })
     if (drag) hostDragHandles.set(host, drag)
     else hostDragHandles.delete(host)
-    syncTableEditingClass(hostWrap, host)
     if (view.state.readOnly) view.focus()
     return true
   }
 
-  hasRowCol(): boolean { return this.hovered }
+  protected override showEditButton(): boolean {
+    return false
+  }
 
-  protected editButtonEffects(): readonly StateEffect<unknown>[] {
+  protected override editButtonEffects(): readonly StateEffect<unknown>[] {
     return [revealTableSource.of(null), closeTableEdit()]
   }
 
-  protected enterSourceOnClick(): boolean { return !this.directEdit }
-
-  protected shouldEnterSource(event: MouseEvent): boolean {
-    const target = event.target
-    return target instanceof Element && target.closest("td, th") !== null
-  }
-
-  protected clickPos(view: EditorView, event: MouseEvent, wrap: HTMLElement): number {
-    const slot = tableCellSlotAt(event.target)
-    if (!slot) {
-      const host = findBlockBody(wrap)
-      const active = host ? tableInputControllers.get(host) : undefined
-      if (active) {
-        active.destroy()
-        restoreTableCell(active.host, active.row, active.column)
-        syncTableEditingClass(wrap, host)
-      }
-      return this.livePos()
-    }
-    const table = tableAt(view.state, this.livePos())
-    if (!table) return this.livePos()
-    const cell = tableCellAt(table.data, slot.row, slot.column)
-    if (!cell) return this.livePos()
-    const leading = cell.source.length - cell.source.trimStart().length
-    return table.from + cell.from + leading
+  protected override enterSourceOnClick(): boolean {
+    return false
   }
 
   protected get cssClass() { return "omd-table" }
 
-  /** Updates the toolbar target from either pointer hover or an active cell session. */
-  setTargetCell(wrap: HTMLElement, row: number, col: number): void {
-    if (this.hovered && this.row === row && this.col === col) return
-    this.row = row
-    this.col = col
-    this.hovered = true
-    const toolbar = findToolbar(wrap)
-    if (toolbar) syncTableToolbar(toolbar, this)
-  }
-
   protected renderInto(el: HTMLElement) {
-    el.appendChild(buildTableToolbar(el, this))
-
     const table = document.createElement("table")
     const thead = document.createElement("thead")
     const hr = document.createElement("tr")
@@ -464,24 +380,13 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
       tbody.appendChild(tr)
     }
     table.appendChild(tbody)
-    table.addEventListener("mouseover", event => {
-      const slot = tableCellSlotAt(event.target)
-      if (!slot || slot.element.classList.contains("omd-table-cell-missing")) return
-      const owner = domOwner.get(el)
-      if (!owner) return
-      const cell = owner instanceof TableWidget
-        ? owner.cellDataAt(slot.row, slot.column)
-        : tableCellAt(owner.table, slot.row, slot.column)
-      if (cell === null) return
-      owner.setTargetCell(el, slot.row, slot.column)
-    })
     el.appendChild(table)
   }
 
   livePos(): number {
     if (this._view && this.wrap) {
       try { return this._view.posAtDOM(this.wrap) }
-      catch { /* widget detached */ }
+      catch { return this.pos }
     }
     return this.pos
   }
@@ -493,16 +398,3 @@ function findBlockBody(dom: HTMLElement): HTMLElement | undefined {
   }
   return dom.querySelector<HTMLElement>(".omd-block-body") ?? undefined
 }
-
-function findToolbar(root: HTMLElement): HTMLElement | null {
-  for (let child = root.firstElementChild; child; child = child.nextElementSibling) {
-    if (child instanceof HTMLElement && child.classList.contains("omd-table-toolbar")) return child
-  }
-  return root.querySelector<HTMLElement>(".omd-table-toolbar")
-}
-
-bindRenderedTableCellOpener((view, host, ...rest) => {
-  const controller = activateTableCellInput(view, host, ...rest)
-  syncTableEditingClass(host.closest<HTMLElement>(".omd-table"), host)
-  return controller
-})

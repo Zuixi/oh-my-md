@@ -1,10 +1,3 @@
-/**
- * Table HTML projection shared by the sync and rich exporters: GFM cells
- * (parsed once by `parseCell`, the widget's own AST) and closed Complex Table
- * HTMLBlocks. Both walkers emit links/images through `primitives.ts`, so a
- * `javascript:` destination cannot slip past the top-level URL gate.
- */
-
 import type { EditorState } from "@codemirror/state"
 import type { SyntaxNode } from "@lezer/common"
 import { parseCell, type CellNode } from "../parse/cell"
@@ -18,19 +11,14 @@ import { joinRendered, mapRendered, type ExportContext } from "./exportDoc"
 import { anchorHtml, escapeHtml, imageHtml, richImageSrc, type RichImageOptions } from "./primitives"
 import { renderMathHtml } from "./richRenderers"
 
-
 function cellChildrenHtml(children: readonly CellNode[]): string {
   return children.map(cellNodeHtml).join("")
 }
 
-// Same parseCell AST the preview's renderTableCellContent consumes, so the export
-// projection cannot drift from what the editor shows.
 function cellNodeHtml(node: CellNode): string {
   switch (node.type) {
     case "text": return escapeHtml(node.text)
     case "code": return `<code>${escapeHtml(node.text)}</code>`
-    // Known sync-export limitation: no KaTeX here, so cell math degrades to
-    // <code>tex</code> without the `$` markers; the rich path renders KaTeX.
     case "math": return `<code>${escapeHtml(node.text)}</code>`
     case "em": return `<em>${cellChildrenHtml(node.children)}</em>`
     case "strong": return `<strong>${cellChildrenHtml(node.children)}</strong>`
@@ -44,17 +32,9 @@ function cellNodeHtml(node: CellNode): string {
     case "image": return imageHtml(node.src, node.alt, node.title, node.size)
     case "br": return "<br>"
     case "hr": return "<hr>"
-    case "ul": return `<ul>${cellChildrenHtml(node.children)}</ul>`
-    case "ol": return `<ol>${cellChildrenHtml(node.children)}</ol>`
-    case "li": return `<li>${cellChildrenHtml(node.children)}</li>`
-    case "blockquote": return `<blockquote>${cellChildrenHtml(node.children)}</blockquote>`
-    case "pre": return `<pre><code>${escapeHtml(node.text)}</code></pre>`
   }
 }
 
-// The rich projection of the same CellNode tree: identical semantics, with two
-// differences — cell math goes through the KaTeX renderer, and local images go
-// through the rich resolveImageSrc policy.
 function richCellNodeHtml(
   node: CellNode,
   ctx: ExportContext,
@@ -79,12 +59,6 @@ function richCellNodeHtml(
       return ctx.schedule(() => richImageSrc(node.src, opts)).then(src => imageHtml(src, node.alt, node.title, node.size))
     case "br": return "<br>"
     case "hr": return "<hr>"
-    case "ul": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<ul>${s}</ul>`)
-    case "ol": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<ol>${s}</ol>`)
-    case "li": return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<li>${s}</li>`)
-    case "blockquote":
-      return mapRendered(richCellNodesHtml(node.children, ctx, opts), s => `<blockquote>${s}</blockquote>`)
-    case "pre": return `<pre><code>${escapeHtml(node.text)}</code></pre>`
   }
 }
 
@@ -102,13 +76,6 @@ interface ExportTableGrid {
   readonly aligns: readonly TableAlignment[]
 }
 
-/**
- * Cell sources per row from the shared table model (`tables/model.ts`, the
- * one the table widget uses). Lezer emits no TableCell node for an empty slot
- * (`| 1 |  | 3 |`), so walking TableCell children dropped empty cells and
- * shifted the rest left. Rows are normalized to the delimiter-row column count
- * (GFM: short rows are padded, extra cells ignored).
- */
 function tableGrid(node: SyntaxNode, state: EditorState): ExportTableGrid | null {
   const data = tableDataFromNode(node, state)
   if (!data) return null
@@ -129,7 +96,6 @@ function cellSourceHtml(source: string, ctx: ExportContext): string {
   return cellChildrenHtml(cellNodes(source, ctx))
 }
 
-/** The GFM table, or null when the shared table model rejects the node. */
 export function syncTableHtml(node: SyntaxNode, state: EditorState, ctx: ExportContext): string | null {
   const grid = tableGrid(node, state)
   if (!grid) return null
@@ -138,7 +104,6 @@ export function syncTableHtml(node: SyntaxNode, state: EditorState, ctx: ExportC
   return `<table><thead>${row(grid.header, "th")}</thead>${grid.rows.map(cells => row(cells, "td")).join("")}</table>`
 }
 
-/** The rich GFM table, or null when the shared table model rejects the node. */
 export function richTableHtml(
   node: SyntaxNode,
   state: EditorState,
@@ -227,9 +192,6 @@ export function syncComplexTableHtml(model: ComplexTableModel): string {
   return renderComplexTableHtml(model)
 }
 
-// renderComplexTableHtml stays sync by design: collect every image src from the
-// parsed model, await the (possibly async) host resolver, then hand the renderer
-// a pure Map-backed lookup so it keeps its synchronous shape.
 export function richComplexTableHtml(
   model: ComplexTableModel,
   opts: RichImageOptions,

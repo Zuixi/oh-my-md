@@ -1,7 +1,7 @@
 import "../styles/editor-preview.css"
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands"
 import { EditorState } from "@codemirror/state"
 import { EditorView, dropCursor, highlightActiveLine, keymap } from "@codemirror/view"
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands"
 import {
   applyToggle,
   documentStats,
@@ -9,7 +9,27 @@ import {
   exportHtml,
   isLivePreview,
   setLivePreview,
+  type TableLabelsInput,
+  type TableMenuLabels,
 } from "@omd/engine"
+
+const ZH_TABLE_MENU_LABELS: TableMenuLabels = {
+  ariaLabel: "表格操作",
+  insertRowAbove: "向上插入行",
+  insertRowBelow: "向下插入行",
+  insertColumnLeft: "向左插入列",
+  insertColumnRight: "向右插入列",
+  alignment: "列对齐",
+  alignLeft: "左对齐",
+  alignCenter: "居中对齐",
+  alignRight: "右对齐",
+  deleteRow: "删除所选行",
+  deleteColumn: "删除所选列",
+  deleteTable: "删除表格",
+  clearCell: "清空单元格",
+  viewSource: "查看源码",
+  exitSource: "返回预览",
+}
 
 export interface EditorStats {
   words: number
@@ -35,6 +55,7 @@ export interface MountEditorOptions {
   doc: string
   defaultLivePreview?: boolean
   ariaLabel?: string
+  tableLabels?: TableLabelsInput
   onChange?: (doc: string, stats: EditorStats, isInitial: boolean) => void
   onModeChange?: (live: boolean) => void
 }
@@ -51,8 +72,21 @@ function computeStats(text: string): EditorStats {
   }
 }
 
+function defaultWebTableLabels(container: HTMLElement): TableLabelsInput | undefined {
+  const lang = container.ownerDocument?.documentElement?.lang?.toLowerCase() ?? ""
+  return lang.startsWith("zh") ? ZH_TABLE_MENU_LABELS : undefined
+}
+
 export function mountOmdEditor(options: MountEditorOptions): MountedEditor {
-  const { container, doc, defaultLivePreview = true, ariaLabel, onChange, onModeChange } = options
+  const {
+    container,
+    doc,
+    defaultLivePreview = true,
+    ariaLabel,
+    tableLabels,
+    onChange,
+    onModeChange,
+  } = options
   container.classList.add("editor-host")
   container.dataset.mode = defaultLivePreview ? "live" : "source"
 
@@ -65,7 +99,10 @@ export function mountOmdEditor(options: MountEditorOptions): MountedEditor {
       dropCursor(),
       highlightActiveLine(),
       keymap.of([...defaultKeymap, ...historyKeymap]),
-      ...editorExtensions({ defaultLivePreview }),
+      ...editorExtensions({
+        defaultLivePreview,
+        tableLabels: tableLabels ?? defaultWebTableLabels(container),
+      }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           const text = update.state.doc.toString()

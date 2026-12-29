@@ -1,5 +1,5 @@
 import { isolateHistory } from "@codemirror/commands"
-import type { EditorState, StateEffect } from "@codemirror/state"
+import type { Annotation, EditorState, StateEffect, TransactionSpec } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
 import {
   beginTableEdit,
@@ -8,10 +8,11 @@ import {
   setTableComposition,
   tableCellInputSpec,
 } from "../../tables/directEdit"
-import { escapeTableCellValue } from "../../tables/edit"
-import { tableAt, type TableContext } from "../../tables/navigate"
+import { sanitizeTableCellInsert } from "../../tables/edit"
+import { tableCellAt } from "../../tables/model"
+import { renderedGfmTableWrap, tableAt, type TableContext } from "../../tables/navigate"
 import { isTableShownAsSource } from "../../tables/sourceReveal"
-import { tableCellDataRows, tableCellElements } from "./tableCell"
+import { tableCellElements } from "./tableCell"
 import {
   focusEditableCell,
   freezeEditableTableColumns,
@@ -19,7 +20,6 @@ import {
   syncEditableCell,
   type EditableCellSyncOptions,
 } from "./tableCellEdit"
-import type { OpenTableCellOptions } from "./tableCaretFollower"
 import { handleCellKeyDown } from "./tableCellKeys"
 import {
   TABLE_INPUT_CLASS,
@@ -32,12 +32,11 @@ import {
   type TableInputController,
 } from "./tableDomRegistry"
 
-/**
- * Sanitize raw pasted text for a single-line table cell `<input>`: normalize line
- * breaks to HTML `<br>` and escape unescaped pipes via `escapeTableCellValue`.
- */
-export function sanitizeCellInsert(raw: string): string {
-  return escapeTableCellValue(raw.replace(/\r\n?|\n/g, "<br>"))
+const TABLE_EDITING_CLASS = "omd-table-editing"
+
+export interface OpenTableCellOptions {
+  readonly anchorAtTable?: boolean
+  readonly scrollTargetCell?: boolean
 }
 
 export function activeCellStart(state: EditorState, row: number, column: number): number | null {
@@ -45,7 +44,7 @@ export function activeCellStart(state: EditorState, row: number, column: number)
   if (!session) return null
   const table = tableAt(state, session.target.tableFrom)
   if (!table) return null
-  const cell = tableCellDataRows(table.data)[row]?.[column]
+  const cell = tableCellAt(table.data, row, column)
   return cell ? table.from + cell.from : null
 }
 
@@ -73,6 +72,15 @@ function combineEffects(
   return [...base, ...extra]
 }
 
+function combineAnnotations(
+  existing: Annotation<unknown> | readonly Annotation<unknown>[] | undefined,
+  extra: Annotation<unknown>,
+): readonly Annotation<unknown>[] {
+  if (!existing) return [extra]
+  const base = Array.isArray(existing) ? existing : [existing]
+  return [...base, extra]
+}
+
 export function createTableInputController(
   view: EditorView,
   host: HTMLElement,
@@ -86,6 +94,7 @@ export function createTableInputController(
   input.className = TABLE_INPUT_CLASS
   input.value = source
   let destroyed = false
+  const hostWrap = host.closest<HTMLElement>(".omd-table")
   const frozenColumns = freezeEditableTableColumns(cellEl)
   const projection = mountEditableCell(cellEl, input)
   const repaint = () => {
@@ -109,9 +118,6 @@ export function createTableInputController(
       }
       return
     }
-    // `view.dispatch` synchronously invokes `updateDOM` before `controller.revision`
-    // advances. Flagging `committing` tells `updateDOM` to preserve the live input's
-    // untrimmed value while this commit is in flight, then reconcile `revision` afterward.
     controller.committing = true
     try {
       const merged = extraEffects && extraEffects.length > 0
@@ -126,11 +132,15 @@ export function createTableInputController(
     repaint()
   }
 
-  const close = () => {
+  const close = (extraSpec?: TransactionSpec) => {
     if (destroyed) return
-    view.dispatch({ effects: closeTableEdit(), annotations: isolateHistory.of("after") })
     controller.destroy()
     restoreTableCell(host, row, column)
+    view.dispatch({
+      ...extraSpec,
+      effects: combineEffects(extraSpec?.effects, [closeTableEdit()]),
+      annotations: combineAnnotations(extraSpec?.annotations, isolateHistory.of("after")),
+    })
   }
 
   const onKeyDown = (event: KeyboardEvent) => handleCellKeyDown(event, {
@@ -144,6 +154,11 @@ export function createTableInputController(
     close,
     activate: (targetRow, targetColumn, table, caret) =>
       void activateTableCellInput(view, host, targetRow, targetColumn, table, undefined, undefined, caret),
+    openNewRowCell: (table, targetRow) =>
+      openRenderedTableCell(view, table, targetRow, 0, 0, {
+        anchorAtTable: true,
+        scrollTargetCell: true,
+      }),
   })
 
   const onInput = (event: Event) => {
@@ -156,7 +171,7 @@ export function createTableInputController(
     const raw = event.clipboardData?.getData("text/plain")
     if (!raw) return
     event.preventDefault()
-    const sanitized = sanitizeCellInsert(raw)
+    const sanitized = sanitizeTableCellInsert(raw)
     const start = input.selectionStart ?? input.value.length
     const end = input.selectionEnd ?? start
     const nextValue = `${input.value.slice(0, start)}${sanitized}${input.value.slice(end)}`
@@ -173,8 +188,6 @@ export function createTableInputController(
 
   const onCompositionEnd = () => {
     controller.composing = false
-    // Emit the cell edit and `setTableComposition(false)` in a single transaction
-    // so listeners, undo history, and updateDOM never observe an intermediate frame.
     commit(input.value, "composition", [setTableComposition(false)])
   }
 
@@ -216,7 +229,10 @@ export function createTableInputController(
       input.removeEventListener("compositionstart", onCompositionStart)
       input.removeEventListener("compositionend", onCompositionEnd)
       input.removeEventListener("focusout", onFocusOut)
-      if (tableInputControllers.get(host) === controller) tableInputControllers.delete(host)
+      if (tableInputControllers.get(host) === controller) {
+        tableInputControllers.delete(host)
+        hostWrap?.classList.remove(TABLE_EDITING_CLASS)
+      }
       if (viewInputControllers.get(view) === controller) viewInputControllers.delete(view)
       input.remove()
       frozenColumns?.remove()
@@ -233,6 +249,7 @@ export function createTableInputController(
   incrementTableInputControllerCount()
   tableInputControllers.set(host, controller)
   viewInputControllers.set(view, controller)
+  hostWrap?.classList.add(TABLE_EDITING_CLASS)
   return controller
 }
 
@@ -250,12 +267,11 @@ export function activateTableCellInput(
 ): TableInputController | null {
   if (view.state.readOnly) return null
   if (isTableShownAsSource(view.state, table.from, table.to)) return null
-  const cell = tableCellDataRows(table.data)[row]?.[column]
+  const cell = tableCellAt(table.data, row, column)
   const cellEl = tableCellElements(host)[row]?.[column]
   if (!cell || !cellEl) return null
   const existing = viewInputControllers.get(view) ?? tableInputControllers.get(host)
   if (existing && existing.host === host && existing.row === row && existing.column === column) {
-    domOwner.get(host)?.setTargetCell(host, row, column)
     existing.focusAt(clientX, clientY, cellCaret, clickDetail)
     if (options?.scrollTargetCell) cellEl.scrollIntoView?.({ block: "nearest" })
     return existing
@@ -278,8 +294,23 @@ export function activateTableCellInput(
   })
   const controller = createTableInputController(view, host, cellEl, row, column, cell.source)
   controller.revision = getTableEditSession(view.state)?.revision ?? 0
-  domOwner.get(host)?.setTargetCell(host, row, column)
   controller.focusAt(clientX, clientY, cellCaret, clickDetail)
   if (options?.scrollTargetCell) cellEl.scrollIntoView?.({ block: "nearest" })
   return controller
+}
+
+export function openRenderedTableCell(
+  view: EditorView,
+  table: TableContext,
+  row: number,
+  column: number,
+  cellCaret?: number,
+  options?: OpenTableCellOptions,
+): boolean {
+  if (isTableShownAsSource(view.state, table.from, table.to)) return false
+  const host = renderedGfmTableWrap(view, table.from)?.querySelector<HTMLElement>(".omd-block-body") ?? null
+  if (!host) return false
+  return Boolean(
+    activateTableCellInput(view, host, row, column, table, undefined, undefined, cellCaret, undefined, options),
+  )
 }

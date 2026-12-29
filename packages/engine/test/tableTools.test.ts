@@ -4,8 +4,7 @@ import { EditorView } from "@codemirror/view"
 import { forceParsing, syntaxTree } from "@codemirror/language"
 import { markdownLanguageSupport } from "../src/parse/markdown"
 import { tableDataFromNode } from "../src/tables/model"
-import { applyTableTool, applyTableToolAt, tableDeleteRange, tableSourceToolbar } from "../src/tables/sourceToolbar"
-import { tableToolChanges } from "../src/tables/tools"
+import { applyTableToolAt, clearTableCell, tableDeleteRange, tableToolChanges } from "../src/tables/tools"
 import { makeState } from "./helpers"
 
 const DOC = ["| A | B |", "| --- | --- |", "| a | b |"].join("\n")
@@ -27,7 +26,6 @@ describe("tableToolChanges", () => {
   it("inserts a row right after the header", () => {
     const { source, table } = model()
     const changes = tableToolChanges("insert-row", source, table, 0, 0)!
-    // 表头之后插入 = 首数据行之前：零宽插入落在首数据行行首。
     expect(changes).toHaveLength(1)
     expect(changes[0].from).toBe(source.indexOf("| a | b |"))
   })
@@ -54,7 +52,6 @@ describe("tableToolChanges", () => {
   it("inserts a column to the right of the given one", () => {
     const { source, table } = model()
     const changes = tableToolChanges("insert-col", source, table, 1, 0)!
-    // 表头、分隔行、数据行各一处改动。
     expect(changes).toHaveLength(3)
   })
 
@@ -134,9 +131,21 @@ describe("tableToolChanges", () => {
     expect(del(`before\n\n${DOC}`)).toBe("before")
     expect(del(`before\n${DOC}`)).toBe("before")
   })
+
+  it("clears a cell while preserving padding and pipeless GFM framing", () => {
+    const { source, table } = model()
+    const cleared = applyFirst(source, tableToolChanges("clear-cell", source, table, 1, 0)!)
+    expect(cleared).toBe(["| A | B |", "| --- | --- |", "|  | b |"].join("\n"))
+    const emptyAgain = model(cleared)
+    expect(clearTableCell(emptyAgain.source, emptyAgain.table, 1, 0)).toBeNull()
+
+    const pipeless = ["A | B", "--- | ---", "a | b"].join("\n")
+    const pModel = model(pipeless)
+    const clearedPipeless = applyFirst(pModel.source, tableToolChanges("clear-cell", pModel.source, pModel.table, 1, 0)!)
+    expect(model(clearedPipeless).table.rows[0].cells.map(c => c?.text)).toEqual(["", "b"])
+  })
 })
 
-/** 把 table-relative changes 应用到整段源码上（测试辅助，模拟 dispatch）。 */
 function applyFirst(
   source: string,
   changes: readonly { from: number; to: number; insert: string }[],
@@ -148,7 +157,7 @@ function applyFirst(
   return out
 }
 
-describe("applyTableTool resolves the caret cell and refuses read-only views", () => {
+describe("applyTableToolAt validates source and refuses read-only views", () => {
   function mount(doc: string, head: number, readOnly = false) {
     const parent = document.createElement("div")
     document.body.appendChild(parent)
@@ -158,7 +167,6 @@ describe("applyTableTool resolves the caret cell and refuses read-only views", (
         selection: { anchor: head },
         extensions: [
           markdownLanguageSupport(),
-          tableSourceToolbar,
           ...(readOnly ? [EditorState.readOnly.of(true)] : []),
         ],
       }),
@@ -168,27 +176,21 @@ describe("applyTableTool resolves the caret cell and refuses read-only views", (
     return { view, cleanup: () => { view.destroy(); parent.remove() } }
   }
 
-  it("inserts a row below the caret's row", () => {
+  it("inserts a row below the target row", () => {
     const { view, cleanup } = mount(DOC, DOC.indexOf("b") + 1)
-    expect(applyTableTool(view, "insert-row")).toBe(true)
+    const { table } = model()
+    expect(applyTableToolAt(view, 0, DOC, table, 1, 1, "insert-row")).toBe(true)
     const lines = view.state.doc.toString().split("\n")
     expect(lines).toHaveLength(4)
     expect(lines[3]).toBe("|  |  |")
     cleanup()
   })
 
-  it("aligns the caret's column in the delimiter row only", () => {
+  it("aligns the target column in the delimiter row only", () => {
     const { view, cleanup } = mount(DOC, DOC.indexOf("b") + 1)
-    expect(applyTableTool(view, "align-right")).toBe(true)
+    const { table } = model()
+    expect(applyTableToolAt(view, 0, DOC, table, 1, 1, "align-right")).toBe(true)
     expect(view.state.doc.toString().split("\n")[1]).toBe("| --- | ---: |")
-    cleanup()
-  })
-
-  it("returns false outside a table and leaves the doc untouched", () => {
-    const doc = `${DOC}\n\nafter`
-    const { view, cleanup } = mount(doc, doc.indexOf("after") + 1)
-    expect(applyTableTool(view, "insert-row")).toBe(false)
-    expect(view.state.doc.toString()).toBe(doc)
     cleanup()
   })
 
@@ -196,17 +198,12 @@ describe("applyTableTool resolves the caret cell and refuses read-only views", (
     const doc = `${DOC}\n\nafter`
     const { view, cleanup } = mount(doc, doc.indexOf("b") + 1)
     const { table } = model()
-    // 渲染态调用方的形状：显式 pos + widget 持有的源码。这里与活文档一致，必须放行。
     expect(applyTableToolAt(view, 0, DOC, table, 1, 0, "insert-row")).toBe(true)
-    // "| A | B |" / "| --- | --- |" / "| a | b |" / 新行 / "" / "after"
     expect(view.state.doc.toString().split("\n")).toHaveLength(6)
     cleanup()
   })
 
   it("returns false when from no longer matches the captured source", () => {
-    // 渲染态工具栏持有的是 widget 渲染时的 pos/src：文档在那之后被编辑、偏移整体右移，
-    // 但 (from, source) 依旧长度兼容、源码也依旧自洽 —— 只有回头读活 state 才发现过期。
-    // 没有这道校验，偏移会被写到相邻内容上（或直接越界抛 invalid change range）。
     const doc = `x${DOC}\n\nafter`
     const { view, cleanup } = mount(doc, doc.indexOf("b") + 1)
     const { table } = model()
@@ -219,8 +216,9 @@ describe("applyTableTool resolves the caret cell and refuses read-only views", (
 
   it("returns false on a read-only view", () => {
     const { view, cleanup } = mount(DOC, DOC.indexOf("b") + 1, true)
-    expect(applyTableTool(view, "insert-row")).toBe(false)
-    expect(applyTableTool(view, "align-center")).toBe(false)
+    const { table } = model()
+    expect(applyTableToolAt(view, 0, DOC, table, 1, 1, "insert-row")).toBe(false)
+    expect(applyTableToolAt(view, 0, DOC, table, 1, 1, "align-center")).toBe(false)
     expect(view.state.doc.toString()).toBe(DOC)
     cleanup()
   })

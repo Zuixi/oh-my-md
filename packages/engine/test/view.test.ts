@@ -12,8 +12,6 @@ import { tableAt } from "../src/tables/navigate"
 import { isTableSourceRevealed } from "../src/tables/sourceReveal"
 import { livePreviewField } from "../src/decorations/build"
 
-// View 级冒烟：纯函数 spec 测试测不到 "Block decorations may not be specified
-// via plugins" 这类运行时崩溃（M2 事故的盲区），这里实例化真实 EditorView 守门。
 function makeView(doc: string, anchor = doc.length, extraExtensions: Extension[] = []) {
   const parent = document.createElement("div")
   document.body.appendChild(parent)
@@ -21,7 +19,7 @@ function makeView(doc: string, anchor = doc.length, extraExtensions: Extension[]
   const view = new EditorView({
     state: EditorState.create({
       doc,
-      selection: { anchor },   // 默认光标放文末，块处于渲染态
+      selection: { anchor },
       extensions: [...extraExtensions, editorExtensions(), EditorView.exceptionSink.of(e => { errors.push(e) })],
     }),
     parent,
@@ -29,7 +27,6 @@ function makeView(doc: string, anchor = doc.length, extraExtensions: Extension[]
   return { view, errors }
 }
 
-// 模拟浏览器 click = mousedown + mouseup 后派发的 click（同坐标 = 无拖动）
 function click(el: Element, x = 10, y = 10) {
   el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: x, clientY: y }))
   el.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: x, clientY: y }))
@@ -45,7 +42,6 @@ function pressKey(view: EditorView, key: string) {
   }))
 }
 
-/** Engine emits depth as a CSS custom property, not one class per depth. */
 const listDepthOf = (el: Element) =>
   (el as HTMLElement).style.getPropertyValue("--omd-list-depth").trim()
 
@@ -109,10 +105,10 @@ describe("view smoke (real EditorView)", () => {
     const { view, errors } = makeView("| a |\n|---|\n| 1 |\n\n```js\nlet x = 1\n```\n\n$$a$$\n\n<table>\n<tbody>\n<tr>\n<td rowspan=\"2\">a</td>\n<td>b</td>\n</tr>\n<tr>\n<td>c</td>\n</tr>\n</tbody>\n</table>\n\n<img src=\"./block.png\" width=\"400\">\n\ntail")
     await tick()
     expect(errors.map(String)).toEqual([])
-    expect(view.dom.querySelector(".omd-table table")).toBeTruthy()   // TableWidget 同步渲染
+    expect(view.dom.querySelector(".omd-table table")).toBeTruthy()
     expect(view.dom.querySelector(".omd-complex-table table")).toBeTruthy()
     expect(view.dom.querySelector(".omd-html-image img.omd-image")).toBeTruthy()
-    expect(view.dom.querySelector(".omd-code")).toBeTruthy()          // shiki 异步，容器先行
+    expect(view.dom.querySelector(".omd-code")).toBeTruthy()
     expect(view.dom.querySelector(".omd-math")).toBeTruthy()
     view.destroy()
   })
@@ -123,11 +119,10 @@ describe("view smoke (real EditorView)", () => {
     await tick()
     const block = view.dom.querySelector(".omd-block") as HTMLElement
     expect(block).toBeTruthy()
-    // happy-dom 无 layout，posAtCoords 返回 null，fallback 到 posAtDOM(wrap)。
     block.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     expect(view.state.selection.main.head).toBe(doc.indexOf("***"))
     await tick()
-    expect(view.dom.querySelector(".omd-block")).toBeNull()  // widget 已卸载，回到源码
+    expect(view.dom.querySelector(".omd-block")).toBeNull()
     expect(errors.map(String)).toEqual([])
     view.destroy()
   })
@@ -139,29 +134,31 @@ describe("view smoke (real EditorView)", () => {
     const block = view.dom.querySelector(".omd-table") as HTMLElement
     expect(block).toBeTruthy()
     const headBefore = view.state.selection.main.head
-    // 起点是"编辑器未聚焦"：D3 只禁止 padding 点击翻源码，焦点仍必须进编辑器。
     ;(document.activeElement as HTMLElement | null)?.blur()
     expect(view.hasFocus).toBe(false)
 
     block.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
 
-    expect(view.dom.querySelector(".omd-table")).toBeTruthy()   // wrap 点击不再注入光标
+    expect(view.dom.querySelector(".omd-table")).toBeTruthy()
     expect(view.state.selection.main.head).toBe(headBefore)
     expect(view.hasFocus).toBe(true)
     expect(errors.map(String)).toEqual([])
     view.destroy()
   })
 
-  it("clicking a table edit button reveals that table's source lines", async () => {
+  it("revealing table source from the right-click context menu shows that table's source lines", async () => {
     const doc = "intro\n\n| a |\n|---|\n| 1 |\n\ntail"
     const { view, errors } = makeView(doc)
     await tick()
-    const btn = view.dom.querySelector(".omd-table .omd-block-edit") as HTMLElement
-    expect(btn).toBeTruthy()
-    // posAtCoords 被 mock 到文档末尾也不受影响：定位取自装饰现范围（identity-first）。
+    expect(view.dom.querySelector(".omd-table .omd-block-edit")).toBeNull()
+    const td = view.dom.querySelector(".omd-table tbody td") as HTMLElement
+    expect(td).toBeTruthy()
     vi.spyOn(view, "posAtCoords").mockReturnValue(doc.length)
 
-    btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    td.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))
+    const btn = view.dom.querySelector(".omd-table-menu [data-act='view-source']") as HTMLButtonElement
+    expect(btn).toBeTruthy()
+    btn.click()
     await tick()
     expect(view.dom.querySelector(".omd-table")).toBeNull()
     expect(view.dom.querySelector(".omd-table-src")).toBeTruthy()
@@ -185,32 +182,11 @@ describe("view smoke (real EditorView)", () => {
     view.destroy()
   })
 
-  it("closes a cell session when revealing table source from the edit button", async () => {
-    const doc = "intro\n\n| a |\n|---|\n| 1 |\n\ntail"
-    const { view, errors } = makeView(doc)
-    await tick()
-    const td = view.dom.querySelector(".omd-table tbody td") as HTMLElement
-    td.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    expect(getTableEditSession(view.state)).not.toBeNull()
-    const btn = view.dom.querySelector(".omd-table .omd-block-edit") as HTMLElement
-    btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
-    await tick()
-    expect(getTableEditSession(view.state)).toBeNull()
-    expect(isTableSourceRevealed(view.state)).toBe(true)
-    view.dispatch({ selection: { anchor: doc.length } })
-    await tick()
-    expect(view.dom.querySelector(".omd-table table")).toBeTruthy()
-    expect(isTableSourceRevealed(view.state)).toBe(false)
-    expect(errors.map(String)).toEqual([])
-    view.destroy()
-  })
-
   it("opens a caret in the clicked cell without entering table source", async () => {
     const tableSource = "| 路径 |\n| --- |\n| `journal/` |"
     const doc = `${tableSource}\n`
     const { view, errors } = makeView(doc)
     await tick()
-    // 表头是 th，第二个单元格才是正文 td。
     const td = view.dom.querySelectorAll<HTMLElement>(".omd-table th, .omd-table td")[1]
     expect(td?.tagName).toBe("TD")
     td.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
@@ -238,9 +214,9 @@ describe("view smoke (real EditorView)", () => {
     const rows = await waitFor(".omd-code .line", view, 3000)
       .then(() => [...(view.dom.querySelectorAll(".omd-code .line") as NodeListOf<HTMLElement>)])
     expect(rows.length).toBeGreaterThanOrEqual(2)
-    click(rows[1])   // 点击第二个内容行 "second"
+    click(rows[1])
     await tick()
-    expect(view.dom.querySelector(".omd-code")).toBeNull()   // widget 卸载，进入源码
+    expect(view.dom.querySelector(".omd-code")).toBeNull()
     expect(view.state.selection.main.head).toBe(doc.indexOf("second"))
     expect(view.state.selection.main.head).not.toBe(headBefore)
     expect(errors.map(String)).toEqual([])
@@ -313,9 +289,6 @@ describe("view smoke (real EditorView)", () => {
     await tick()
     view.dispatch({ changes: { from: 0, insert: "prefix\n" } })
     await tick()
-    // happy-dom 无 layout：posAtCoords 和 posAtDOM 均返回 0，光标落在文档开头而非块内。
-    // 精确的鼠标定位需手动 QA 在真实浏览器中验证。
-    // 把选区放进表格源码后，未展开的表仍保持渲染。
     const tableStart = doc.indexOf("| a |") + "prefix\n".length
     view.dispatch({ selection: { anchor: tableStart } })
     await tick()
@@ -328,20 +301,17 @@ describe("view smoke (real EditorView)", () => {
     const doc = "intro\n\n```ts\nconst a = 1\n```\n\noutro\n"
     const { view, errors } = makeView(doc)
     await tick()
-    expect(view.dom.querySelector(".omd-block")).toBeTruthy()   // 光标在文末，块已渲染
-    // 完整覆盖（Cmd+A 语义）→ 保持渲染 + 选中态覆盖类
+    expect(view.dom.querySelector(".omd-block")).toBeTruthy()
     view.dispatch({ selection: { anchor: 0, head: doc.length } })
     await tick()
     const covered = view.dom.querySelector(".omd-block") as HTMLElement
     expect(covered).toBeTruthy()
     expect(covered.classList.contains("omd-block-covered")).toBe(true)
-    // 光标进入块内 → widget 卸载，源码行可编辑
     const fenceEnd = doc.indexOf("\n", doc.indexOf("```ts")) + 1
     view.dispatch({ selection: { anchor: fenceEnd } })
     await tick()
     expect(view.dom.querySelector(".omd-code")).toBeNull()
     expect(view.dom.querySelector(".omd-codeblock")).toBeTruthy()
-    // 光标离开 → 恢复渲染，覆盖类消失
     view.dispatch({ selection: { anchor: doc.length } })
     await tick()
     const restored = view.dom.querySelector(".omd-block") as HTMLElement
@@ -351,13 +321,10 @@ describe("view smoke (real EditorView)", () => {
     view.destroy()
   })
 
-
   it("keeps identical widgets isolated across views", async () => {
-    // 同一份字节级相同的文档挂两个 EditorView：两个视图各自建 widget 实例，但模块级
-    // 注册表（liveWraps）是进程共享的。这里锁死：点击 / 覆盖态都不得串到另一个视图。
     const doc = "before\n\n```js\nconst x = 1\nconst y = 2\n```\n\nafter"
-    const first = makeView(doc, 0)          // 光标在块外
-    const second = makeView(doc)            // 光标在文末（块外）
+    const first = makeView(doc, 0)
+    const second = makeView(doc)
     const parents = [first.view.dom.parentElement, second.view.dom.parentElement]
     try {
       expect(await waitFor(".omd-code .line", first.view)).toBeTruthy()
@@ -366,25 +333,21 @@ describe("view smoke (real EditorView)", () => {
       const rows = second.view.dom.querySelectorAll<HTMLElement>(".omd-code .line")
       expect(rows.length).toBeGreaterThanOrEqual(2)
 
-      click(rows[1])   // 只点第二个视图里的代码行
+      click(rows[1])
       await tick()
 
-      // 第二个视图进入源码，光标落在被点击的那一行
       expect(second.view.dom.querySelector(".omd-code")).toBeNull()
       expect(second.view.state.selection.main.head).toBe(doc.indexOf("const y = 2"))
-      // 第一个视图原样不动
       expect(first.view.dom.querySelector(".omd-code")).toBeTruthy()
       expect(first.view.state.selection.main.head).toBe(firstHead)
       expect(first.errors.map(String)).toEqual([])
       expect(second.errors.map(String)).toEqual([])
 
-      // 第二个视图移出块 → 两块都重新渲染
       second.view.dispatch({ selection: { anchor: doc.length } })
       await tick()
       expect(await waitFor(".omd-code .line", second.view)).toBeTruthy()
       expect(first.view.dom.querySelector(".omd-code")).toBeTruthy()
 
-      // 只在第一个视图做整篇选区 → 覆盖态只属于它
       first.view.dispatch({ selection: { anchor: 0, head: doc.length } })
       await tick()
       expect(first.view.dom.querySelector(".omd-block-covered")).toBeTruthy()
@@ -426,7 +389,7 @@ describe("view smoke (real EditorView)", () => {
     const { atomic } = state.field(livePreviewField)
     let covered = false
     atomic.between(0, state.doc.length, (from, to) => { if (from <= 2 && to >= 3) covered = true })
-    expect(covered).toBe(false)   // 位置 2 在 "text" 里，只被 mark:omd-link 覆盖，不得原子化
+    expect(covered).toBe(false)
   })
 
   it("keeps line-start and cross-line atoms out of atomic ranges", () => {
@@ -437,13 +400,9 @@ describe("view smoke (real EditorView)", () => {
     atomic.between(0, doc.length, (from, to) => { ranges.push([from, to]) })
     for (const [from, to] of ranges) {
       const line = state.doc.lineAt(from)
-      // 行首原子（#、>、- 等）与跨行原子（Setext underline）都不进原子集：
-      // skipAtomsForSelection 会循环外推端点，这两类原子让外推跨过换行符、
-      // 级联高亮下一行（指针选区同步 bug）。
       expect(from === line.from).toBe(false)
       expect(to <= line.to).toBe(true)
     }
-    // 行中原子（**bold** 的两侧 **）保持原子化 —— WYSIWYG 选区应包住整个渲染粗体
     expect(ranges.some(([from, to]) => doc.slice(from, to) === "**")).toBe(true)
   })
 
@@ -487,12 +446,10 @@ describe("view smoke (real EditorView)", () => {
     await tick()
     const code = view.dom.querySelector(".omd-code")
     expect(code).not.toBeNull()
-    // widget 容器自带引用类：代码背景不透明，行的引用条画不到它上面。
     expect(code!.classList.contains("omd-blockquote-1")).toBe(true)
     expect(code!.textContent).toContain("npm install")
     expect(code!.textContent).toContain("npm start")
     expect(code!.textContent).not.toContain(">")
-    // 引用在代码块前后仍然是同一条引用（前后两段都有引用行装饰）。
     expect(view.dom.querySelectorAll(".omd-blockquote-1").length).toBeGreaterThan(0)
     expect(errors.map(String)).toEqual([])
     view.destroy()
@@ -759,8 +716,10 @@ describe("view smoke (real EditorView)", () => {
   it("does not open a cell when the caret lands in a source-revealed table", async () => {
     const doc = "before\n\n| h |\n|---|\n| x |\n\nafter"
     const { view, errors } = makeView(doc)
-    const button = await waitFor(".omd-table .omd-block-edit", view)
-    button!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    const td = await waitFor(".omd-table tbody td", view)
+    td!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))
+    const btn = view.dom.querySelector(".omd-table-menu [data-act='view-source']") as HTMLButtonElement
+    btn.click()
     await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
     expect(view.dom.querySelector(".omd-table-src")).toBeTruthy()
     expect(getTableEditSession(view.state)).toBeNull()

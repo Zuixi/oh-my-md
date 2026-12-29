@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { makeState } from "./helpers"
 
-// 同步导出（export.test.ts）同一组形状的 rich 版本：只该在 cell 数学 / 本地图片上不同。
 const COMBO_TABLE = [
   "| cell |",
   "|------|",
@@ -13,7 +12,6 @@ const COMBO_TABLE = [
   '[img]: ./c.png "CT"',
 ].join("\n")
 
-// Mock mermaid so valid diagrams don't stall in happy-dom.
 vi.mock("mermaid", () => ({
   default: {
     initialize: vi.fn(),
@@ -21,15 +19,11 @@ vi.mock("mermaid", () => ({
   },
 }))
 
-// Vitest stubs `*.css` imports when test CSS processing is disabled, so re-supply
-// the real raw KaTeX stylesheet (`?raw` keeps `url(fonts/...)` untouched in Vite
-// production builds as well).
 vi.mock("katex/dist/katex.min.css?raw", () => {
   const require = createRequire(import.meta.url)
   return { default: readFileSync(require.resolve("katex/dist/katex.min.css"), "utf8") }
 })
 
-// Import after mocks are set up.
 const { exportRichHtml, exportHtml } = await import("../src/export/html")
 const { rewriteKatexExportCss } = await import("../src/export/katexAssets")
 
@@ -43,9 +37,7 @@ describe("exportRichHtml", () => {
 
   it("renders inline math with KaTeX, not bare <code>$a$</code>", async () => {
     const html = await exportRichHtml(makeState("Here is $a$ inline."))
-    // Must contain KaTeX-generated markup (class or style from KaTeX)
     expect(html).toMatch(/katex|<math/)
-    // Must NOT be the bare code output from the plain exporter
     expect(html).not.toContain("<code>$a$</code>")
   })
 
@@ -78,7 +70,6 @@ describe("exportRichHtml", () => {
       blockDom.remove()
       inlineDom.remove()
 
-      // Export of the exact same formulas hits the shared mathHtmlCache (0 renderToString calls).
       renderSpy.mockClear()
       const html = await exportRichHtml(makeState(`$${inlineTex}$\n\n$$\n${blockTex}\n$$`))
       expect(html).toMatch(/katex/)
@@ -90,9 +81,7 @@ describe("exportRichHtml", () => {
 
   it("renders js fenced code with Shiki highlighting (style attributes or span)", async () => {
     const html = await exportRichHtml(makeState("```js\nconst x = 1\n```"))
-    // Shiki output has class or inline style attributes
     expect(html).toMatch(/class=|style=/)
-    // tokens appear (may be split across spans)
     expect(html).toContain("const")
   })
 
@@ -226,11 +215,10 @@ describe("exportRichHtml", () => {
   })
 
   it("projects every cell construct through the single cell model", async () => {
-    // Plan 01 的对齐表：与同步导出同一张表，rich 只额外做 KaTeX + resolveImageSrc。
     const doc = [
       "| pipe | break | list | image | math | rise |",
       "|---|---|---|---|---|---|",
-      "| a \\| b | before<br>after | - one | ![alt](x.png) | $x_1$ | H~2~O 2^10^ |",
+      "| a \\| b | before<br>after | 1. one<br>2. `two` | ![alt](x.png) | $x_1$ | H~2~O 2^10^ |",
     ].join("\n")
     const html = await exportRichHtml(makeState(doc), {
       resolveImageSrc: src => `data:image/png;base64,${src}`,
@@ -238,9 +226,8 @@ describe("exportRichHtml", () => {
     expect(html).toContain("<td>a | b</td>")
     expect(html).not.toContain("a \\| b")
     expect(html).toContain("<td>before<br>after</td>")
-    expect(html).toContain("<td><ul><li>one</li></ul></td>")
+    expect(html).toContain("<td>1. one<br>2. <code>two</code></td>")
     expect(html).toContain('<img src="data:image/png;base64,x.png" alt="alt">')
-    // cell 数学走已有的 KaTeX 渲染器，不是同步导出的 <code> 回退。
     expect(html).toMatch(/katex/)
     expect(html).not.toContain("<code>x_1</code>")
     expect(html).toContain("<sub>2</sub>")
@@ -444,7 +431,6 @@ describe("exportRichHtml", () => {
     expect(html).toContain("data:font/woff2")
     expect(html).not.toContain("fonts/KaTeX_")
     expect(html).not.toContain("/assets/KaTeX_")
-    // Each of the 20 KaTeX faces is embedded once as woff2 (not triplicated across woff/ttf).
     const dataUrlMatches = html.match(/data:font\/woff2;base64,/g) ?? []
     expect(dataUrlMatches).toHaveLength(20)
     expect(html).not.toMatch(/url\(\s*(?!(?:['"]?\s*data:))/i)
@@ -573,7 +559,6 @@ describe("exportRichHtml", () => {
     const doc = Array.from({ length: 120 }, (_, i) =>
       `## Section ${i}\n\nParagraph with [link][r${i}] and **bold**.\n\n[r${i}]: https://example.com/${i}`,
     ).join("\n\n")
-    // Create state without forcing full syntaxTree so detached parse runs.
     const state = EditorState.create({ doc, extensions: [markdownLanguageSupport()] })
     const syncCtx = prepareExportDocument(state)
     let ticks = 0
@@ -633,7 +618,6 @@ describe("exportRichHtml", () => {
         onRemoteImage: src => { remoteSeen.push(src) },
       }),
     ).rejects.toThrow("boom-image-0")
-    // Allow any already-active in-flight slots to settle and verify no queued items start.
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(invoked.length).toBeLessThanOrEqual(6)
     expect(remoteSeen).toEqual([])

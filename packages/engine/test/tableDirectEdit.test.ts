@@ -11,11 +11,11 @@ import { tableAt } from "../src/tables/navigate"
 import {
   beginTableEdit,
   closeTableEdit,
-  experimentalTableDirectEdit,
   getTableEditSession,
   setTableComposition,
   suppressOrderedRenumberForTableEdit,
   tableCellInputSpec,
+  tableDirectEdit,
   type TableEditTarget,
 } from "../src/tables/directEdit"
 
@@ -27,7 +27,7 @@ function mount(doc: string) {
   const parent = document.createElement("div")
   document.body.appendChild(parent)
   const view = new EditorView({
-    state: makeState(doc, [history(), experimentalTableDirectEdit]),
+    state: makeState(doc, [history(), tableDirectEdit]),
     parent,
   })
   return { view, cleanup: () => { view.destroy(); parent.remove() } }
@@ -117,8 +117,6 @@ describe("table edit session state", () => {
     cleanup()
   })
 
-  // 关闭会话后的撤销/重做只回放文档历史：历史效应里的会话快照不得把编辑面
-  // 复活（快照只在会话当时存活的前提下才生效）。
   it("does not resurrect a closed session through undo or redo", () => {
     const { view, cleanup } = mount(CANONICAL)
     view.dispatch({ effects: beginTableEdit(targetOf(view, 1, 1)) })
@@ -215,7 +213,6 @@ describe("table cell input transactions", () => {
     cleanup()
   })
 
-  // Switching cells starts a new history group while continuing byte-minimal range edits.
   it("keeps byte-minimal edits and isolates history when moving to another cell", () => {
     const { view, cleanup } = mount(RAW)
     view.dispatch({ effects: beginTableEdit(targetOf(view, 0, 0)) })
@@ -296,13 +293,13 @@ interface DirectView {
   cleanup: () => void
 }
 
-function mountDirect(experimental = true, doc = INPUT_DOC): DirectView {
+function mountDirect(doc = INPUT_DOC): DirectView {
   const parent = document.createElement("div")
   document.body.appendChild(parent)
   const changes: Transaction[] = []
   const extensions: Extension[] = [
     history(),
-    editorExtensions({ experimentalTableDirectEdit: experimental }),
+    editorExtensions(),
     EditorView.updateListener.of(update => {
       for (const transaction of update.transactions) {
         if (transaction.docChanged) changes.push(transaction)
@@ -373,15 +370,17 @@ function type(input: HTMLInputElement, value: string): void {
 }
 
 describe("table direct edit DOM controller", () => {
-  it("keeps the default source entry when the experiment is off", async () => {
-    const { view, changes, cleanup } = mountDirect(false)
+  it("exits cleanly above a top-of-document table on ArrowUp without corrupting the header row", async () => {
+    const topTable = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    const { view, cleanup } = mountDirect(topTable)
     const cells = await renderedCells(view)
-    activate(cells, 1, 0)
+    activate(cells, 0, 0)
+    const input = onlyInput(view)
+    press(input, "ArrowUp")
     expect(view.dom.querySelector(".omd-table-cell-input")).toBeNull()
-    expect(view.state.doc.toString()).toBe(INPUT_DOC)
-    expect(view.state.selection.main.head).toBeGreaterThan(INPUT_DOC.indexOf("| --- |"))
-    expect(changes).toHaveLength(0)
-    expect(activeTableInputControllerCountForTest()).toBe(0)
+    expect(getTableEditSession(view.state)).toBeNull()
+    expect(view.state.selection.main.head).toBe(0)
+    expect(view.state.doc.toString()).toBe(`\n${topTable}`)
     cleanup()
   })
 
@@ -530,8 +529,6 @@ describe("table direct edit DOM controller", () => {
     cleanup()
   })
 
-  // 光标进未展开的表不再卸载渲染表。会话仍必须关闭，否则
-  // `tableEditSession` 会在主选区已经进表时继续接受后续输入。
   it("clears the session when the outer selection moves into the table", async () => {
     const { view, changes, cleanup } = mountDirect()
     const cells = await renderedCells(view)
@@ -564,8 +561,6 @@ describe("table direct edit DOM controller", () => {
     cleanup()
   })
 
-  // 撤销回到只有一个尾空格的格 `"X "` 之前的版本：输入框内容必须精确同步回 `"X"`，
-  // 不能因为两边 trim 后相等就被当成"用户自己输入"而留下 `"X "`。
   it("syncs the live input to the exact restored cell after undo", async () => {
     const { view, changes, cleanup } = mountDirect()
     const cells = await renderedCells(view)
@@ -574,7 +569,6 @@ describe("table direct edit DOM controller", () => {
 
     type(input, "X")
     expect(view.state.doc.toString()).toBe(INPUT_DOC.replace("| 1 | 2 |", "| X | 2 |"))
-    // 显式历史边界：结束当前历史组，尾空格那一次输入因此是独立的一步。
     view.dispatch({ annotations: isolateHistory.of("after") })
     type(input, "X ")
     expect(view.state.doc.toString()).toBe(INPUT_DOC.replace("| 1 | 2 |", "| X  | 2 |"))
@@ -592,7 +586,6 @@ describe("table direct edit DOM controller", () => {
     cleanup()
   })
 
-  // Keep the user's trailing space in the live input even though Lezer trims the parsed cell.
   it("keeps the user's own trailing space through the first direct cell edit", async () => {
     const { view, cleanup } = mountDirect()
     const cells = await renderedCells(view)
@@ -609,7 +602,7 @@ describe("table direct edit DOM controller", () => {
   })
 
   it("closes the history group on Enter and moves to the cell below", async () => {
-    const { view, changes, cleanup } = mountDirect(true, TWO_ROW_DOC)
+    const { view, changes, cleanup } = mountDirect(TWO_ROW_DOC)
     const cells = await renderedCells(view)
     activate(cells, 1, 0)
     const input = onlyInput(view)
@@ -642,12 +635,10 @@ describe("table direct edit DOM controller", () => {
     type(second, "8")
     expect(view.state.doc.toString()).toContain("| 9 | 8 |")
 
-    // First undo: reverts (1, 1) to "2", input stays in (1, 1)
     press(second, "z", { meta: true })
     expect(onlyInput(view).value).toBe("2")
     expect(getTableEditSession(view.state)?.target).toMatchObject({ row: 1, column: 1 })
 
-    // Second undo: reverts (1, 0) to "1", input moves to (1, 0) and keeps focus
     press(onlyInput(view), "z", { meta: true })
     const restoredFirst = onlyInput(view)
     expect(restoredFirst.value).toBe("1")
@@ -655,7 +646,6 @@ describe("table direct edit DOM controller", () => {
     expect(getTableEditSession(view.state)?.target).toMatchObject({ row: 1, column: 0 })
     expect(activeTableInputControllerCountForTest()).toBe(1)
 
-    // Redo twice: restores (1, 0)="9" then moves back to (1, 1)="8"
     press(restoredFirst, "z", { meta: true, shift: true })
     expect(onlyInput(view).value).toBe("9")
     press(onlyInput(view), "z", { meta: true, shift: true })
@@ -666,7 +656,7 @@ describe("table direct edit DOM controller", () => {
 
   it("switches cleanly from one table to another without focusout killing the new session", async () => {
     const twoTablesDoc = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nmiddle\n\n| C | D |\n| --- | --- |\n| 3 | 4 |\n\ntail"
-    const { view, cleanup } = mountDirect(true, twoTablesDoc)
+    const { view, cleanup } = mountDirect(twoTablesDoc)
     for (let attempt = 0; attempt < 100; attempt++) {
       if (view.dom.querySelectorAll(".omd-table table").length === 2) break
       await new Promise(resolve => setTimeout(resolve, 5))
@@ -693,7 +683,7 @@ describe("table direct edit DOM controller", () => {
 
   it("moves the live input across two tables on cross-table undo and redo", async () => {
     const twoTablesDoc = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nmiddle\n\n| C | D |\n| --- | --- |\n| 3 | 4 |\n\ntail"
-    const { view, cleanup } = mountDirect(true, twoTablesDoc)
+    const { view, cleanup } = mountDirect(twoTablesDoc)
     for (let attempt = 0; attempt < 100; attempt++) {
       if (view.dom.querySelectorAll(".omd-table table").length === 2) break
       await new Promise(resolve => setTimeout(resolve, 5))
@@ -713,12 +703,10 @@ describe("table direct edit DOM controller", () => {
     expect(view.state.doc.toString()).toContain("| 9 | 2 |")
     expect(view.state.doc.toString()).toContain("| 8 | 4 |")
 
-    // First undo: reverts table 2 cell to "3"
     press(onlyInput(view), "z", { meta: true })
     expect(onlyInput(view).value).toBe("3")
     expect(tables[1].contains(onlyInput(view))).toBe(true)
 
-    // Second undo: reverts table 1 cell to "1" and moves the live input back to table 1
     press(onlyInput(view), "z", { meta: true })
     const movedToFirst = onlyInput(view)
     expect(movedToFirst.value).toBe("1")
@@ -726,7 +714,6 @@ describe("table direct edit DOM controller", () => {
     expect(document.activeElement).toBe(movedToFirst)
     expect(activeTableInputControllerCountForTest()).toBe(1)
 
-    // Redo twice: restores table 1 ("9") then moves back to table 2 ("8")
     press(movedToFirst, "z", { meta: true, shift: true })
     expect(onlyInput(view).value).toBe("9")
     expect(tables[0].contains(onlyInput(view))).toBe(true)
@@ -740,7 +727,7 @@ describe("table direct edit DOM controller", () => {
 
   it("does not steal the active input when another table with identical source updates", async () => {
     const identicalTwoTables = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nmiddle\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\ntail"
-    const { view, cleanup } = mountDirect(true, identicalTwoTables)
+    const { view, cleanup } = mountDirect(identicalTwoTables)
     for (let attempt = 0; attempt < 100; attempt++) {
       if (view.dom.querySelectorAll(".omd-table table").length === 2) break
       await new Promise(resolve => setTimeout(resolve, 5))
@@ -756,37 +743,33 @@ describe("table direct edit DOM controller", () => {
     const tableSrc = "| A | B |\n| --- | --- |\n| 1 | 2 |"
     const firstTablePos = identicalTwoTables.indexOf(tableSrc)
     const firstTableData = tableAt(view.state, firstTablePos)!.data
-    const firstWidget = new TableWidget(tableSrc, firstTablePos, firstTableData, undefined, undefined, true)
-    const prevFirstWidget = new TableWidget(tableSrc, firstTablePos, firstTableData, undefined, undefined, true)
+    const firstWidget = new TableWidget(tableSrc, firstTablePos, firstTableData)
+    const prevFirstWidget = new TableWidget(tableSrc, firstTablePos, firstTableData)
     expect(firstWidget.updateDOM(tables[0], view, prevFirstWidget)).toBe(true)
     expect(tables[1].contains(onlyInput(view))).toBe(true)
     expect(activeTableInputControllerCountForTest()).toBe(1)
     cleanup()
   })
 
-  it("ignores toolbar structural actions while composing and closes the session cleanly when not composing", async () => {
+  it("ignores context menu structural actions while composing and closes the session cleanly when not composing", async () => {
     const { view, cleanup } = mountDirect()
     const cells = await renderedCells(view)
-    // Hover over cell (1, 0) so toolbar buttons become enabled
-    cells[1][0].dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
     activate(cells, 1, 0)
     const input = onlyInput(view)
 
-    // While composing, clicking a toolbar button is ignored so un-committed IME text is not wiped
     input.dispatchEvent(new CompositionEvent("compositionstart"))
     input.value = "你"
-    const alignRightBtn = view.dom.querySelector<HTMLButtonElement>("[data-act='align-right']")!
-    alignRightBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-    alignRightBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
+    cells[1][0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))
+    expect(view.dom.querySelector(".omd-table-menu")).toBeNull()
     expect(getTableEditSession(view.state)?.composing).toBe(true)
     expect(onlyInput(view).value).toBe("你")
     expect(view.state.doc.toString()).not.toContain("---:")
 
-    // Finish composition, then click toolbar button -> closes input session and applies alignment
     input.dispatchEvent(new CompositionEvent("compositionend", { data: "你" }))
     expect(view.state.doc.toString()).toContain("| 你 | 2 |")
-    alignRightBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-    alignRightBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
+    cells[1][0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))
+    const alignRightBtn = view.dom.querySelector<HTMLButtonElement>(".omd-table-menu [data-act='align-right']")!
+    alignRightBtn.click()
     expect(getTableEditSession(view.state)).toBeNull()
     expect(activeTableInputControllerCountForTest()).toBe(0)
     expect(view.state.doc.toString()).toContain("---:")
