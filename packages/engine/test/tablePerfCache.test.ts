@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-// Enter via helpers -> decorations/build first to respect the existing decoration ESM cycle.
 import { makeState } from "./helpers"
 import { editorExtensions, setBlockRenderBudget } from "../src/index"
 import { measureBlockWidget } from "../src/decorations/widgetMeasure"
@@ -82,7 +81,6 @@ describe("parseCell bounded LRU cache", () => {
       ])
       expect(parseSpy).toHaveBeenCalledTimes(2)
 
-      // Repeating with resolverA hits resolverA's own WeakMap-scoped LRU.
       const a2 = parseCell(src, { resolveReference: resolverA })
       expect(a2).toBe(a1)
       expect(parseSpy).toHaveBeenCalledTimes(2)
@@ -100,7 +98,6 @@ describe("parseCell bounded LRU cache", () => {
       const smallFirst = parseCell(small, { resolveReference: resolver })
       expect(parseSpy).toHaveBeenCalledTimes(1)
 
-      // Oversized cell parses on demand both times and never evicts `small`.
       const big1 = parseCell(oversized, { resolveReference: resolver })
       const big2 = parseCell(oversized, { resolveReference: resolver })
       expect(big2).not.toBe(big1)
@@ -110,7 +107,6 @@ describe("parseCell bounded LRU cache", () => {
       expect(smallSecond).toBe(smallFirst)
       expect(parseSpy).toHaveBeenCalledTimes(3)
 
-      // Character-weighted budget evicts early large-but-cacheable cells well before 1024 entries.
       const chunkLen = MAX_CACHED_CELL_CHARS - 20
       const firstLarge = `first_${"a".repeat(chunkLen)}`
       parseCell(firstLarge, { resolveReference: resolver })
@@ -142,23 +138,19 @@ describe("parseComplexTableBlock char-weighted cache and prototype safety", () =
       expect(m2).toBe(m1)
       expect(parseSpy).toHaveBeenCalledTimes(1)
 
-      // Oversized rejected table is never cached and does not evict `valid`.
       expect(parseComplexTableBlock(oversizedReject)).toBeNull()
       expect(parseComplexTableBlock(oversizedReject)).toBeNull()
       expect(parseSpy).toHaveBeenCalledTimes(3)
 
-      // Oversized valid table is parsed on demand without being cached.
       const big1 = parseComplexTableBlock(oversizedValid)
       const big2 = parseComplexTableBlock(oversizedValid)
       expect(big1).not.toBeNull()
       expect(big2).not.toBe(big1)
       expect(parseSpy).toHaveBeenCalledTimes(5)
 
-      // `valid` is still cached.
       expect(parseComplexTableBlock(valid)).toBe(m1)
       expect(parseSpy).toHaveBeenCalledTimes(5)
 
-      // Prototype property name tags fail closed.
       expect(parseComplexTableBlock(protoTag)).toBeNull()
     } finally {
       parseSpy.mockRestore()
@@ -178,7 +170,6 @@ describe("TableWidget synchronous mount and Safe Mode budget", () => {
     const widget = new TableWidget(src, 0, tableData(src))
     const dom = widget.toDOM(view)
     try {
-      // Table must already exist synchronously on frame 1 (no empty 0px placeholder frame).
       expect(dom.querySelector("table")).toBeTruthy()
       expect(dom.querySelectorAll("tbody td")).toHaveLength(2)
       await Promise.resolve()
@@ -225,8 +216,8 @@ describe("TableWidget synchronous mount and Safe Mode budget", () => {
   })
 })
 
-describe("TableWidget delegated hover, tableCellAt, and image attribute order", () => {
-  it("attaches one delegated mouseover listener on <table> and ignores ragged missing cells", () => {
+describe("TableWidget zero-hover DOM, tableCellAt, and image attribute order", () => {
+  it("attaches zero mouseover listeners or floating toolbar nodes to TableWidget", () => {
     const src = "| a | b |\n|---|---|\n| **only** |"
     const widget = new TableWidget(src, 0, tableData(src))
     const origAdd = Element.prototype.addEventListener
@@ -248,34 +239,11 @@ describe("TableWidget delegated hover, tableCellAt, and image attribute order", 
     }
 
     try {
-      expect(hoverListeners).toHaveLength(1)
-      expect(hoverListeners[0].tagName).toBe("TABLE")
-
+      expect(hoverListeners).toHaveLength(0)
+      expect(dom.querySelector(".omd-table-toolbar")).toBeNull()
+      expect(dom.querySelector(".omd-block-edit")).toBeNull()
       const tds = dom.querySelectorAll("td")
-      const missingTd = tds[1] as HTMLElement
-      expect(missingTd.classList.contains("omd-table-cell-missing")).toBe(true)
-
-      // Hovering missing ragged cell does not set target.
-      missingTd.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
-      expect(widget.hasRowCol()).toBe(false)
-
-      // Even without the CSS class, owner.cellDataAt(row, col) === null still blocks targeting.
-      missingTd.classList.remove("omd-table-cell-missing")
-      missingTd.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
-      expect(widget.hasRowCol()).toBe(false)
-
-      // Hovering a nested element inside a real cell bubbles to <table> and targets that cell.
-      const strong = tds[0].querySelector("strong")!
-      strong.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
-      expect(widget.hasRowCol()).toBe(true)
-      expect(widget.targetRow).toBe(1)
-      expect(widget.targetCol).toBe(0)
-
-      // Hovering a header cell updates target to row 0.
-      const th1 = dom.querySelectorAll("thead th")[1]
-      th1.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
-      expect(widget.targetRow).toBe(0)
-      expect(widget.targetCol).toBe(1)
+      expect((tds[1] as HTMLElement).classList.contains("omd-table-cell-missing")).toBe(true)
     } finally {
       widget.destroy(dom)
     }

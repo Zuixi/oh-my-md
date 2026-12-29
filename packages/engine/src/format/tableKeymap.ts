@@ -1,6 +1,8 @@
+import { syntaxTreeAvailable } from "@codemirror/language"
 import { Prec, type EditorState, type TransactionSpec } from "@codemirror/state"
 import { keymap, type Command, type EditorView } from "@codemirror/view"
-import { syntaxTreeAvailable } from "@codemirror/language"
+import { isLivePreview } from "../modes/livePreview"
+import { CELL_LINE_BREAK, insertTableRow, trimmedCellLeadingOffset } from "../tables/edit"
 import {
   cellAt,
   cellBelowFromHit,
@@ -9,8 +11,7 @@ import {
   type CellSlot,
   type TableContext,
 } from "../tables/navigate"
-import { insertTableRow } from "../tables/edit"
-import { isTableAuthoredAsSource } from "../tables/sourceReveal"
+import { hideTableSource, isTableAuthoredAsSource, isTableShownAsSource } from "../tables/sourceReveal"
 
 function dispatchSpec(spec: (state: EditorState) => TransactionSpec | null): Command {
   return target => {
@@ -24,14 +25,14 @@ function dispatchSpec(spec: (state: EditorState) => TransactionSpec | null): Com
 
 const caret = (pos: number) => ({ selection: { anchor: pos } })
 
-/** 单元格内容起点：跳过源码前导空格（TableCell 节点可能含首空格）。 */
 function contentStart(state: EditorState, slot: CellSlot): number {
-  const text = state.doc.sliceString(slot.from, slot.to)
-  return slot.from + (text.length - text.trimStart().length)
+  return slot.from + trimmedCellLeadingOffset(state.doc.sliceString(slot.from, slot.to))
 }
 
-/** Append a row to the end of `table` and place the caret in its first cell. */
-function appendRowForTable(table: TableContext): TransactionSpec | null {
+function appendRowForTable(
+  table: TableContext,
+  hideAuthored = false,
+): TransactionSpec | null {
   const change = insertTableRow(table.source, table.data, table.data.rows.length)?.[0]
   if (!change) return null
   const neighbor = table.data.rows[table.data.rows.length - 1] ?? table.data.delimiter
@@ -43,34 +44,50 @@ function appendRowForTable(table: TableContext): TransactionSpec | null {
   return {
     changes: { from: table.from + change.from, to: table.from + change.to, insert: change.insert },
     selection: { anchor: caretInRow },
+    ...(hideAuthored ? { effects: hideTableSource.of(null) } : {}),
   }
 }
 
-function exitTableForTable(state: EditorState, table: TableContext): TransactionSpec {
-  const at = state.doc.length === table.to ? table.to : table.to + 1
-  // If a blank line already follows the table, step into it idempotently instead of adding another.
-  if (at < state.doc.length && state.doc.sliceString(at, at + 1) === "\n") {
-    return { selection: { anchor: at } }
+export function exitTableBelowSpec(state: EditorState, table: TableContext): TransactionSpec {
+  const after = state.doc.sliceString(table.to, Math.min(state.doc.length, table.to + 3))
+  if (after === "\n\n" || after.startsWith("\n\n\n")) {
+    return { selection: { anchor: table.to + 2 } }
   }
-  const insert = at >= state.doc.length ? "\n\n" : "\n"
+  if (after === "\n" || after.startsWith("\n\n")) {
+    return {
+      changes: { from: table.to + 1, to: table.to + 1, insert: "\n" },
+      selection: { anchor: table.to + 2 },
+    }
+  }
+  if (after.startsWith("\n")) {
+    return {
+      changes: { from: table.to + 1, to: table.to + 1, insert: "\n\n" },
+      selection: { anchor: table.to + 2 },
+    }
+  }
   return {
-    changes: { from: at, to: at, insert },
-    selection: { anchor: at + insert.length },
+    changes: { from: table.to, to: table.to, insert: "\n\n" },
+    selection: { anchor: table.to + 2 },
   }
 }
 
-/**
- * 语法树尚未覆盖光标时的兜底：行首形状表明"这行是表格行"，但查不到 Table 节点
- * （大文档刚打开 / 刚滚到未解析区 / 刚粘贴），此时 Tab 必须**吞掉**而不是穿透。
- *
- * 穿透路径是 `defaultKeymap` 的 indentMore：它会把空白写进表格行首、破坏表格结构，
- * 而且用户看不到任何提示。吞掉最多让用户再按一次。
- *
- * 只在"树答不上来"时启用这条启发式（与 autoPair 的 fail-safe 同思路），树可用时
- * 一律以语法树为准 —— 否则任何以 `|` 开头的普通段落都会被误吞 Tab。
- * Enter / Shift-Enter 刻意**不**走这条兜底：换行是用户可见、可撤销的常规编辑，
- * 吞掉它比让用户重敲一次更意外。
- */
+export function exitTableAboveSpec(table: TableContext): TransactionSpec {
+  if (table.from > 0) {
+    return { selection: { anchor: table.from - 1 } }
+  }
+  return {
+    changes: { from: 0, to: 0, insert: "\n" },
+    selection: { anchor: 0 },
+  }
+}
+
+function isAfterRenderedTable(state: EditorState, table: TableContext, pos: number): boolean {
+  return pos === table.to
+    && table.to === state.doc.length
+    && (state.field(isLivePreview, false) ?? false)
+    && !isTableShownAsSource(state, table.from, table.to)
+}
+
 function unresolvedTableRowSpec(state: EditorState, pos: number): TransactionSpec | null {
   if (syntaxTreeAvailable(state, Math.min(pos + 1, state.doc.length))) return null
   return /^[ \t]*(?:>[ \t]*)*\|/.test(state.doc.lineAt(pos).text)
@@ -82,48 +99,95 @@ export function tableNextCellSpec(state: EditorState): TransactionSpec | null {
   const pos = state.selection.main.head
   const hit = cellAt(state, pos)
   if (!hit) return unresolvedTableRowSpec(state, pos)
+  if (isAfterRenderedTable(state, hit.table, pos)) return null
+  const authored = isTableAuthoredAsSource(state, hit.table.from, hit.table.to)
+  const onDelimiter = isPosOnDelimiter(hit.table, pos)
+  if (onDelimiter) {
+    const firstBody = hit.table.data.rows[0]?.cells[0]
+    if (firstBody) {
+      return {
+        selection: { anchor: hit.table.from + firstBody.from + trimmedCellLeadingOffset(firstBody.source) },
+        ...(authored ? { effects: hideTableSource.of(null) } : {}),
+      }
+    }
+    return appendRowForTable(hit.table, authored)
+  }
   const next = nextCellFromHit(hit, 1)
-  return next ? caret(contentStart(state, next)) : appendRowForTable(hit.table)
+  if (next) {
+    return {
+      ...caret(contentStart(state, next)),
+      ...(authored ? { effects: hideTableSource.of(null) } : {}),
+    }
+  }
+  return appendRowForTable(hit.table, authored)
+}
+
+function isPosOnDelimiter(table: TableContext, pos: number): boolean {
+  const delimFrom = table.from + table.data.delimiter.lineFrom
+  const delimTo = table.from + table.data.delimiter.lineTo
+  return pos >= delimFrom && pos <= delimTo
 }
 
 export function tablePrevCellSpec(state: EditorState): TransactionSpec | null {
   const pos = state.selection.main.head
   const hit = cellAt(state, pos)
   if (!hit) return unresolvedTableRowSpec(state, pos)
+  if (isAfterRenderedTable(state, hit.table, pos)) return null
   const prev = nextCellFromHit(hit, -1)
   return prev ? caret(contentStart(state, prev)) : null
 }
 
-/**
- * Enter: move to the cell below in the same column, or exit into a blank
- * paragraph after the table when on the final row / ragged last cell.
- */
 export function tableNextRowSpec(state: EditorState): TransactionSpec | null {
   const pos = state.selection.main.head
   const hit = cellAt(state, pos)
   if (!hit) return null
-  // An authored table keeps plain Enter as a normal newline so raw rows can be typed;
-  // explicit `</>` reveals and rendered tables keep cell navigation/exit.
-  if (isTableAuthoredAsSource(state, hit.table.from, hit.table.to)) return null
-  const below = cellBelowFromHit(hit, 1)
-  return below ? caret(contentStart(state, below)) : exitTableForTable(state, hit.table)
+  if (isAfterRenderedTable(state, hit.table, pos)) return exitTableBelowSpec(state, hit.table)
+  const authored = isTableAuthoredAsSource(state, hit.table.from, hit.table.to)
+  const onDelimiter = isPosOnDelimiter(hit.table, pos)
+  const below = onDelimiter
+    ? (hit.table.data.rows[0]?.cells[0]
+        ? {
+            row: 1,
+            col: 0,
+            from: hit.table.from + hit.table.data.rows[0].cells[0]!.from,
+            to: hit.table.from + hit.table.data.rows[0].cells[0]!.to,
+          }
+        : null)
+    : cellBelowFromHit(hit, 1)
+  if (below) {
+    return {
+      ...caret(contentStart(state, below)),
+      ...(authored ? { effects: hideTableSource.of(null) } : {}),
+    }
+  }
+  if (authored && onDelimiter && hit.table.data.rows.length === 0) {
+    return appendRowForTable(hit.table, true)
+  }
+  const exit = () => {
+    const spec = exitTableBelowSpec(state, hit.table)
+    return authored ? { ...spec, effects: hideTableSource.of(null) } : spec
+  }
+  if (onDelimiter || hit.slot.row >= hit.table.data.rows.length) {
+    return exit()
+  }
+  const nextRow = hit.table.data.rows[hit.slot.row]
+  for (let col = (nextRow?.cells.length ?? 0) - 1; col >= 0; col--) {
+    const cell = nextRow?.cells[col]
+    if (cell) {
+      return {
+        ...caret(hit.table.from + cell.from + trimmedCellLeadingOffset(cell.source)),
+        ...(authored ? { effects: hideTableSource.of(null) } : {}),
+      }
+    }
+  }
+  return exit()
 }
 
-const CELL_LINE_BREAK = "<br>"
-
-export function tablePrevRowSpec(state: EditorState): TransactionSpec | null {
-  const pos = state.selection.main.head
-  const hit = cellAt(state, pos)
-  if (!hit) return null
-  const above = cellBelowFromHit(hit, -1)
-  return above ? caret(contentStart(state, above)) : null
-}
-
-/** Shift-Enter inside a source-mode table cell inserts `<br>` (never a raw newline). */
 export function tableCellBreakSpec(state: EditorState): TransactionSpec | null {
   const sel = state.selection.main
   const hit = cellAt(state, sel.head)
   if (!hit) return null
+  if (isAfterRenderedTable(state, hit.table, sel.head)) return null
   if (sel.from < hit.slot.from || sel.to > hit.slot.to) return { selection: state.selection }
   return {
     changes: { from: sel.from, to: sel.to, insert: CELL_LINE_BREAK },
@@ -133,7 +197,7 @@ export function tableCellBreakSpec(state: EditorState): TransactionSpec | null {
 
 export function exitTableSpec(state: EditorState): TransactionSpec | null {
   const table = tableAt(state, state.selection.main.head)
-  return table ? exitTableForTable(state, table) : null
+  return table ? exitTableBelowSpec(state, table) : null
 }
 
 function tablePrevCellCommand(target: EditorView): boolean {
@@ -146,13 +210,12 @@ function tablePrevCellCommand(target: EditorView): boolean {
     target.dispatch(unresolved)
     return true
   }
-  // Consume Shift-Tab even in cell (0, 0) so browser focus does not escape the editor.
+  if (isAfterRenderedTable(target.state, hit.table, pos)) return false
   const prev = nextCellFromHit(hit, -1)
   if (prev) target.dispatch(caret(contentStart(target.state, prev)))
   return true
 }
 
-// Prec.highest and registered before codeLine/fence/quote/list so table bindings win inside tables.
 export const tableKeymap = Prec.highest(keymap.of([
   { key: "Tab", run: dispatchSpec(tableNextCellSpec) },
   { key: "Shift-Tab", run: tablePrevCellCommand },

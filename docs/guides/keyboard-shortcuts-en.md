@@ -50,6 +50,20 @@ When the current syntax context cannot be rewritten safely (for example, an inli
 - Switching between bullet and ordered lists replaces markers cleanly (`- ` ↔ `1. `).
 - Lists inside blockquotes preserve the enclosing `> ` prefix on continuation.
 
+### Tables
+
+| Shortcut | Action |
+| --- | --- |
+| `Tab` / `Shift-Tab` (in table cell) | Move to the next / previous cell in reading order; pressing `Tab` in the **final cell** appends a new row and focuses its first cell |
+| `Enter` (in table cell) | Move to the same column in the next row; pressing `Enter` on the **final row** (when there is no next row) exits the table directly into the content area below without adding a row |
+| `⇧Enter` (in table cell) | Insert an in-cell `<br>` line break |
+| `⌘Enter` (in table) | Exit the table into the content area below |
+| `↑` / `↓` / `←` / `→` (in table cell) | Step across `<br>` lines and adjacent cells (`↑` on the header row or `↓` on the final row exits the table) |
+| `Escape` (rendered cell edit) | Close the active cell edit session and return focus to the editor |
+
+- **Authoring a new table**: Type a header and delimiter row (e.g. `| A | B |` then `|---|---|`) in Live Preview and press `Enter` or `Tab` to immediately render the thin-grid table and focus cell `(1, 0)`.
+- **Right-click context menu**: Right-click any cell in Live Preview or Source mode to insert rows/columns, change column alignment, delete rows/columns/table, clear cell content, or toggle table source view (`Shift+Right-Click` opens the native browser context menu).
+
 ### Code Blocks & Links
 
 | Shortcut | Action |

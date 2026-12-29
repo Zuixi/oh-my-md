@@ -11,7 +11,7 @@
 | Engine public surface, outline, stats, HTML export, ordered-list state | [`packages/engine/AGENTS.md`](./packages/engine/AGENTS.md) |
 | Live-preview `StateField`, progressive/windowed build, `atomicRanges`, `BlockWidget` | [`packages/engine/src/decorations/AGENTS.md`](./packages/engine/src/decorations/AGENTS.md) |
 | Formatting commands, `Prec.highest` Enter/Tab/Backspace chain, `blockPrefix` | [`packages/engine/src/format/AGENTS.md`](./packages/engine/src/format/AGENTS.md) |
-| Table model, Lezer-range edits, toolbars, cell parsing | [`packages/engine/src/tables/AGENTS.md`](./packages/engine/src/tables/AGENTS.md) |
+| Table model, Lezer-range edits, context menu, cell parsing | [`packages/engine/src/tables/AGENTS.md`](./packages/engine/src/tables/AGENTS.md) |
 | Lezer Markdown dialect extensions, `chars.ts`, `inVerbatim` | [`packages/engine/src/parse/AGENTS.md`](./packages/engine/src/parse/AGENTS.md) |
 | React shell, CodeMirror host (`Editor.ts`), CSS, shortcuts, save/update flows | [`apps/desktop/AGENTS.md`](./apps/desktop/AGENTS.md) |
 | Tauri Rust commands, guarded IO, native menu, asset scope, installer bitmaps | [`apps/desktop/src-tauri/AGENTS.md`](./apps/desktop/src-tauri/AGENTS.md) |
@@ -100,10 +100,10 @@ pnpm verify                                                        # full test +
 - Make exported functions read as the happy path; place supporting validation or lowering helpers below them in the same file.
 - Do not extract single-use helpers preemptively unless they name a real domain boundary or clarify a complex caller.
 - Prefer `const` over `let` and early returns over `else` branches.
-- Add comments for non-obvious invariants and browser/OS quirks, not for obvious control flow.
+- **Do not write any code comments.** Never add single-line (`//`), block (`/* ... */`), or doc (`/** ... */` / `///`) comments in source, style, or test files; express intent through clear naming and structure.
 
 ### Language
-- **English is the source language for documentation and code comments.** All new or modified Markdown/AGENTS/README/spec text and source comments (TS/TSX/Rust/CSS/Python) must be written in English, so search, review, and agent context stay consistent.
+- **English is the source language for documentation.** All new or modified Markdown/AGENTS/README/spec text must be written in English, so search, review, and agent context stay consistent (code files must contain no comments).
 - **Do not mass-translate unrelated files.** Translate the section you are already editing; leave untouched non-English text for a dedicated cleanup. New files must be English from the start.
 - **Localized user-facing content is exempt:** `README-zh.md`, Chinese guides under `docs/guides/`, i18n message tables, and user-visible UI copy stay in their target language. Chinese text quoted as data, fixtures, or test inputs is also exempt.
 

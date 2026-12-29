@@ -1,5 +1,6 @@
 import { isolateHistory } from "@codemirror/commands"
-import { syntaxTree } from "@codemirror/language"
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language"
+import type { SyntaxNode } from "@lezer/common"
 import {
   Annotation,
   EditorSelection,
@@ -13,27 +14,17 @@ import { isLivePreview } from "../modes/livePreview"
 import { suppressOrderedRenumberForTableEdit } from "./directEdit"
 import {
   ensurePipelessBoundaryPipes,
-  escapeTableCellValue,
+  sanitizeTableCellInsert,
+  trimmedCellLeadingOffset,
   type PipelessCellEdit,
   type TableSourceChange,
 } from "./edit"
-import { tableDataFromNode, type TableCellData, type TableData, type TableRowData } from "./model"
+import { tableDataFromNode, tableRowAt, type TableCellData, type TableData, type TableRowData } from "./model"
+import { cellAt, renderedGfmTableWrap } from "./navigate"
 import { isTableShownAsSource } from "./sourceReveal"
-
-/**
- * Edits over a selection that partially intersects a *rendered* table.
- *
- * The rendered table paints a source-backed selection (`tableSelection.ts`), so a selection can
- * span several cells and the pipes between them (or start outside the table and end inside it).
- * Replacing that raw range would delete `|` delimiters and corrupt the table. The plan below
- * edits only cell text inside partially intersected tables (pipes and padding stay) while
- * leaving full-table covering selections (`Ctrl+A` + Delete, outside-to-outside drags) untouched
- * so whole tables can still be deleted normally.
- */
 
 export interface TableSelectionEditPlan {
   readonly changes: readonly ChangeSpec[]
-  /** Caret after the edit, in post-change document coordinates. */
   readonly caret: number
 }
 
@@ -63,14 +54,6 @@ interface PlannedProseEntry {
 
 type PlannedEntry = PlannedProseEntry | PlannedRowEntry
 
-const LINE_BREAK_RE = /\r?\n/g
-const CELL_LINE_BREAK = "<br>"
-
-function sanitizeCellInsert(value: string): string {
-  return escapeTableCellValue(value).replace(LINE_BREAK_RE, CELL_LINE_BREAK)
-}
-
-/** Collect every rendered (non-source-revealed) table *partially* intersected by `[from, to]`. */
 function partialRenderedTables(state: EditorState, from: number, to: number): TouchedTable[] {
   const tables: TouchedTable[] = []
   syntaxTree(state).iterate({
@@ -81,7 +64,6 @@ function partialRenderedTables(state: EditorState, from: number, to: number): To
       if (from === to ? (from <= node.from || from >= node.to) : (node.to <= from || node.from >= to)) {
         return false
       }
-      // A selection that covers the entire table intends to replace/delete the whole table.
       if (from <= node.from && to >= node.to) return false
       if (isTableShownAsSource(state, node.from, node.to)) return false
       const data = tableDataFromNode(node.node, state)
@@ -92,13 +74,11 @@ function partialRenderedTables(state: EditorState, from: number, to: number): To
   return tables
 }
 
-/** Plan for replacing `[from, to)` with `insert`, or `null` when the default edit is safe. */
 export function planTableSelectionEdit(
   state: EditorState,
   from: number,
   to: number,
   insert: string,
-  /** Also plan a selection inside one cell (typed input; cell-session commits must stay untouched). */
   singleCell = false,
 ): TableSelectionEditPlan | null {
   if (from > to) return null
@@ -131,7 +111,7 @@ export function planTableSelectionEdit(
           }
           continue
         }
-        const lead = cell.source.length - cell.source.trimStart().length
+        const lead = trimmedCellLeadingOffset(cell.source)
         const trail = cell.source.length - cell.source.trimEnd().length
         const contentFrom = absCellFrom + (lead === cell.source.length ? 0 : lead)
         const contentTo = absCellTo - (lead === cell.source.length ? 0 : trail)
@@ -150,7 +130,37 @@ export function planTableSelectionEdit(
     entries.push({ kind: "prose", from: cursor, to })
   }
 
-  if (entries.length === 0) return { changes: [], caret: from }
+  if (entries.length === 0) {
+    if (insert.length === 0) return { changes: [], caret: from }
+    const hit = cellAt(state, from)
+    if (!hit) return { changes: [], caret: from }
+    const row = tableRowAt(hit.table.data, hit.slot.row)
+    const cell = row?.cells[hit.slot.col] ?? null
+    if (!row || !cell) return { changes: [], caret: from }
+    const absCellFrom = hit.table.from + cell.from
+    const absCellTo = hit.table.from + cell.to
+    const lead = trimmedCellLeadingOffset(cell.source)
+    const trail = cell.source.length - cell.source.trimEnd().length
+    const contentFrom = absCellFrom + (lead === cell.source.length ? 0 : lead)
+    const contentTo = absCellTo - (lead === cell.source.length ? 0 : trail)
+    const targetPos = Math.min(Math.max(from, contentFrom), contentTo)
+    const segInsert = sanitizeTableCellInsert(insert)
+    const { changes: rowChanges, leadingPrefixLength } = ensurePipelessBoundaryPipes(
+      row,
+      [{
+        column: hit.slot.col,
+        from: targetPos,
+        to: targetPos,
+        insert: segInsert,
+        leavesEmpty: `${cell.source}${segInsert}`.trim().length === 0,
+      }],
+      hit.table.from,
+    )
+    return {
+      changes: rowChanges,
+      caret: targetPos + leadingPrefixLength + segInsert.length,
+    }
+  }
   const changes: TableSourceChange[] = []
   let placedInsert = false
   let caret = from
@@ -168,7 +178,7 @@ export function planTableSelectionEdit(
     let firstRowInsertLen = 0
     const rowEdits: PipelessCellEdit[] = entry.cells.map(({ column, cell, start, end }) => {
       const isFirst = !placedInsert
-      const segInsert = isFirst ? sanitizeCellInsert(insert) : ""
+      const segInsert = isFirst ? sanitizeTableCellInsert(insert) : ""
       if (isFirst) {
         placedInsert = true
         firstRowInsertLen = segInsert.length
@@ -229,9 +239,54 @@ function carriedUserEvent(tr: Transaction): string {
   return tr.annotation(Transaction.userEvent) ?? (tr.isUserEvent("delete") ? "delete" : "input")
 }
 
+const CLICK_DRIFT_PX = 4
 const tableSelectionPlanned = Annotation.define<boolean>()
+const pointerDownCoords = new WeakMap<EditorView, { readonly x: number; readonly y: number }>()
 
-/** Rewrites a destructive user edit over a rendered-table selection into the plan above. */
+function isClickBelowRenderedTable(view: EditorView, tableFrom: number, clientY: number): boolean {
+  const wrap = renderedGfmTableWrap(view, tableFrom)
+  if (!wrap) return false
+  const rect = wrap.getBoundingClientRect()
+  return rect.height > 0 && clientY >= rect.bottom - 1
+}
+
+function renderedTableEndingBefore(state: EditorState, pos: number): SyntaxNode | null {
+  if (pos <= 0 || pos > state.doc.length) return null
+  const probe = state.doc.sliceString(pos - 1, pos) === "\n" ? pos - 1 : pos
+  if (probe <= 0 || !syntaxTreeAvailable(state, probe)) return null
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(probe, -1)
+  while (node && node.name !== "Table") node = node.parent
+  if (!node || node.to !== probe) return null
+  if (isTableShownAsSource(state, node.from, node.to)) return null
+  return node
+}
+
+export function planPostRenderedTableInsert(
+  state: EditorState,
+  from: number,
+  to: number,
+  insert: string,
+): TableSelectionEditPlan | null {
+  if (from > to || insert.length === 0) return null
+  const table = renderedTableEndingBefore(state, from)
+  if (!table || from < table.to) return null
+  let prefix = ""
+  if (from === table.to) {
+    if (insert.startsWith("\n\n")) return null
+    prefix = insert.startsWith("\n") ? "\n" : "\n\n"
+  } else if (from === table.to + 1) {
+    if (insert.startsWith("\n")) return null
+    prefix = "\n"
+  } else {
+    return null
+  }
+  const text = `${prefix}${insert}`
+  return {
+    changes: [{ from, to, insert: text }],
+    caret: from + text.length,
+  }
+}
+
 export const tableSelectionGuard: Extension = [
   EditorState.transactionFilter.of(tr => {
     if (!tr.docChanged || !(tr.isUserEvent("input") || tr.isUserEvent("delete"))) return tr
@@ -250,6 +305,7 @@ export const tableSelectionGuard: Extension = [
     if (rawChanges.length === 1) {
       const { from, to, insert } = rawChanges[0]
       const plan = planTableSelectionEdit(state, from, to, insert)
+        ?? (tr.isUserEvent("input") ? planPostRenderedTableInsert(state, from, to, insert) : null)
       if (!plan) return tr
       return {
         changes: plan.changes,
@@ -261,7 +317,11 @@ export const tableSelectionGuard: Extension = [
       }
     }
 
-    const plans = rawChanges.map(rc => planTableSelectionEdit(state, rc.from, rc.to, rc.insert, true))
+    const isInput = tr.isUserEvent("input")
+    const plans = rawChanges.map(rc =>
+      planTableSelectionEdit(state, rc.from, rc.to, rc.insert, true)
+      ?? (isInput ? planPostRenderedTableInsert(state, rc.from, rc.to, rc.insert) : null),
+    )
     if (!plans.some(plan => plan !== null)) return tr
 
     const combinedChanges: ChangeSpec[] = []
@@ -291,10 +351,55 @@ export const tableSelectionGuard: Extension = [
       scrollIntoView: true,
     }
   }),
-  // Typing or pasting over a painted selection inside the (non-editable) widget never reaches
-  // the document natively: the browser inserts at the nearest editable position instead (the
-  // blank line after the table). Route the text through the same plan so it replaces the range.
   EditorView.domEventHandlers({
+    mousedown(event, view) {
+      if (event.button === 0) {
+        pointerDownCoords.set(view, { x: event.clientX, y: event.clientY })
+      }
+      return false
+    },
+    click(event, view) {
+      if (view.state.readOnly || !view.state.field(isLivePreview, false)) return false
+      if (event.button !== 0 || event.detail > 1) return false
+      if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false
+      if (event.target instanceof Element && event.target.closest(".omd-block")) return false
+      const down = pointerDownCoords.get(view)
+      if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > CLICK_DRIFT_PX) {
+        return false
+      }
+      const sel = view.state.selection.main
+      if (!sel.empty) return false
+      const table = renderedTableEndingBefore(view.state, sel.head)
+      if (!table || !isClickBelowRenderedTable(view, table.from, event.clientY)) return false
+      const tail = view.state.doc.sliceString(table.to, Math.min(view.state.doc.length, table.to + 3))
+      if (tail.length === 0) {
+        view.dispatch({
+          changes: { from: table.to, to: table.to, insert: "\n\n" },
+          selection: { anchor: table.to + 2 },
+          scrollIntoView: true,
+        })
+        view.focus()
+        return true
+      }
+      if (
+        tail === "\n"
+        || (tail.startsWith("\n\n") && tail !== "\n\n" && !tail.startsWith("\n\n\n") && sel.head === table.to + 1)
+      ) {
+        view.dispatch({
+          changes: { from: table.to + 1, to: table.to + 1, insert: "\n" },
+          selection: { anchor: table.to + 2 },
+          scrollIntoView: true,
+        })
+        view.focus()
+        return true
+      }
+      if ((tail === "\n\n" || tail.startsWith("\n\n\n")) && sel.head === table.to + 1) {
+        view.dispatch({ selection: { anchor: table.to + 2 } })
+        view.focus()
+        return true
+      }
+      return false
+    },
     beforeinput(event, view) {
       if (view.state.readOnly) return false
       const selection = view.state.selection.main

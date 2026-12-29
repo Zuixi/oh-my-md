@@ -3,9 +3,9 @@ import {
   cellSourceOffsetAt,
   focusEditableCell,
   mountEditableCell,
-  renderEditableCell,
   syncEditableCell,
 } from "../src/decorations/widgets/tableCellEdit"
+import { renderEditableCell } from "../src/decorations/widgets/tableCellProjection"
 
 const CODE = "use `code` here"
 const LINK = "see [a](https://e.test)"
@@ -56,7 +56,6 @@ describe("renderEditableCell", () => {
   it("projects <br>/<hr> tags as elements while editing on either side, and reveals raw source only strictly inside the tag", () => {
     const root = mount()
     const source = "a<br>b<hr>c"
-    // At boundary offsets (`a|<br>b` = 1 and `a<br>|b` = 5), `<br>`/`<hr>` remain elements.
     for (const caret of [0, 1, 5, 6, 10, source.length]) {
       renderEditableCell(root, source, caret)
       expect(root.querySelector("br")).toBeTruthy()
@@ -64,8 +63,6 @@ describe("renderEditableCell", () => {
       expect(root.querySelector(".omd-table-caret")).toBeTruthy()
       expect(root.textContent).toBe("abc")
     }
-    // Stepping strictly inside `<br>` (`a<|br>b` = 2) unfolds `<br>` into editable text
-    // with the caret placed inside it instead of destroying the `<br>` void element.
     renderEditableCell(root, source, 2)
     expect(root.querySelector("br")).toBeNull()
     expect(root.querySelector("hr")).toBeTruthy()
@@ -138,11 +135,9 @@ describe("renderEditableCell", () => {
     const firstChild = projection.firstChild
     expect(firstChild).toBeTruthy()
 
-    // Identical state must skip rebuilding the DOM.
     syncEditableCell(projection, cell, input, opts)
     expect(projection.firstChild).toBe(firstChild)
 
-    // Changing selection offset rebuilds.
     input.setSelectionRange(3, 3)
     syncEditableCell(projection, cell, input, opts)
     expect(projection.firstChild).not.toBe(firstChild)
@@ -167,21 +162,18 @@ describe("renderEditableCell", () => {
     const topSpy = vi.spyOn(input.style, "top", "set")
 
     try {
-      // Initial entry anchors synchronously.
       focusEditableCell(projection, cell, input, undefined, undefined, { pipeEscapes: "gfm-table" }, 1)
       expect(input.style.left).toBe("14px")
       expect(input.style.top).toBe("6px")
       const writesAfterEntry = leftSpy.mock.calls.length
       expect(writesAfterEntry).toBeGreaterThanOrEqual(1)
 
-      // Typing with unchanged geometry must not rewrite left/top styles.
       input.value = "hellox"
       input.setSelectionRange(6, 6)
       syncEditableCell(projection, cell, input, { pipeEscapes: "gfm-table" })
       expect(leftSpy.mock.calls.length).toBe(writesAfterEntry)
       expect(topSpy.mock.calls.length).toBe(writesAfterEntry)
 
-      // When anchor geometry moves, left/top update synchronously.
       anchorX = 36
       input.value = "helloxy"
       input.setSelectionRange(7, 7)
@@ -194,5 +186,38 @@ describe("renderEditableCell", () => {
       rectSpy.mockRestore()
       cell.remove()
     }
+  })
+
+  it("keeps ordered and bullet prefixes visible across every caret offset while folding inline code", () => {
+    const root = mount()
+    for (const source of [
+      "1.",
+      "1. ",
+      "1. foo",
+      "1. `xxx`",
+      "- `item`",
+      "> quote",
+      "# title",
+    ]) {
+      const expectedText = source.replace(/`/g, "")
+      for (let caret = 0; caret <= source.length; caret++) {
+        renderEditableCell(root, source, caret, { pipeEscapes: "gfm-table" })
+        expect(root.querySelector("ol, ul, li, blockquote")).toBeNull()
+        expect(root.textContent).toBe(expectedText)
+      }
+    }
+    const multiline = "1. `xxx`<br>2. `yyy`"
+    const brFrom = multiline.indexOf("<br>")
+    const brTo = brFrom + "<br>".length
+    for (let caret = 0; caret <= multiline.length; caret++) {
+      renderEditableCell(root, multiline, caret, { pipeEscapes: "gfm-table" })
+      expect(root.querySelector("ol, ul, li, blockquote")).toBeNull()
+      const insideBr = caret > brFrom && caret < brTo
+      expect(root.textContent).toBe(insideBr ? "1. xxx<br>2. yyy" : "1. xxx2. yyy")
+    }
+    renderEditableCell(root, multiline, 0, { pipeEscapes: "gfm-table" })
+    expect([...root.querySelectorAll("code")].map(el => el.textContent)).toEqual(["xxx", "yyy"])
+    expect(root.querySelectorAll("br")).toHaveLength(1)
+    root.remove()
   })
 })

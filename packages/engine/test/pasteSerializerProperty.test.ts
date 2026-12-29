@@ -3,11 +3,6 @@ import { escapePasteText, type PasteTextContext } from "../src/paste/triggerPoli
 import { parseCell } from "../src/parse/cell"
 import { markdownLanguageSupport } from "../src/parse/markdown"
 
-// 有界、确定性的 property 语料（plan 02 Task 3）：没有随机数，语料由显式构造
-// 得到，失败可直接复现。断言两件事：
-//   1. 每个上下文、每个模式都产出稳定字节；
-//   2. strict 输出经引擎自己的 parser 后只留下可见文本，不新增语义节点。
-//
 const PUNCTUATION = [..."!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"]
 const DELIMITERS = [..."*_`$~^=[]<>|\\:&#!/()"]
 const CJK_RTL_EMOJI = ["中", "文", "שלום", "עולם", "😀", "🎉", "日本語", "한국어"]
@@ -28,9 +23,7 @@ const CORPUS: readonly string[] = (() => {
     for (const tail of ["|", "$", "_", "`", "[", "<", "a", "\\"]) values.push(`a${backslashes}${tail}b`)
   }
   values.push(
-    // 空白与缩进边界
     " a", "a ", "  a  ", "\ta", "a\tb", "    a", "a    b", "\u00A0", "a\u00A0b",
-    // 方言组合
     "$x$", "$$x$$", "==x==", "H~2~O", "x^2^", "~~gone~~", ":smile:", "[^1]",
     "#title", "> quote", "- item", "1. item", "| a | b |", "```js", "~~~", "---", "===",
     "https://x.dev/a", "www.x.dev", "a@b.co", "[a](b)", "[a][b]", "&amp;", "&#32;",
@@ -50,7 +43,6 @@ const CONTEXTS: readonly PasteTextContext[] = [
   "htmlAttribute",
 ]
 
-/** 需要保留可见文本的上下文（destination/attribute 是专用编码，不在此列）。 */
 const TEXT_CONTEXTS: readonly PasteTextContext[] = [
   "paragraph",
   "lineStart",
@@ -65,7 +57,7 @@ type CellNode = ReturnType<typeof parseCell>[number]
 function flat(nodes: readonly CellNode[]): string {
   return nodes.map(node => {
     switch (node.type) {
-      case "text": case "code": case "math": case "pre": return node.text
+      case "text": case "code": case "math": return node.text
       case "image": return node.alt
       case "br": return "<br>"
       case "hr": return "<hr>"
@@ -124,7 +116,6 @@ describe("strict output carries only visible text", () => {
     for (const value of CORPUS) {
       const output = escapePasteText(value, context, "strict")
       const nodes = parseCell(output)
-      // 唯一允许的结果是可见文本节点（Escape/Entity 会被解析成 text）。
       for (const type of types(nodes)) expect(type).toBe("text")
       if (value.includes("\n") || value.includes("\r")) continue
       expect(flat(nodes)).toBe(expectedVisible(value, context))
@@ -151,7 +142,6 @@ describe("minimal output only triggers when it must", () => {
   })
 
   it("escapes every dialect opener that would otherwise parse", () => {
-    // 语义节点名直接取自引擎 parser 的树（不经过 parseCell 的投影）。
     const SEMANTIC = new Set([
       "Emphasis", "StrongEmphasis", "Strikethrough", "Highlight", "Underline",
       "InlineMath", "MathBlock", "Subscript", "Superscript", "Emoji",

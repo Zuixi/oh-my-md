@@ -5,13 +5,9 @@ import { describe, expect, it } from "vitest"
 import { escapePasteText, type PasteTextContext } from "../src/paste/triggerPolicy"
 import { parseCell } from "../src/parse/cell"
 
-// 触发器策略是 serializer 发射 literal text 的唯一规则来源。这里的期望值是手写的
-// 契约（plan 02 Task 3），不是从实现回抄的：先写“可见文本必须原样保留、且不产生
-// 语义节点”，再钉住确定性字节。
 
 type Mode = "minimal" | "strict"
 
-/** 手写三元组：可见文本 → 期望输出。 */
 function check(
   value: string,
   context: PasteTextContext,
@@ -19,16 +15,14 @@ function check(
   expected: string,
 ): void {
   expect(escapePasteText(value, context, mode)).toBe(expected)
-  // 确定性：重复调用字节相同。
   expect(escapePasteText(value, context, mode)).toBe(escapePasteText(value, context, mode))
 }
 
-/** parseCell 的可见文本（Escape/Entity 已解码，结构容器展平）。 */
 function visible(source: string): string {
   const flatten = (nodes: readonly ReturnType<typeof parseCell>[number][]): string =>
     nodes.map(node => {
       switch (node.type) {
-        case "text": case "code": case "math": case "pre": return node.text
+        case "text": case "code": case "math": return node.text
         case "image": return node.alt
         case "br": return "<br>"
         case "hr": return "<hr>"
@@ -38,7 +32,6 @@ function visible(source: string): string {
   return flatten(parseCell(source))
 }
 
-/** 解析结果里是否出现了不想要的语义容器（parseCell 的 CellNode type）。 */
 function cellTypes(source: string): string[] {
   const out: string[] = []
   const walk = (nodes: readonly ReturnType<typeof parseCell>[number][]): void => {
@@ -81,7 +74,6 @@ describe("CommonMark punctuation and delimiter adjacency", () => {
   it.each<[string, string]>([
     ["*a*", "\\*a\\*"],
     ["_a_", "\\_a\\_"],
-    // intraword `*` 在 CommonMark 里**能**构成 emphasis（只有 `_` 不能）。
     ["a*b*c", "a\\*b\\*c"],
     ["2*3", "2\\*3"],
     ["a * b", "a * b"],
@@ -173,7 +165,6 @@ describe("project dialect triggers", () => {
     ["H~2~O", "H\\~2\\~O"],
     ["x^2^", "x\\^2\\^"],
     ["a ~ b", "a ~ b"],
-    // `$$` 只有行首才是 MathBlock：段落中间是普通文本。
     ["$$x$$", "$$x$$"],
     ["[^note]", "\\[^note]"],
   ])("escapes %j as %j", (value, expected) => {
@@ -256,16 +247,11 @@ describe("strict mode", () => {
   it("keeps cell pipes shielded in strict mode", () => {
     check("a | b", "tableCell", "strict", "a \\| b")
     check("a \\| b", "tableCell", "strict", "a \\\\\\| b")
-    // cell 源码只能是单行：换行折叠成空格。
     check("a\nb", "tableCell", "strict", "a b")
   })
 })
 
 describe("extension drift", () => {
-  /**
-   * 每个注册进 `markdownLanguageSupport()` 的扩展都必须有对应的触发器类别与
-   * 一个真实样本；新增 parser extension 却忘记更新 policy 时这条会失败。
-   */
   const CATEGORIES: Readonly<Record<string, { context: PasteTextContext; value: string; expected: string }>> = {
     BareAutolink: { context: "paragraph", value: "https://example.dev/a", expected: "https\\://example.dev/a" },
     Table: { context: "lineStart", value: "| a | b |", expected: "\\| a | b |" },
@@ -299,11 +285,9 @@ describe("extension drift", () => {
 })
 
 describe("parser reciprocity", () => {
-  // 转义后的文本经引擎自己的 inline parser 必须回到可见文本，且不新增语义节点。
   it("does not create InlineMath from an escaped opener", () => {
     expect(visible("\\$x\\$")).toBe("$x$")
     expect(cellTypes("\\$x\\$")).not.toContain("math")
-    // 未转义时确实是 math：证明这条转义不是装饰性的。
     expect(cellTypes("$x$")).toContain("math")
   })
 

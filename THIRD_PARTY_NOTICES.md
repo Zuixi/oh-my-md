@@ -6,7 +6,7 @@ vendored (inlined as source constants) rather than consumed as a dependency.
 ## Lucide (icons)
 
 The following icon path data in [`packages/engine/src/decorations/icons.ts`](./packages/engine/src/decorations/icons.ts)
-(`code`, `pencil`, `copy`, `check`, `triangle-alert`) is derived from
+(`code`, `pencil`, `copy`, `check`, `maximize-2`, `triangle-alert`, `align-left`, `align-center`, `align-right`, `trash-2`, `eraser`, `eye`) is derived from
 [lucide-static](https://lucide.dev) v1.38.0, and the desktop React layer renders
 icons via the `lucide-react` package.
 

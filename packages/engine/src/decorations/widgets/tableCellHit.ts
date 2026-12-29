@@ -1,12 +1,4 @@
-/**
- * Geometry-based caret lookup for projected live table cells.
- *
- * Uses the browser's native `caretPositionFromPoint` / `caretRangeFromPoint` for exact glyph
- * offsets (proportional fonts, CJK/ASCII mixes, wrapped lines) and falls back to per-line
- * `getClientRects()` geometry for padding presses, trailing `<br>` blank lines, and headless
- * DOM test environments.
- */
-
+import { trimmedCellLeadingOffset } from "../../tables/edit"
 import { domCaretPoint, type DomCaretPoint } from "./blockDragController"
 
 export { domCaretPoint, type DomCaretPoint }
@@ -63,11 +55,6 @@ function prefixLengthIn(span: HTMLElement, point: DomCaretPoint): number | null 
   }
 }
 
-/**
- * Source offset inside a hit `[data-from]` span. Prefers the browser's native caret point for
- * 1:1 text spans (accurate on proportional fonts, CJK, and wrapped lines) and falls back to the
- * nearest line rect's horizontal ratio for entities/emoji and headless DOMs.
- */
 export function spanOffsetAtPoint(
   span: HTMLElement,
   from: number,
@@ -93,13 +80,6 @@ export function spanOffsetAtPoint(
   return from + Math.round((to - from) * ratio)
 }
 
-/**
- * Cell-source offset for a press that did not hit a glyph, or `null` when the projection has
- * no layout to compare against (the caller then keeps its own fallback).
- *
- * Inspects every visual line box (`getClientRects`) so wrapped cells and trailing `<br>` blank
- * lines resolve to the clicked line's edge instead of collapsing to the cell start.
- */
 export function cellEdgeOffsetAt(
   root: HTMLElement,
   clientX: number,
@@ -120,7 +100,7 @@ export function cellEdgeOffsetAt(
   const minTop = boxes.reduce((min, box) => Math.min(min, box.rect.top), Infinity)
   const maxBottom = boxes.reduce((max, box) => Math.max(max, box.rect.bottom), -Infinity)
   if (clientY > maxBottom) return source.trimEnd().length
-  if (clientY < minTop) return source.length - source.trimStart().length
+  if (clientY < minTop) return trimmedCellLeadingOffset(source)
 
   const best = nearestBox(boxes)
   const from = Number(best.span.dataset.from)
@@ -132,9 +112,8 @@ export function cellEdgeOffsetAt(
   const last = boxes[boxes.length - 1]
   if (afterGlyph && best === last && clientX >= best.rect.right) return source.trimEnd().length
   if (!afterGlyph && best === first && clientX <= best.rect.left) {
-    return source.length - source.trimStart().length
+    return trimmedCellLeadingOffset(source)
   }
-  // Clicking beside an intermediate wrapped line of a multi-line span: probe inside that line's edge.
   if (best.lineCount > 1 && best.rect.width > 0) {
     const probeX = afterGlyph ? Math.max(best.rect.left, best.rect.right - 0.5) : best.rect.left + 0.5
     const probeY = best.rect.top + best.rect.height / 2

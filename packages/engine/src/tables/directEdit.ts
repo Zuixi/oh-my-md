@@ -10,7 +10,7 @@ import {
   type TransactionSpec,
 } from "@codemirror/state"
 import { ensurePipelessBoundaryPipes, replaceTableCell } from "./edit"
-import type { TableCellData, TableRowData } from "./model"
+import { tableCellAt, tableRowAt, type TableCellData, type TableRowData } from "./model"
 import { tableAt, type TableContext } from "./navigate"
 
 export interface TableEditTarget {
@@ -25,7 +25,6 @@ export interface TableEditSession {
   readonly target: TableEditTarget
   readonly revision: number
   readonly composing: boolean
-  /** The next table input opens a new outer history group. */
   readonly isolateNext: boolean
 }
 
@@ -36,11 +35,6 @@ const setComposition = StateEffect.define<boolean>()
 const closeEdit = StateEffect.define<null>()
 const commitInput = StateEffect.define<null>()
 
-/**
- * History effect: the session snapshot an undo/redo of one table input replays.
- * Its positions belong to the document the snapshot was taken in, so it maps
- * like any other positional effect and survives unrelated document changes.
- */
 const restoreSession = StateEffect.define<TableEditSession>({
   map: (session, changes) => ({ ...session, target: mapSnapshotTarget(session.target, changes) }),
 })
@@ -57,10 +51,6 @@ function mapTarget(target: TableEditTarget, changes: ChangeDesc): TableEditTarge
 }
 
 function mapSnapshotTarget(target: TableEditTarget, changes: ChangeDesc): TableEditTarget {
-  // Changes strictly before the table shift both endpoints by the same delta.
-  // Changes overlapping the table (e.g. an undo/redo of a cell edit inside the
-  // table) keep `tableFrom` at the table start (`assoc = 1`) and map `tableTo`
-  // to the new table end (`assoc = 1`).
   let touchesTable = false
   changes.iterChangedRanges((fromA, toA) => {
     if (toA > target.tableFrom && fromA < target.tableTo) touchesTable = true
@@ -72,24 +62,14 @@ function mapSnapshotTarget(target: TableEditTarget, changes: ChangeDesc): TableE
   }
 }
 
-function rowIn(table: TableContext, row: number): TableRowData | null {
-  return row === 0 ? table.data.header : (table.data.rows[row - 1] ?? null)
-}
-
-function cellIn(table: TableContext, row: number, column: number): TableCellData | null {
-  const cells = rowIn(table, row)?.cells
-  if (!cells || column < 0 || column >= table.data.header.cells.length) return null
-  return cells[column] ?? null
-}
-
 function mapSession(session: TableEditSession, tr: Transaction): TableEditSession | null {
   if (!tr.docChanged) return session
   const { target } = session
   const { tableFrom, tableTo } = mapTarget(target, tr.changes)
   const table = tableAt(tr.state, tableFrom)
   if (!table || table.from !== tableFrom || table.to !== tableTo) return null
-  if (!cellIn(table, target.row, target.column)) return null
-  const committed = tr.effects.some((effect) => effect.is(commitInput))
+  if (!tableCellAt(table.data, target.row, target.column)) return null
+  const committed = tr.effects.some(effect => effect.is(commitInput))
   if (!committed && table.source !== target.source) return null
   return {
     ...session,
@@ -97,12 +77,6 @@ function mapSession(session: TableEditSession, tr: Transaction): TableEditSessio
   }
 }
 
-/**
- * A selection-only transaction closes the session when its head lands in the
- * table, so find/drag-select cannot coexist with a cell session. The same
- * transaction as `beginTableEdit` does not close. An anchor parked exactly on
- * `tableFrom` is the rendered cell's document caret and must keep the session.
- */
 function selectionTouchesTable(tr: Transaction, target: TableEditTarget): boolean {
   if (tr.effects.some(effect => effect.is(beginEdit))) return false
   const { tableFrom, tableTo } = target
@@ -114,7 +88,6 @@ function selectionTouchesTable(tr: Transaction, target: TableEditTarget): boolea
   })
 }
 
-/** Retargets the active session when moving to another cell in the same table. */
 function beginSession(session: TableEditSession | null, target: TableEditTarget): TableEditSession {
   const sameTable = session !== null
     && session.target.tableFrom === target.tableFrom
@@ -127,13 +100,12 @@ function beginSession(session: TableEditSession | null, target: TableEditTarget)
   }
 }
 
-/** Drops a replayed snapshot whose table no longer matches the live document. */
 function restoredSession(state: EditorState, session: TableEditSession): TableEditSession | null {
   const { target } = session
   const table = tableAt(state, target.tableFrom)
   if (!table || table.from !== target.tableFrom || table.to !== target.tableTo) return null
   if (table.source !== target.source) return null
-  return cellIn(table, target.row, target.column) ? session : null
+  return tableCellAt(table.data, target.row, target.column) ? session : null
 }
 
 function updateSession(
@@ -164,9 +136,6 @@ function updateSession(
       }
     }
   }
-  // A replayed snapshot only counts while a session was live when the history
-  // event was built: undoing a table edit after the user closed the session
-  // must not resurrect the input.
   if (restored) {
     const valid = session ? restoredSession(tr.state, restored) : null
     next = valid
@@ -181,20 +150,12 @@ const tableEditSession = StateField.define<TableEditSession | null>({
   update: updateSession,
 })
 
-/** True for the history effect that replays a table session snapshot. */
 export function isTableSessionRestore(
   effect: StateEffect<unknown>,
 ): effect is StateEffect<TableEditSession> {
   return effect.is(restoreSession)
 }
 
-/**
- * Undoing one table input must restore the session it started from and redoing
- * must restore the session it produced. Both are the interrupting transaction's
- * start state, with the active cell pinned to the replayed edit's cell when a
- * later cell switch intervened; the replayed effect is also how `orderedRenumber`
- * recognizes an undo/redo of a table edit.
- */
 const tableSessionHistory = invertedEffects.of(tr => {
   const session = tr.startState.field(tableEditSession, false) ?? null
   if (!session) return []
@@ -222,7 +183,7 @@ const tableSessionHistory = invertedEffects.of(tr => {
   })]
 })
 
-export const experimentalTableDirectEdit: Extension = [tableEditSession, tableSessionHistory]
+export const tableDirectEdit: Extension = [tableEditSession, tableSessionHistory]
 
 export function getTableEditSession(state: EditorState): TableEditSession | null {
   return state.field(tableEditSession, false) ?? null
@@ -270,8 +231,8 @@ export function tableCellInputSpec(
   const table = tableAt(state, target.tableFrom)
   if (!table || table.from !== target.tableFrom || table.to !== target.tableTo) return null
   if (table.source !== target.source) return null
-  const targetRow = rowIn(table, target.row)
-  const cell = cellIn(table, target.row, target.column)
+  const targetRow = tableRowAt(table.data, target.row)
+  const cell = tableCellAt(table.data, target.row, target.column)
   if (!targetRow || !cell) return null
 
   const annotations = [

@@ -47,7 +47,6 @@ describe("tables", () => {
   })
 
   it("keeps the block widget when the caret rests on the table end", () => {
-    // 未显式展开时，光标停在 node.to 也保持渲染表。源码行只在 revealTableSource 之后出现。
     const state = makeState(doc)
     const s = state.update({ selection: { anchor: doc.length } }).state
     const t = collectDecorationSpecs(s, 0, s.doc.length).map(d => d.tag)
@@ -60,7 +59,7 @@ describe("tables", () => {
     const s3 = s2.update({ selection: { anchor: 0 } }).state
     const t = collectDecorationSpecs(s3, 0, s3.doc.length).map(d => d.tag)
     expect(t).toContain("widget:block:table")
-    expect(t).not.toContain("mark:omd-strong")  // 子树被跳过
+    expect(t).not.toContain("mark:omd-strong")
   })
 
   it("renders rich formatting and line breaks inside table cells", () => {
@@ -84,30 +83,32 @@ describe("tables", () => {
     expect(div.querySelector("u")?.textContent).toBe("u")
     expect(div.querySelector("del")?.textContent).toBe("no")
     expect(div.querySelector(".omd-cell-math")?.textContent).toBe("x")
-    expect(div.textContent).toContain("😄")       // :smile: → emoji
-    expect(div.textContent).toContain("©")        // &copy; → entity
+    expect(div.textContent).toContain("😄")
+    expect(div.textContent).toContain("©")
     const link = div.querySelector("a")
-    expect(link?.textContent).toBe("https://example.com")  // bare URL → autolink
+    expect(link?.textContent).toBe("https://example.com")
     expect(link?.href).toBe("https://example.com/")
   })
 
-  it("renders block-level markdown inside cells: lists, quotes, and fenced code", () => {
-    const list = document.createElement("div")
-    renderTableCellContent(list, "- one")
-    expect(list.querySelector("ul")).toBeTruthy()
-    expect(list.querySelector("li")?.textContent).toBe("one")
-
-    const quote = document.createElement("div")
-    renderTableCellContent(quote, "> cited")
-    expect(quote.querySelector("blockquote")?.textContent).toContain("cited")
+  it("keeps block-level prefixes literal inside GFM inline cells while rendering inline code and breaks", () => {
+    const bullet = document.createElement("div")
+    renderTableCellContent(bullet, "- one<br>- two")
+    expect(bullet.querySelector("ul")).toBeNull()
+    expect(bullet.querySelectorAll("br")).toHaveLength(1)
+    expect(bullet.textContent).toBe("- one- two")
 
     const ordered = document.createElement("div")
-    renderTableCellContent(ordered, "1. first")
-    expect(ordered.querySelector("ol")?.querySelector("li")?.textContent).toBe("first")
+    renderTableCellContent(ordered, "1. `first`<br>2. `second`")
+    expect(ordered.querySelector("ol")).toBeNull()
+    expect([...ordered.querySelectorAll("code")].map(el => el.textContent)).toEqual(["first", "second"])
+    expect(ordered.textContent).toBe("1. first2. second")
 
-    const pre = document.createElement("div")
-    renderTableCellContent(pre, "```js\nconst x = 1\n```")
-    expect(pre.querySelector("pre code")?.textContent).toContain("const x = 1")
+    const quoteAndHeading = document.createElement("div")
+    renderTableCellContent(quoteAndHeading, "> cited<br># heading<br>---")
+    expect(quoteAndHeading.querySelector("blockquote")).toBeNull()
+    expect(quoteAndHeading.querySelector("strong")).toBeNull()
+    expect(quoteAndHeading.querySelector("hr")).toBeNull()
+    expect(quoteAndHeading.textContent).toBe("> cited# heading---")
   })
 
   it("renders table widget DOM with parsed rich cells", async () => {
@@ -120,8 +121,6 @@ describe("tables", () => {
     expect(td.querySelector("em")?.textContent).toBe("note")
   })
 
-  // `<kbd>` 是固定 HTML 对：cell 投影必须给出真实的 <kbd> 元素（不是 class 标记），
-  // 且内层仍是递归的 CellNode 语义。
   it("renders <kbd> as a real element with recursive children", () => {
     const div = document.createElement("div")
     renderTableCellContent(div, "<kbd>**Ctrl** + *K*</kbd>")
@@ -143,12 +142,11 @@ describe("tables", () => {
   })
 
   it("keeps every CellNode kind of a mixed cell in the widget DOM", async () => {
-    // 同一格：kbd + sub/sup + 带 title 的引用式链接/图片 + 行内代码里的屏蔽管道。
     const src = "| cell |\n|------|\n| <kbd>Ctrl</kbd> H~2~O 2^10^ [ref][id] ![pic][img] `a \\| b` |"
     const resolveReference = stringReferenceContext(
       `${src}\n\n[id]: https://r.example "RT"\n[img]: ./c.png "CT"`,
     ).resolveReference
-    const widget = new TableWidget(src, 0, tableData(src), undefined, undefined, false, resolveReference)
+    const widget = new TableWidget(src, 0, tableData(src), undefined, undefined, resolveReference)
     const dom = widget.toDOM({ requestMeasure: () => {}, state: { readOnly: false } } as never)
     await Promise.resolve()
     const td = dom.querySelectorAll("td")[0]
@@ -182,169 +180,26 @@ describe("tables", () => {
     expect((dom.querySelector("td img") as HTMLImageElement).src).toContain("/facet/x.png")
   })
 
-  // 渲染态（光标在表外）只有投影 + 结构工具栏：没有输入框、没有"正在编辑哪一格"。
-  // 工具栏的目标格唯一来源是鼠标 hover（td/th 的 mouseover 记录行列），动作经
-  // tables/sourceToolbar.ts::applyTableToolAt 校验偏移后改写源码。
-  type ToolChange = { from: number; to: number; insert: string }
-
-  /** 只实现 applyTableToolAt 用到的 view 表面：state.sliceDoc 校验 + dispatch 落盘。 */
-  function toolView(initial: string, tablePos = 0) {
-    let text = initial
-    const dispatches: Array<{ changes?: ToolChange | readonly ToolChange[] }> = []
-    const view = {
-      state: { readOnly: false, sliceDoc: (from: number, to: number) => text.slice(from, to) },
-      requestMeasure: () => {},
-      focus: () => {},
-      posAtCoords: () => 0,
-      posAtDOM: () => tablePos,
-      dispatch: (spec: { changes?: ToolChange | readonly ToolChange[] }) => {
-        // toDOM 末尾还会派发一次 measureBlockWidget 测量 effect —— 只统计文档事务。
-        if (!spec.changes) return
-        dispatches.push(spec)
-        const list = Array.isArray(spec.changes) ? spec.changes : [spec.changes]
-        for (const change of [...list].sort((a, b) => b.from - a.from)) {
-          text = text.slice(0, change.from) + change.insert + text.slice(change.to)
-        }
-      },
-    }
-    return { view, dispatches, doc: () => text }
-  }
-
-  function hover(el: Element) {
-    el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
-  }
-
-  function clickTool(wrap: HTMLElement, act: string) {
-    const btn = wrap.querySelector(`.omd-table-toolbar [data-act='${act}']`) as HTMLButtonElement
-    btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-    // 只有 hover 过格子的按钮才 enabled；disabled 的 button.click() 是 no-op，
-    // 所以这里用 dispatchEvent 让监听器无条件收到 click（等价于程序化触发）。
-    btn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
-  }
-
-  /** doc 可与 widget 自己的 src 不同（模拟表格前插入内容后的 live position）。 */
-  async function mountTable(src: string, options: { tablePos?: number; doc?: string } = {}) {
-    const { view, dispatches, doc } = toolView(options.doc ?? src, options.tablePos ?? 0)
+  it("renders synthetic ragged cells disabled and input-less without any floating toolbar", async () => {
+    const src = "| a | b |\n|---|---|\n| only |"
     const widget = new TableWidget(src, 0, tableData(src))
-    const wrap = widget.toDOM(view as never)
+    const wrap = widget.toDOM({ requestMeasure: () => {}, state: { readOnly: false } } as never)
     await Promise.resolve()
-    return { widget, wrap, dispatches, doc }
-  }
-
-  it("keeps the rendered toolbar inert until a cell is hovered", async () => {
-    const src = "| a | b |\n|---|---|\n| 1 | 2 |"
-    const { widget, wrap, dispatches } = await mountTable(src)
-    expect(widget.hasRowCol()).toBe(false)
-    const buttons = [...wrap.querySelectorAll<HTMLButtonElement>(".omd-table-toolbar button")]
-    expect(buttons).toHaveLength(10)
-    expect(buttons.every(btn => btn.disabled)).toBe(true)
-
-    // 未 hover 就点：没有目标格，绝不猜（不改源码、不派发事务）。
-    clickTool(wrap, "insert-row")
-    expect(dispatches).toHaveLength(0)
-
-    hover(wrap.querySelectorAll("td")[0])
-    expect(widget.hasRowCol()).toBe(true)
-    expect((wrap.querySelector("[data-act='insert-row']") as HTMLButtonElement).disabled).toBe(false)
-  })
-
-  it("inserts a row below the hovered row from the rendered toolbar", async () => {
-    const src = "| a | b |\n|---|---|\n| 1 | 2 |"
-    const { wrap, doc } = await mountTable(src)
-    hover(wrap.querySelector("tbody td")!)
-    clickTool(wrap, "insert-row")
-    expect(doc()).toBe("| a | b |\n|---|---|\n| 1 | 2 |\n|  |  |")
-  })
-
-  it("deletes the hovered data row, not the one below it", async () => {
-    const src = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"
-    const { wrap, doc } = await mountTable(src)
-    // 第一个数据行（行序 1）为目标 —— 删它，而不是它下面的第二行。
-    hover(wrap.querySelector("tbody td")!)
-    clickTool(wrap, "delete-row")
-    expect(doc()).toBe("| a | b |\n|---|---|\n| 3 | 4 |")
-  })
-
-  it("does not delete a data row when the hovered target is the header", async () => {
-    const src = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"
-    const { wrap, doc, dispatches } = await mountTable(src)
-    hover(wrap.querySelector("th")!)
-    clickTool(wrap, "delete-row")
-    // 表头映射到 -1，被 deleteTableRow 的边界检查拒绝 —— 一个事务都不产生。
-    expect(doc()).toBe(src)
-    expect(dispatches).toHaveLength(0)
-  })
-
-  it("applies the toolbar action at the table's live position, not its stale pos", async () => {
-    // widget 的 pos 是 0，但它在文档里已经下移了 4 个字符：动作必须落在 livePos。
-    const src = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"
-    const { wrap, doc } = await mountTable(src, { tablePos: 4, doc: `xx\n\n${src}` })
-    hover(wrap.querySelector("td")!)
-    clickTool(wrap, "delete-col")
-    expect(doc()).toBe("xx\n\n| b |\n|---|\n| 2 |\n| 4 |")
-  })
-
-  it("dispatches local structural changes, not a whole-table replacement", async () => {
-    const src = "| a | b |\n|---|---|\n| 1 | 2 |"
-    const { wrap, dispatches } = await mountTable(src)
-    // 目标列 0（首数据格）→ 在其右侧插列。
-    hover(wrap.querySelector("tbody td")!)
-    clickTool(wrap, "insert-col")
-    expect(dispatches).toHaveLength(1)
-    const changes = dispatches[0].changes as readonly ToolChange[]
-    // 三处本地 change（表头、分隔符、首数据行），均不覆盖整表 —— 不是全表替换。
-    expect(changes.length).toBe(3)
-    for (const c of changes) {
-      expect(c.from).toBeGreaterThanOrEqual(0)
-      expect(c.to).toBeLessThanOrEqual(src.length)
-      expect(c.from).not.toBe(0)
-      expect(c.to).not.toBe(src.length)
-    }
-  })
-
-  it("disables delete-row when there is one data row and delete-column when there is one column", async () => {
-    const src = "| a | b |\n|---|---|\n| 1 | 2 |"
-    const { wrap } = await mountTable(src)
-    hover(wrap.querySelector("td")!)
-    expect((wrap.querySelector("[data-act='delete-row']") as HTMLButtonElement).disabled).toBe(true)
-    expect((wrap.querySelector("[data-act='delete-col']") as HTMLButtonElement).disabled).toBe(false)
-
-    const oneColSrc = "| a |\n|---|\n| 1 |\n| 2 |"
-    const oneCol = await mountTable(oneColSrc)
-    hover(oneCol.wrap.querySelector("td")!)
-    expect((oneCol.wrap.querySelector("[data-act='delete-row']") as HTMLButtonElement).disabled).toBe(false)
-    expect((oneCol.wrap.querySelector("[data-act='delete-col']") as HTMLButtonElement).disabled).toBe(true)
-  })
-
-  it("ignores a synthetic ragged cell as a toolbar target", async () => {
-    const src = "| a | b |\n|---|---|\n| only |"
-    const { widget, wrap } = await mountTable(src)
-    // 缺失源码槽的占位格没有任何可操作的东西：hover 它不建立目标。
-    hover(wrap.querySelectorAll("td")[1])
-    expect(widget.hasRowCol()).toBe(false)
-    expect((wrap.querySelector("[data-act='insert-row']") as HTMLButtonElement).disabled).toBe(true)
-  })
-
-  it("renders synthetic ragged cells disabled and input-less", async () => {
-    const src = "| a | b |\n|---|---|\n| only |"
-    const { wrap } = await mountTable(src)
+    expect(wrap.querySelector(".omd-table-toolbar")).toBeNull()
+    expect(wrap.querySelector(".omd-block-edit")).toBeNull()
     const missing = wrap.querySelectorAll("td")[1] as HTMLElement
     expect(missing.classList.contains("omd-table-cell-missing")).toBe(true)
     expect(missing.getAttribute("aria-disabled")).toBe("true")
     expect(missing.title).toBe("Missing source cell; add a column or edit Markdown source")
     expect(missing.querySelector("input")).toBeNull()
     expect((wrap.querySelectorAll("td")[0] as HTMLElement).classList.contains("omd-table-cell-missing")).toBe(false)
+    wrap.remove()
   })
 })
 
-// 交叉视图隔离：渲染态工具栏的 hover 目标、以及 widget DOM 监听器的归属解析
-// （模块级 `domOwner` WeakMap）都不得跨视图串味。旧的"两个视图各开一个 cell input"
-// 泄漏测试随输入框一起删掉了（Task 8），这里是它的替身：任何"记住上次的目标"都会
-// 在另一个视图里显现成一次不该发生的改写。
 const DOC_A = "| a | b |\n|---|---|\n| 1 | 2 |\n\ntail"
 const DOC_B = "| x | y |\n|---|---|\n| 3 | 4 |\n\ntail"
 
-/** 真实 EditorView，光标停在文末（表格处于渲染态）。 */
 function mountLive(source: string) {
   const parent = document.createElement("div")
   document.body.appendChild(parent)
@@ -363,7 +218,6 @@ function mountLive(source: string) {
 
 const tick = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms))
 
-/** 装饰构建是渐进式的：等渲染态表格 DOM 出现再 hover。 */
 async function waitTable(view: EditorView, timeout = 3000): Promise<HTMLElement | null> {
   const started = Date.now()
   while (Date.now() - started < timeout) {
@@ -374,8 +228,8 @@ async function waitTable(view: EditorView, timeout = 3000): Promise<HTMLElement 
   return null
 }
 
-describe("rendered toolbar targets stay inside their own view", () => {
-  it("edits only the view whose toolbar was clicked", async () => {
+describe("table context menu targets stay isolated per view", () => {
+  it("edits only the view whose table cell opened the context menu", async () => {
     const a = mountLive(DOC_A)
     const b = mountLive(DOC_B)
     try {
@@ -384,17 +238,17 @@ describe("rendered toolbar targets stay inside their own view", () => {
       expect(wrapA).toBeTruthy()
       expect(wrapB).toBeTruthy()
 
-      // 只在 A 里 hover，然后点 A 自己的渲染态工具栏。
-      wrapA!.querySelector("tbody td")!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
-      const btn = wrapA!.querySelector("[data-act='insert-row']") as HTMLButtonElement
+      wrapA!.querySelector("tbody td")!.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      )
+      expect(b.view.dom.querySelector(".omd-table-menu")).toBeNull()
+      const btn = a.view.dom.querySelector<HTMLButtonElement>(".omd-table-menu [data-act='insert-row']")!
+      expect(btn).toBeTruthy()
       expect(btn.disabled).toBe(false)
-      btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-      btn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
+      btn.click()
 
       expect(a.view.state.doc.toString()).toBe("| a | b |\n|---|---|\n| 1 | 2 |\n|  |  |\n\ntail")
-      // B 的文档逐字节不变，且它的工具栏依旧是"没有目标格"（没被 A 的 hover 点亮）。
       expect(b.view.state.doc.toString()).toBe(DOC_B)
-      expect((wrapB!.querySelector("[data-act='insert-row']") as HTMLButtonElement).disabled).toBe(true)
       expect(a.errors.map(String)).toEqual([])
       expect(b.errors.map(String)).toEqual([])
     } finally {
@@ -404,13 +258,11 @@ describe("rendered toolbar targets stay inside their own view", () => {
   })
 })
 
-// 单元格里的 Link/Image 语义与 Preview、导出共用 semantic/link.ts、semantic/image.ts：
-// 参考式链接走同一条归一化 label 查询，未解析的引用保留成可见字面文本。
 describe("table cell link and image semantics", () => {
   const text = (nodes: readonly CellNode[]): string =>
     nodes.map(node => {
       switch (node.type) {
-        case "text": case "code": case "math": case "pre": return node.text
+        case "text": case "code": case "math": return node.text
         case "image": return node.alt
         default: return "children" in node ? text(node.children) : ""
       }
@@ -442,7 +294,6 @@ describe("table cell link and image semantics", () => {
   })
 
   it("resolves a reference link through the supplied resolver", () => {
-    // 与 editor 的参考索引 resolver 同契约：label 自带方括号、大小写不敏感。
     const resolveReference = (label: string) =>
       label.replace(/^\[|\]$/g, "").toLowerCase() === "id"
         ? { href: "https://r.example", title: "RT" }

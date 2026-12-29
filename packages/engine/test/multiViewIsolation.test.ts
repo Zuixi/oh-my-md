@@ -9,7 +9,7 @@ import {
   unregisterBlockWidget,
 } from "../src/decorations/blockSelectionOverlay"
 import { BlockWidget } from "../src/decorations/blockWidget"
-import { setTableSelectionDragActive } from "../src/decorations/widgets/tableCellEdit"
+import { setTableSelectionDragActive } from "../src/decorations/widgets/tableCaretFollower"
 import { CodeWidget } from "../src/decorations/widgets/code"
 import { TableWidget } from "../src/decorations/widgets/table"
 import { drainPendingLiveBuild } from "../src/decorations/build"
@@ -36,7 +36,7 @@ async function mountLiveView(doc: string): Promise<{ view: EditorView; parent: H
   document.body.appendChild(parent)
   const state = makeState(
     doc,
-    [editorExtensions({ experimentalTableDirectEdit: true })],
+    [editorExtensions()],
     { anchor: doc.length },
   )
   const view = new EditorView({ state, parent })
@@ -68,14 +68,10 @@ describe("multi-view isolation", () => {
         expect(mountedB.some(entryB => entryB.dom === entryA.dom)).toBe(false)
       }
 
-      // Select all in view A: only view A's widgets become `.omd-block-covered`.
       a.view.dispatch({ selection: { anchor: 0, head: SHARED_DOC.length } })
       expect(a.view.dom.querySelectorAll(".omd-block.omd-block-covered").length).toBeGreaterThanOrEqual(2)
       expect(b.view.dom.querySelectorAll(".omd-block.omd-block-covered")).toHaveLength(0)
 
-      // Trigger a decoration rebuild covering View B's blocks (CM pass-0 reuses View B's
-      // existing DOM because `eq()` is true, so `liveWraps.get(newWidget)` misses and
-      // falls through to `eq()` matching): View B must cover its OWN widgets, never View A's!
       a.view.dispatch({ selection: { anchor: SHARED_DOC.length } })
       b.view.dispatch({
         changes: { from: SHARED_DOC.indexOf("```js"), insert: "\n" },
@@ -112,9 +108,7 @@ describe("multi-view isolation", () => {
       const tableCellOffset = SHARED_DOC.indexOf("| 1 |") + 2
       setTableSelectionDragActive(a.view, true)
 
-      // Moving collapsed caret into view A's table while view A is dragging must NOT open a cell session.
       a.view.dispatch({ selection: { anchor: tableCellOffset } })
-      // Moving collapsed caret into view B's table MUST still schedule and open a cell session.
       b.view.dispatch({ selection: { anchor: tableCellOffset } })
 
       while (rafQueue.length > 0) rafQueue.shift()!(0)
@@ -151,7 +145,6 @@ describe("multi-view isolation", () => {
     expect(tableDom.classList.contains("omd-table")).toBe(true)
     expect(() => table.destroy(tableDom)).not.toThrow()
 
-    // Direct 2-arg register/unregister continues to work cleanly.
     const orphan = document.createElement("div")
     registerBlockWidget(stubWidget, orphan)
     expect(() => unregisterBlockWidget(stubWidget)).not.toThrow()

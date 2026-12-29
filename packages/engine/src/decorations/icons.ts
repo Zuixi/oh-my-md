@@ -1,10 +1,3 @@
-// 引擎内联 SVG 图标：path 数据常量化，零运行时依赖、无文件/网络加载，
-// 框架无关（不 import lucide-react）。尺寸用 1em —— 跟随宿主 CSS 的
-// font-size，替换原文本字形（✎/⚠/+row）时无需改任何尺寸规则。
-// 来源与许可：Lucide v1.38.0（ISC）+ Tabler Icons v3.46.0（MIT），
-// 完整声明见仓库根 THIRD_PARTY_NOTICES.md。升级时按常量注释里的图标名
-// 回官方包重取 path 数据。
-
 export type IconName =
   | "code"
   | "pencil"
@@ -22,8 +15,9 @@ export type IconName =
   | "align-left"
   | "align-center"
   | "align-right"
+  | "eraser"
+  | "eye"
 
-/** lucide-static v1.38.0（ISC）: code, pencil, copy, check, maximize-2, triangle-alert, align-* */
 const LUCIDE: Partial<Record<IconName, string>> = {
   "code": '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
   "pencil":
@@ -49,9 +43,14 @@ const LUCIDE: Partial<Record<IconName, string>> = {
     '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>'
     + '<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'
     + '<path d="M10 11v6"/><path d="M14 11v6"/>',
+  "eraser":
+    '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/>'
+    + '<path d="M22 21H7"/><path d="m5 11 9 9"/>',
+  "eye":
+    '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/>'
+    + '<circle cx="12" cy="12" r="3"/>',
 }
 
-/** Tabler Icons v3.46.0 outline（MIT）: row/column insert/remove —— Lucide 无此组图标 */
 const TABLER: Partial<Record<IconName, string>> = {
   "row-insert-top":
     '<path stroke="none" d="M0 0h24v24H0z" fill="none"/>'
@@ -101,7 +100,6 @@ function buildIconTemplate(name: IconName): SVGSVGElement {
   return svg
 }
 
-/** Build an inline SVG element cloned from a per-icon cached template. */
 export function icon(name: IconName): SVGSVGElement {
   let template = TEMPLATE_CACHE.get(name)
   if (!template || template.ownerDocument !== document) {

@@ -1,27 +1,21 @@
-import { Language } from "@codemirror/language"
-import type { SyntaxNode } from "@lezer/common"
+import type { Parser, SyntaxNode } from "@lezer/common"
+import { parser as baseMarkdownParser } from "@lezer/markdown"
 import { BoundedLru } from "../cache/boundedLru"
-import { markdownLanguageSupport } from "./markdown"
-import { decodeHtmlEntity } from "./entities"
-import { resolveEmoji } from "./emoji"
-import { linkParts } from "../semantic/link"
+import { escapeParts } from "../semantic/breaks"
 import { parseSafeHtmlImgTag, type SafeHtmlImgSize } from "../semantic/htmlImg"
 import { imageParts } from "../semantic/image"
-import { escapeParts } from "../semantic/breaks"
 import { labelRange } from "../semantic/inlineText"
+import { linkParts } from "../semantic/link"
 import { stringReferenceContext, type MarkdownReferenceContext } from "../semantic/references"
+import { resolveEmoji } from "./emoji"
+import { decodeHtmlEntity } from "./entities"
+import { MARKDOWN_SYNTAX_EXTENSIONS } from "./markdownStructure"
 
-/** `parseCell` 的参考式链接解析入口：单元格外的定义由调用方提供。 */
 export interface CellParseOptions {
   resolveReference?: MarkdownReferenceContext["resolveReference"]
-  // "gfm-table"：源是 GFM 行切分后的原始 cell Markdown，表格层已经吃掉了 `\|` 的
-  // 屏蔽反斜杠（行内代码没有 Escape 子节点，只能在这里补那一个）。默认 "markdown"
-  // 保持独立调用的 Markdown 语义。
   pipeEscapes?: "markdown" | "gfm-table"
 }
 
-// Table cell rendering AST parsed by the engine's Markdown parser and shared by
-// live preview (decorations/widgets/tableCell.ts) and HTML export (export/tableHtml.ts).
 export type CellNode =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "code"; readonly text: string }
@@ -38,22 +32,39 @@ export type CellNode =
   | { readonly type: "image"; readonly src: string; readonly alt: string; readonly title: string | null; readonly size?: SafeHtmlImgSize | null }
   | { readonly type: "br" }
   | { readonly type: "hr" }
-  | { readonly type: "ul"; readonly children: readonly CellNode[] }
-  | { readonly type: "ol"; readonly children: readonly CellNode[] }
-  | { readonly type: "li"; readonly children: readonly CellNode[] }
-  | { readonly type: "blockquote"; readonly children: readonly CellNode[] }
-  | { readonly type: "pre"; readonly text: string }
 
-let language: Language | null = null
+const CELL_REMOVED_BLOCKS = [
+  "IndentedCode",
+  "FencedCode",
+  "Blockquote",
+  "HorizontalRule",
+  "BulletList",
+  "OrderedList",
+  "ATXHeading",
+  "HTMLBlock",
+  "SetextHeading",
+  "Table",
+  "FrontMatter",
+  "EmptyBulletItem",
+  "FootnoteDefinition",
+] as const
 
-/** 单元格解析与格内投影共用的 Language。不要在调用方再造一份。 */
-export function cellLanguage(): Language {
-  if (!language) language = markdownLanguageSupport().language
+export interface CellLanguage {
+  readonly parser: Parser
+}
+
+let language: CellLanguage | null = null
+
+export function cellLanguage(): CellLanguage {
+  if (!language) {
+    const parser = baseMarkdownParser
+      .configure([...MARKDOWN_SYNTAX_EXTENSIONS])
+      .configure({ remove: CELL_REMOVED_BLOCKS })
+    language = { parser }
+  }
   return language
 }
 
-// 有界上下文：切片只读本 cell 的 source，定义解析用调用方给的 resolver，
-// 否则用片段自身的定义（同一个引擎 parser 解析，不另造 AST）。
 interface CellContext extends MarkdownReferenceContext {
   readonly gfmPipes: boolean
 }
@@ -65,53 +76,38 @@ function cellContext(source: string, options?: CellParseOptions): CellContext {
   return { sliceString: (from, to) => source.slice(from, to), resolveReference: resolve, gfmPipes }
 }
 
-// 行内代码是不透明值：GFM 行切分只为 `\|` 保留了「奇数个反斜杠 + 管道」里的一个
-// 屏蔽反斜杠，去掉的只能是这一个；其余反斜杠是代码的字面量，必须原样保留。
 export function decodeShieldedPipes(text: string): string {
   return text.replace(/(\\+)\|/g, (match, run: string) =>
     run.length % 2 === 1 ? `${run.slice(1)}|` : match)
 }
 
-// Syntax marker nodes carry delimiter structure rather than visible cell text.
 export const CELL_HIDDEN_NODES: ReadonlySet<string> = new Set([
-  "EmphasisMark", "StrikethroughMark", "HighlightMark", "UnderlineMark", "KbdMark",
-  "LinkMark", "CodeMark", "MathMark", "HeaderMark", "ListMark", "QuoteMark",
-  "TaskMarker", "CodeInfo", "TableDelimiter", "RiseMark",
+  "EmphasisMark",
+  "StrikethroughMark",
+  "HighlightMark",
+  "UnderlineMark",
+  "KbdMark",
+  "LinkMark",
+  "CodeMark",
+  "MathMark",
+  "RiseMark",
 ])
 
 const HTML_BR_TAG_RE = /^<br\s*\/?>$/i
 const HTML_HR_TAG_RE = /^<hr\s*\/?>$/i
 
-/** Recognizes standalone `<br>` / `<hr>` HTML tags rendered as break/rule elements inside table cells. */
 export function cellHtmlBreakTag(raw: string): "br" | "hr" | null {
   if (HTML_BR_TAG_RE.test(raw)) return "br"
   if (HTML_HR_TAG_RE.test(raw)) return "hr"
   return null
 }
 
-// 取首尾一对 mark 之间的内容，兼容 `` ` `` / `` `` ` `` `` 等不同宽度。
 function betweenMarks(node: SyntaxNode, src: string, markName: string): string {
   const marks: { from: number; to: number }[] = []
   for (let child = node.firstChild; child; child = child.nextSibling)
     if (child.name === markName) marks.push({ from: child.from, to: child.to })
   if (marks.length >= 2) return src.slice(marks[0].to, marks[marks.length - 1].from)
   return src.slice(node.from, node.to).replace(/^`+|`+$/g, "")
-}
-
-function trimOuterText(nodes: CellNode[]): CellNode[] {
-  if (nodes.length === 0) return nodes
-  const first = nodes[0]
-  if (first.type === "text") {
-    nodes[0] = { type: "text", text: first.text.replace(/^[ \t]+/, "") }
-  }
-  if (nodes.length > 1) {
-    const lastIdx = nodes.length - 1
-    const last = nodes[lastIdx]
-    if (last.type === "text") {
-      nodes[lastIdx] = { type: "text", text: last.text.replace(/[ \t]+$/, "") }
-    }
-  }
-  return nodes
 }
 
 function pushCellNode(out: CellNode[], node: CellNode): void {
@@ -139,7 +135,6 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
     case "Paragraph":
       return null
     case "LinkReference":
-      // Table cells are inline GFM contexts, never block reference definitions.
       return { type: "text", text: src.slice(node.from, node.to) }
     case "Emphasis": return { type: "em", children: cellChildren(node, src, ctx) }
     case "StrongEmphasis": return { type: "strong", children: cellChildren(node, src, ctx) }
@@ -158,7 +153,6 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
     case "Link":
     case "Autolink": {
       const parts = linkParts(node, ctx)
-      // Unresolved brackets keep outer `[`/`]` literal while formatting inner inline syntax.
       if (!parts) return unresolvedBracketNodes(node, src, ctx)
       return {
         type: "link",
@@ -178,7 +172,6 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
       const raw = src.slice(node.from, node.to)
       return { type: "text", text: decodeHtmlEntity(raw) ?? raw }
     }
-    // Escape 是「marker + 真实字符」的双段语义：只保留被转义字符。
     case "Escape": {
       const parts = escapeParts(node)
       if (!parts) return { type: "text", text: src.slice(node.from, node.to) }
@@ -189,11 +182,9 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
       const raw = src.slice(node.from, node.to)
       return { type: "text", text: resolveEmoji(raw.slice(1, -1)) ?? raw }
     }
-    case "HTMLTag":
-    case "HTMLBlock": {
+    case "HTMLTag": {
       const raw = src.slice(node.from, node.to)
-      const trimmed = raw.trim()
-      const breakTag = cellHtmlBreakTag(trimmed)
+      const breakTag = cellHtmlBreakTag(raw.trim())
       if (breakTag) return { type: breakTag }
       const img = parseSafeHtmlImgTag(raw)
       if (img) {
@@ -203,28 +194,11 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
       }
       return { type: "text", text: raw }
     }
-    case "BulletList": return { type: "ul", children: cellChildren(node, src, ctx) }
-    case "OrderedList": return { type: "ol", children: cellChildren(node, src, ctx) }
-    case "ListItem": return { type: "li", children: trimOuterText(cellChildren(node, src, ctx)) }
-    case "Blockquote": return { type: "blockquote", children: trimOuterText(cellChildren(node, src, ctx)) }
-    case "FencedCode": {
-      const parts: string[] = []
-      for (let child = node.firstChild; child; child = child.nextSibling)
-        if (child.name === "CodeText") parts.push(src.slice(child.from, child.to))
-      return { type: "pre", text: parts.join("") }
-    }
-    case "CodeBlock": return { type: "pre", text: src.slice(node.from, node.to) }
-    case "HorizontalRule": return { type: "hr" }
-    case "ATXHeading1": case "ATXHeading2": case "ATXHeading3":
-    case "ATXHeading4": case "ATXHeading5": case "ATXHeading6":
-    case "SetextHeading1": case "SetextHeading2":
-      return { type: "strong", children: trimOuterText(cellChildren(node, src, ctx)) }
   }
   if (CELL_HIDDEN_NODES.has(node.name)) return null
   return { type: "text", text: src.slice(node.from, node.to) }
 }
 
-// Read children within `[start, end)` (links slice their label range; defaults to whole node).
 function cellChildren(
   node: SyntaxNode,
   src: string,

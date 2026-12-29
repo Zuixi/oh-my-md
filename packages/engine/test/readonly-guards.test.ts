@@ -13,17 +13,12 @@ import {
 } from "../src/index"
 import { autoPairSpec, deletePairSpec, type AutoPairOptions } from "../src/format/autoPair"
 
-// Task 6 修复回归：readOnly facet 是建议性的 —— typed input 被 view 层忽略，
-// 但 keymap 命令与 ViewPlugin 直接 dispatch 事务。只读 Live 文档挂满
-// 引擎扩展，引擎自己的命令/重编号入口必须拒绝一切文档改写。
-
 function readonlyState(doc: string, head: number) {
   return makeState(doc, [EditorState.readOnly.of(true)])
     .update({ selection: { anchor: head } })
     .state
 }
 
-/** headless Command 执行器（同 formatHarness.ts 的 attempt）：dispatch 捕获为文本改写。 */
 function run(command: Command, state: EditorState): { handled: boolean; doc: string } {
   let doc = state.doc.toString()
   const target = {
@@ -43,7 +38,6 @@ describe("engine keymaps refuse to mutate readonly docs", () => {
   })
 
   it("indentList / outdentList (Tab / Shift-Tab) return false and leave the doc unchanged", () => {
-    // 两份文档都在可编辑态确实能改写（下面的对照用例），所以拒绝只能来自只读守卫。
     const indented = readonlyState("- parent\n- child", 16)
     expect(run(indentList, indented)).toEqual({ handled: false, doc: "- parent\n- child" })
     const outdented = readonlyState("- parent\n  - child", 18)
@@ -56,7 +50,6 @@ describe("engine keymaps refuse to mutate readonly docs", () => {
     expect(result.doc).toBe("hello world")
   })
 
-  // 非只读对照：同一命令在可编辑状态照常改写（守卫只拦只读路径）。
   it("keeps list continue and inline toggle working in editable docs", () => {
     const list = makeState("- hello").update({ selection: { anchor: 7 } }).state
     expect(run(continueList, list)).toEqual({ handled: true, doc: "- hello\n- " })
@@ -72,8 +65,6 @@ describe("engine keymaps refuse to mutate readonly docs", () => {
   })
 })
 
-// orderedRenumber 挂在 livePreviewExt 里（Task 6 后只读档即 Live）：视口附近的
-// 乱序标记在只读状态下必须原样保留 —— 不派发规范化事务、不产出 pending 通知。
 describe("orderedRenumber skips readonly docs", () => {
   const STALE = "1. a\n3. b\n7. c"
 
@@ -108,7 +99,6 @@ describe("orderedRenumber skips readonly docs", () => {
     cleanup()
   })
 
-  // 非只读对照：同文档同流程唯一变量是 readOnly —— 全树扫描照常重编号。
   it("still renumbers the same stale doc when editable", async () => {
     const { view, errors, cleanup } = mount(STALE, false)
     forceParsing(view, STALE.length, 10000)
@@ -120,11 +110,7 @@ describe("orderedRenumber skips readonly docs", () => {
   })
 })
 
-// Round 2：widget 改写路径不经过 DOM 输入层，checkbox 点击、表格编辑会直接
-// dispatch 事务 —— 只读档必须逐一拒绝。粘贴由 desktop host 独立覆盖。
 describe("widget mutation paths refuse readonly docs", () => {
-  // makeState 挂临时视图排空渐进装饰，拿到的 state 已含全部 widget 装饰，
-  // 再用真实 EditorView 挂载让 widget DOM 真正渲染。
   function mountDecorated(doc: string, readonly: boolean) {
     const state = makeState(doc, [
       ...(readonly ? [EditorState.readOnly.of(true)] : []),
@@ -144,7 +130,6 @@ describe("widget mutation paths refuse readonly docs", () => {
     const box = view.contentDOM.querySelector("input.omd-checkbox") as HTMLInputElement | null
     expect(box).toBeTruthy()
     expect(box!.disabled).toBe(true)
-    // 程序化 click 绕过 disabled 的用户交互语义，直接验证 dispatch 守卫
     box!.dispatchEvent(new MouseEvent("click", { cancelable: true, bubbles: true }))
     expect(view.state.doc.toString()).toBe(doc)
     cleanup()
@@ -159,37 +144,28 @@ describe("widget mutation paths refuse readonly docs", () => {
     cleanup()
   })
 
-  it("table widget disables its toolbar and readonly clicks never dispatch", async () => {
+  it("table widget does not open context menu in readonly views and refuses mutations", async () => {
     const doc = "intro\n\n| a | b |\n|---|---|\n| 1 | 2 |"
     const { view, cleanup } = mountDecorated(doc, true)
-    await settle()  // renderInto 走微任务
+    await settle()
     const wrap = view.contentDOM.querySelector(".omd-table")
     expect(wrap).toBeTruthy()
-    expect(Array.from(wrap!.querySelectorAll<HTMLButtonElement>(".omd-table-toolbar button"))
-      .every(btn => btn.disabled)).toBe(true)
-    // hover 到某个格给出目标行列后按钮仍 disabled（readOnly 优先），
-    // 程序化 click 绕过 disabled 的用户交互语义 —— applyTableToolAt 的只读守卫拒绝改写。
-    wrap!.querySelector("td")!
-      .dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
-    const insertRow = wrap!.querySelector<HTMLButtonElement>("[data-act='insert-row']")!
-    expect(insertRow.disabled).toBe(true)
-    insertRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-    insertRow.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
-    await settle()
+    expect(wrap!.querySelector(".omd-table-toolbar")).toBeNull()
+    expect(wrap!.querySelector(".omd-block-edit")).toBeNull()
+    const td = wrap!.querySelector("td")!
+    const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+    td.dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(false)
+    expect(view.dom.querySelector(".omd-table-menu")).toBeNull()
     expect(view.state.doc.toString()).toBe(doc)
     cleanup()
   })
 
 })
 
-// 自动配对：键入路径由 @codemirror/view 的 readOnly 拦截，但 Backspace 的成对删除是
-// Prec.high 的 keymap 命令、直接 dispatch —— 必须自己看 readOnly；两个 spec 同理。
 describe("auto pair refuses to mutate readonly docs", () => {
   const ALL: AutoPairOptions = { brackets: true, quotes: true, markdownSyntax: true }
 
-  // 两个判定都在第一行对 state.readOnly 短路，且 `(`/`)` 从不查语法树 —— 文档有多大
-  // 对结果毫无影响，所以这里用最小文档把「只读 → null、可编辑 → 非 null」钉死，
-  // 而不是摆一个大文件假装覆盖了性能。
   it("a readonly state rejects pairing at a position an editable one accepts", () => {
     const readonly = EditorState.create({
       doc: "()",
@@ -198,7 +174,6 @@ describe("auto pair refuses to mutate readonly docs", () => {
     })
     expect(deletePairSpec(readonly, ALL)).toBeNull()
     expect(autoPairSpec(readonly, 1, 1, "(", ALL)).toBeNull()
-    // 非只读对照：同一位置两个 spec 都成立（唯一变量是 readOnly）。
     const editable = EditorState.create({ doc: "()", selection: { anchor: 1 } })
     expect(deletePairSpec(editable, ALL)).not.toBeNull()
     expect(autoPairSpec(editable, 1, 1, "(", ALL)).not.toBeNull()

@@ -5,16 +5,10 @@ import { EditorView, keymap } from "@codemirror/view"
 import { describe, expect, it } from "vitest"
 import { editorExtensions } from "../src/index"
 
-// 装配归属测试：tableKeymap.test.ts 只验证 spec 语义，看不到 tableKeymap 是否真的
-// 注册进了 editorExtensions()、是否真的赢下 Tab/Enter。教训同 enter-ownership.test.ts：
-// 把 tableKeymap 从数组里删掉、或挪到 codeLineKeymap 之后，纯 spec 套件依然全绿
-// （上游 markdown() 自带 Prec.high 的 Enter，同优先级先注册者胜）。
-// 这里每个用例只经真实 keymap 链断言结果。
-
 const hostKeys = keymap.of([...defaultKeymap, ...historyKeymap])
 
 const TABLE = ["| A | B |", "| --- | --- |", "| a | b |", "", "after"].join("\n")
-const LAST_ROW_HEAD = TABLE.indexOf("| a | b |") + 2  // 指向末行的 "a" 单元格
+const LAST_ROW_HEAD = TABLE.indexOf("| a | b |") + 2
 
 function viewWith(doc: string, head: number, extra: Extension[] = []) {
   const parent = document.createElement("div")
@@ -28,7 +22,6 @@ function viewWith(doc: string, head: number, extra: Extension[] = []) {
     }),
     parent,
   })
-  // 树驱动命令（tableAt / codeContentLine）需要完整树。
   forceParsing(view, view.state.doc.length, 10_000)
   return { view, errors, cleanup: () => { view.destroy(); parent.remove() } }
 }
@@ -52,15 +45,12 @@ describe("tableKeymap wins Tab/Enter through editorExtensions()", () => {
     cleanup()
   })
 
-  it("exits to the blank paragraph on Enter in the last row", () => {
-    // 上游 insertNewlineContinueMarkup 在表格里直接 bail（无 list/quote 上下文），
-    // host 的 insertNewlineAndIndent 则插入一个裸换行 —— 只有 tableKeymap 会把光标
-    // 送到表后的空段。加行是 Tab 的职责，Enter 不得再追加行。
+  it("exits the table on Enter in the last row instead of appending a row or inserting a raw newline", () => {
     const { view, errors, cleanup } = viewWith(TABLE, LAST_ROW_HEAD)
     const event = press(view, "Enter")
-    expect(view.state.doc.toString()).toBe(TABLE)
-    expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(4)
+    expect(view.state.doc.toString()).not.toContain("|  |  |")
     expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe("")
+    expect(view.state.selection.main.head).toBeGreaterThan(LAST_ROW_HEAD)
     expect(event.defaultPrevented).toBe(true)
     expect(errors).toEqual([])
     cleanup()
@@ -97,13 +87,10 @@ describe("tableKeymap wins Tab/Enter through editorExtensions()", () => {
 
 describe("tableKeymap rejects read-only documents through the real keymap chain", () => {
   it("Enter inside a table row changes nothing and the handler falls through", () => {
-    // tableNextRowSpec 在末行会退出表格（可能改写文档），exitTableSpec 永远改写 ——
-    // readOnly 守卫只在 tableKeymap.ts 的 dispatchSpec 里，因此必须挂载真实视图验证。
     const { view, errors, cleanup } = viewWith(TABLE, LAST_ROW_HEAD, [EditorState.readOnly.of(true)])
     const event = press(view, "Enter")
     expect(view.state.doc.toString()).toBe(TABLE)
     expect(view.state.selection.main.head).toBe(LAST_ROW_HEAD)
-    // 未被消费 → 落到上游/host 命令，而它们各自也拒绝只读，且不抛异常。
     expect(event.defaultPrevented).toBe(false)
     expect(errors).toEqual([])
     cleanup()

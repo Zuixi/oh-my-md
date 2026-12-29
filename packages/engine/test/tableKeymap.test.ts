@@ -34,7 +34,7 @@ describe("tableNextCellSpec", () => {
     const next = state.update(tableNextCellSpec(state)!).state
     expect(next.doc.lines).toBe(DOC.split("\n").length + 1)
     const caretLine = next.doc.lineAt(next.selection.main.head)
-    expect(caretLine.number).toBe(4)     // 原第 4 行是空行，新行插在表尾
+    expect(caretLine.number).toBe(4)
     expect(caretLine.text.startsWith("|")).toBe(true)
   })
 
@@ -62,20 +62,14 @@ describe("tableNextRowSpec", () => {
     expect(next.selection.main.head).toBe(DOC.indexOf("a"))
   })
 
-  it("exits to the blank paragraph after the table when pressed in the last row", () => {
-    const state = stateAt("a")
-    const next = state.update(tableNextRowSpec(state)!).state
-    // 加行只属于 Tab；Enter 在末行不得改写文档，也不得落一个原始换行进表格源码。
-    expect(next.doc.toString()).toBe(DOC)
-    expect(next.doc.lineAt(next.selection.main.head).number).toBe(4)
-    expect(next.doc.lineAt(next.selection.main.head).text).toBe("")
-  })
-
-  it("exits from every cell of the last row, not just the first", () => {
-    const state = stateAt("b")
-    const next = state.update(tableNextRowSpec(state)!).state
-    expect(next.doc.toString()).toBe(DOC)
-    expect(next.doc.lineAt(next.selection.main.head).text).toBe("")
+  it("exits the table onto a dedicated blank paragraph line below when pressed in the last row", () => {
+    for (const needle of ["a", "b"]) {
+      const state = stateAt(needle)
+      const next = state.update(tableNextRowSpec(state)!).state
+      expect(next.doc.toString()).toBe(["| A | B |", "| --- | --- |", "| a | b |", "", "", "after"].join("\n"))
+      expect(next.doc.lineAt(next.selection.main.head).number).toBe(5)
+      expect(next.doc.lineAt(next.selection.main.head).text).toBe("")
+    }
   })
 
   it("still moves down from a non-final data row", () => {
@@ -86,7 +80,7 @@ describe("tableNextRowSpec", () => {
     expect(next.selection.main.head).toBe(doc.indexOf("c |"))
   })
 
-  it("creates the blank paragraph when the table ends the document", () => {
+  it("opens a blank paragraph after the table when the table ends the document", () => {
     const tail = "| A | B |\n| --- | --- |\n| a | b |"
     const state = makeState(tail).update({ selection: { anchor: tail.indexOf("a |") } }).state
     const next = state.update(tableNextRowSpec(state)!).state
@@ -136,8 +130,6 @@ describe("tableCellBreakSpec", () => {
 })
 
 describe("caret on the table end boundary", () => {
-  // 末行末格的 End / Cmd+→ 会把光标停在 Table.to 上（最后一行的行尾）。装饰层把两个
-  // 边界都算作在表内，所以查询层与键位必须与"边界前一字符"完全一致。
   const BOUNDARY = DOC.indexOf("| a | b |") + "| a | b |".length
 
   it("Tab does what it does one character earlier (appends a row)", () => {
@@ -157,18 +149,19 @@ describe("caret on the table end boundary", () => {
     expect(fromBoundary).not.toBeNull()
     expect(fromBoundary!.doc.toString()).toBe(oneBefore!.doc.toString())
     expect(fromBoundary!.selection.main.head).toBe(oneBefore!.selection.main.head)
-    expect(fromBoundary!.doc.toString()).toBe(DOC)
     expect(fromBoundary!.doc.lineAt(fromBoundary!.selection.main.head).text).toBe("")
   })
 })
 
-describe("exitTableSpec keeps an existing blank line idempotent", () => {
-  it("only moves the caret when the table is already followed by a blank line", () => {
-    const state = stateAt("a")
+describe("exitTableSpec keeps an existing blank paragraph line idempotent", () => {
+  it("only moves the caret when an empty paragraph line already exists below the table separator", () => {
+    const isolated = ["| A | B |", "| --- | --- |", "| a | b |", "", "", "after"].join("\n")
+    const state = makeState(isolated).update({ selection: { anchor: isolated.indexOf("a |") } }).state
     const spec = exitTableSpec(state)!
     expect(spec.changes).toBeUndefined()
     const next = state.update(spec).state
-    expect(next.doc.toString()).toBe(DOC)
+    expect(next.doc.toString()).toBe(isolated)
+    expect(next.doc.lineAt(next.selection.main.head).number).toBe(5)
     expect(next.doc.lineAt(next.selection.main.head).text).toBe("")
   })
 
@@ -182,8 +175,6 @@ describe("exitTableSpec keeps an existing blank line idempotent", () => {
 })
 
 describe("unresolved syntax tree inside a table row", () => {
-  // 大文档刚打开/刚滚到未解析区时语法树还没覆盖光标：查不到 Table 节点。此时 Tab
-  // 若穿透到 defaultKeymap 的 indentMore，会把空白写进表格行首并破坏表结构。
   function tailState(lastLine: string) {
     const filler = Array.from({ length: 400 }, (_, i) => `paragraph ${i} with some words`).join("\n\n")
     const doc = `${filler}\n\n${lastLine}`

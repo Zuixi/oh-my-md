@@ -4,9 +4,6 @@ import { EditorView } from "@codemirror/view"
 import { history } from "@codemirror/commands"
 import type { SyntaxNode } from "@lezer/common"
 import { describe, expect, it, vi } from "vitest"
-// 先经 helpers→build 进入模块图：decoration 层有既有 ESM 环（blockWidget ↔ blockSelectionOverlay
-// ↔ build ↔ blocks ↔ widgets），从 table.ts 直接进入会在 widgets.ts 里拿到未初始化的
-// BlockWidget（"Class extends value undefined"）。现有 tables.test.ts 同序。
 import { makeState } from "./helpers"
 import { drainPendingLiveBuild } from "../src/decorations/build"
 import { TableWidget, activeTableInputControllerCountForTest } from "../src/decorations/widgets/table"
@@ -16,9 +13,6 @@ import { editorExtensions } from "../src/index"
 import { tableCellInputSpec } from "../src/tables/directEdit"
 import { tableDataFromNode, type TableData } from "../src/tables/model"
 
-// 关键契约（docview.ts findWidget）：pass-1 `widget.updateDOM(tile.dom, view, tile.widget)`
-// 成功后返回 `new WidgetTile(tile.dom, length, widget, flags)` —— DOM 与其监听器仍是旧实例
-// 建的，tile.widget 却换成了新实例。下面每个用例都在验证这条轮换契约的后果。
 function tableData(source: string): TableData {
   const state = makeState(source)
   let table: SyntaxNode | null = null
@@ -41,7 +35,6 @@ function fakeView(initial: string) {
   let doc = initial
   const dispatches: unknown[] = []
   const view = {
-    // sliceDoc：渲染态工具栏经 applyTableToolAt 校验 (from, source) 后才派发。
     state: { readOnly: false, sliceDoc: (from: number, to: number) => doc.slice(from, to) },
     requestMeasure: () => {},
     focus: () => {},
@@ -50,7 +43,6 @@ function fakeView(initial: string) {
     dispatch: (spec: { changes?: Change | Change[]; selection?: unknown; effects?: unknown }) => {
       dispatches.push(spec)
       const list = Array.isArray(spec.changes) ? spec.changes : spec.changes ? [spec.changes] : []
-      // 多 change 事务按 from 降序应用（等价于 CM 的单事务语义，用于断言最终文档）。
       for (const change of [...list].sort((a, b) => b.from - a.from)) {
         doc = doc.slice(0, change.from) + change.insert + doc.slice(change.to)
       }
@@ -98,36 +90,48 @@ describe("table widget in-place updateDOM", () => {
     expect(after.updateDOM(dom, view as never, before)).toBe(false)
   })
 
-  it("keeps the toolbar target and the current owner across repeated pass-1 reuse", async () => {
-    const src1 = "| a | b |\n|---|---|\n| 1 | 2 |"
-    const src2 = "| a | b |\n|---|---|\n| 1 | 9 |"
-    const src3 = "| a | b |\n|---|---|\n| 8 | 9 |"
-    const { view, doc } = fakeView(src3)
-    const first = new TableWidget(src1, 0, tableData(src1))
-    const dom = await mount(first, view)
-    // hover 由 first 挂的监听器记录，随后两次 pass-1 轮换都要把它迁到新 owner 上。
-    cellOf(dom, 1, 1).dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
+  it("updates domOwner across repeated pass-1 reuse so context menu edits use the latest source", async () => {
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const doc = "| a | b |\n|---|---|\n| 1 | 2 |\n\ntail"
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.length },
+        extensions: [editorExtensions()],
+      }),
+      parent,
+    })
+    try {
+      forceParsing(view, view.state.doc.length, 10_000)
+      drainPendingLiveBuild(view)
+      const dom = view.dom.querySelector<HTMLElement>(".omd-table")!
+      expect(dom).toBeTruthy()
 
-    const second = new TableWidget(src2, 0, tableData(src2))
-    expect(second.updateDOM(dom, view as never, first)).toBe(true)
-    const third = new TableWidget(src3, 0, tableData(src3))
-    expect(third.updateDOM(dom, view as never, second)).toBe(true)
+      const pos2 = view.state.doc.toString().indexOf("| 1 | 2 |") + 6
+      view.dispatch({ changes: { from: pos2, to: pos2 + 1, insert: "9" } })
+      const pos1 = view.state.doc.toString().indexOf("| 1 | 9 |") + 2
+      view.dispatch({ changes: { from: pos1, to: pos1 + 1, insert: "8" } })
+      expect(view.dom.querySelector(".omd-table")).toBe(dom)
 
-    // 监听器仍是 first 挂的：动作必须按最新 owner 的 (src/table/row/col) 派发 ——
-    // 目标列来自 hover 的 col 1，源码来自 third（不是监听器闭包里的旧 src1）。
-    const btn = dom.querySelector("[data-act='delete-col']") as HTMLButtonElement
-    expect(btn.disabled).toBe(false)
-    btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-    btn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
-    expect(doc()).toBe("| a |\n|---|\n| 8 |")
+      cellOf(dom, 1, 1).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))
+      const btn = view.dom.querySelector<HTMLButtonElement>(".omd-table-menu [data-act='delete-col']")!
+      expect(btn).toBeTruthy()
+      expect(btn.disabled).toBe(false)
+      btn.click()
+      expect(view.state.doc.toString()).toBe("| a |\n|---|\n| 8 |\n\ntail")
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
   })
 
-  it("refreshes alignment styling and the toolbar highlight in place", async () => {
+  it("refreshes alignment styling in place", async () => {
     const src = "| a |\n|---|\n| 1 |"
     const { view } = fakeView(src)
     const before = new TableWidget(src, 0, tableData(src))
     const dom = await mount(before, view)
-    expect(dom.querySelector("[data-act='align-left']")?.classList.contains("omd-table-tool-active")).toBe(false)
+    expect(cellOf(dom, 0, 0).style.textAlign).toBe("")
 
     const nextSrc = "| a |\n|:--|\n| 1 |"
     const next = tableData(nextSrc)
@@ -137,11 +141,8 @@ describe("table widget in-place updateDOM", () => {
 
     expect(cellOf(dom, 0, 0).style.textAlign).toBe("left")
     expect(cellOf(dom, 1, 0).style.textAlign).toBe("left")
-    expect(dom.querySelector("[data-act='align-left']")?.classList.contains("omd-table-tool-active")).toBe(true)
   })
 
-  // 嵌入状态（列表深度/引用类）是两个实例之间唯一不在 src 里的 DOM 输入：
-  // updateDOM 复用的旧 DOM 必须被重新同步，而不是停在上一层的类与深度上。
   it("re-synchronizes embed classes and depth on a reused DOM", async () => {
     const src = "| a |\n|---|\n| 1 |"
     const { view } = fakeView(src)
@@ -154,7 +155,6 @@ describe("table widget in-place updateDOM", () => {
 
     const deeper = new TableWidget(src, 0, table, { quoteDepth: 0, listDepth: 5, quoteInList: false })
     expect(deeper.updateDOM(dom, view as never, before)).toBe(true)
-    // DOM 身份仍复用（补丁路径），但深度与类已换成新嵌入值。
     expect(dom.querySelector("table")).toBe(tableEl)
     expect(dom.querySelector(".omd-block-body")).toBe(body)
     expect(dom.classList.contains("omd-li")).toBe(true)
@@ -294,7 +294,7 @@ function mountLive() {
     state: EditorState.create({
       doc: LIVE_DOC,
       selection: { anchor: 0 },
-      extensions: [history(), editorExtensions({ experimentalTableDirectEdit: true })],
+      extensions: [history(), editorExtensions()],
     }),
     parent,
   })

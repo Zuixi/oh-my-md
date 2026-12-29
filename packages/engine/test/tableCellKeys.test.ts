@@ -78,7 +78,6 @@ describe("cellKeyIntent", () => {
 
   it("does not cross past the first and last cell horizontally", () => {
     expect(cellKeyIntent(key("ArrowLeft"), ctx({ row: 0, column: 0 }))).toBeNull()
-    // (2, 1) is a missing ragged cell, so (2, 0) is the last real cell.
     expect(cellKeyIntent(key("ArrowRight"), ctx({ row: 2, column: 0, start: 5, end: 5 }))).toBeNull()
   })
 
@@ -93,16 +92,12 @@ describe("cellKeyIntent", () => {
       cell: (row: number, column: number) =>
         row === 1 && column === 0 ? "first<br>second" : row === 0 && column === 0 ? "top1<br>top2" : CELLS[row]?.[column] ?? null,
     }
-    // Down from line 1 col 3 ("fir|st") lands on line 2 col 3 ("sec|ond").
     expect(cellKeyIntent(key("ArrowDown"), { ...multi, start: 3, end: 3 }))
       .toEqual({ kind: "move-caret", caret: "first<br>".length + 3 })
-    // Down from line 2 crosses to row 2.
     expect(cellKeyIntent(key("ArrowDown"), { ...multi, start: 12, end: 12 }))
       .toEqual({ kind: "move", row: 2, column: 0, caret: 3 })
-    // Up from line 2 col 4 lands on line 1 col 4.
     expect(cellKeyIntent(key("ArrowUp"), { ...multi, start: 13, end: 13 }))
       .toEqual({ kind: "move-caret", caret: 4 })
-    // Up from line 1 col 2 crosses to the LAST line of row 0 ("top1<br>to|p2").
     expect(cellKeyIntent(key("ArrowUp"), { ...multi, start: 2, end: 2 }))
       .toEqual({ kind: "move", row: 0, column: 0, caret: "top1<br>".length + 2 })
   })
@@ -141,14 +136,18 @@ const press = (target: EventTarget, name: string, init: KeyboardEventInit = {}) 
   target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...init }))
 
 describe("in-cell keys on a live view", () => {
-  it("Enter on the last row exits to the paragraph after the table without adding a row", async () => {
+  it("Enter on the last row exits below without adding a row while Tab on the last cell appends a row", async () => {
     const view = mount()
     const input = await openCell(view, 1, 1)
     press(input, "Enter")
-    expect(view.state.doc.toString()).toBe(DOC)
     expect(getTableEditSession(view.state)).toBeNull()
-    expect(view.dom.querySelector(".omd-table-cell-input")).toBeNull()
-    expect(view.state.selection.main.head).toBe(DOC.indexOf("tail") - 1)
+    expect(view.state.doc.toString()).not.toContain("|  |  |")
+    expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe("")
+
+    const lastCellInput = await openCell(view, 1, 1)
+    press(lastCellInput, "Tab")
+    expect(view.state.doc.toString()).toContain("| 1 | 2 |\n|  |  |")
+    expect(getTableEditSession(view.state)?.target).toMatchObject({ row: 2, column: 0 })
     view.destroy()
   })
 
@@ -179,7 +178,6 @@ describe("in-cell keys on a live view", () => {
     expect(getTableEditSession(view.state)).not.toBeNull()
 
     input.dispatchEvent(new Event("compositionend", { bubbles: true }))
-    // Also respect the native `isComposing` flag even outside tracked composition events.
     press(input, "Escape", { isComposing: true })
     expect(view.dom.querySelector(".omd-table-cell-input")).toBe(input)
     view.destroy()

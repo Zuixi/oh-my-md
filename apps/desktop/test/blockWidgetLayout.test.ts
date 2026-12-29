@@ -35,15 +35,10 @@ describe("block widget layout", () => {
   })
 
   it("keeps the source-mode table grid flush with the line box", () => {
-    // 单元格不再有 HTML 输入框盖层（表格只有渲染态与源码态）：源码态整表是普通
-    // CodeMirror 行，任何 padding/margin 都会把行内起点推离正文网格。
     const grid = declarationBlocks(".editor-host .omd-table-src").join("\n")
     expect(grid).not.toMatch(/\b(?:margin|padding)(?:-[a-z-]+)?\s*:/)
-    // border-left 同样占布局：2px 边框会把整张源码网格（连同光标）推到正文右侧
-    // 2px，与"不用 padding"的注释自相矛盾。左边线改用 inset 阴影画，不占布局。
     expect(grid).not.toMatch(/\bborder-left\s*:/)
     expect(grid).toMatch(/\bbox-shadow\s*:\s*inset\s+2px\s+0\s+0\s+var\(--omd-border\)\s*;/)
-    // 等宽 + 关连字：列宽只由字符数决定，光标不会在连字里跳格。
     expect(grid).toMatch(/\bfont-family\s*:\s*var\(--omd-font-family-mono\)\s*;/)
     expect(grid).toMatch(/\bfont-variant-ligatures\s*:\s*none\s*;/)
     expect(grid).toMatch(/\bletter-spacing\s*:\s*0\s*;/)
@@ -70,8 +65,6 @@ describe("block widget layout", () => {
   })
 
   it("keeps the code-block line background on the caret line", () => {
-    // 空行契约（engine blockwidgets.test.ts 同名契约）：Shiki 空行 span 无子
-    // 节点，display:block 高度为 0 —— 必须有 :empty::after 撑行框的规则存在。
     const blank = declarationBlocks(".editor-host .omd-code-lines .line:empty::after").join("\n")
     expect(blank).toMatch(/content\s*:\s*["']\\?200B["']/)
     const active = declarationBlocks(
@@ -81,14 +74,9 @@ describe("block widget layout", () => {
   })
 
   it("keeps the source-mode table grid tint on the caret line without dropping the quote bar", () => {
-    // background 简写连 background-image 一起清空，而引用条只活在那条渐变上
-    //（styles.css 的 .omd-blockquote 规则）。源码态表格行同时带 omd-blockquote
-    // 类，所以这里必须只动 background-color，否则引用内每行的竖条都会断开。
     const src = declarationBlocks(".editor-host .omd-table-src").join("\n")
     expect(src).toMatch(/\bbackground-color\s*:\s*var\(--omd-code-bg\)\s*;/)
     expect(src).not.toMatch(/(?:^|[;{\s])background\s*:/)
-    // highlightActiveLine 的中和规则（0,3,0）盖过 .omd-table-src（0,2,0）；而源码
-    // 态光标必须在表格里，所以缺了这条 0,5,0 规则，光标所在行永远没有网格底。
     const active = declarationBlocks(
       ".editor-host .cm-content .cm-line.omd-table-src.cm-activeLine",
     ).join("\n")
@@ -101,7 +89,6 @@ describe("block widget layout", () => {
     const copy = declarationBlocks(".editor-host .omd-code-copy").join("\n")
     expect(copy).toMatch(/\bopacity\s*:\s*0\s*;/)
     expect(copy).toMatch(/\btransition\s*:[^;]*opacity/)
-    // hover 显现 + 键盘可达；copied 态保持可见（否则 check 图标立即消失）
     expect(declarationBlocks(".editor-host .omd-code-header:hover .omd-code-copy")).toHaveLength(1)
     expect(declarationBlocks(".editor-host .omd-code-copy:focus-visible")).toHaveLength(1)
     const copied = declarationBlocks(".editor-host .omd-code-copy.omd-code-copied").join("\n")
@@ -112,7 +99,6 @@ describe("block widget layout", () => {
     const code = declarationBlocks(".editor-host .omd-code").join("\n")
     expect(code).toMatch(/\bborder-radius\s*:\s*1[0-9]px\s*;/)
     expect(code).toMatch(/\bbox-shadow\s*:/)
-    // 块 widget 铁律：垂直 margin 不进 CM 高度图（阴影/圆角不占布局，安全）
     expect(code).not.toMatch(/\bmargin(?:-top|-bottom)?\s*:/)
     const header = declarationBlocks(".editor-host .omd-code-header").join("\n")
     expect(header).toMatch(/border-radius\s*:\s*1[0-9]px\s+1[0-9]px\s+0\s+0\s*;/)
@@ -128,7 +114,6 @@ describe("block widget layout", () => {
     const num = declarationBlocks(".editor-host .cm-line.omd-codeblock-num").join("\n")
     expect(num).toMatch(/counter-increment:\s*omd-code-line/)
     expect(num).not.toMatch(/\bmargin/)
-    // 渲染态与编辑态几何对齐（消除点击抖动）：字号 0.9em，行高 1.45，padding-left 2.5em
     expect(num).toMatch(/font-size:\s*0\.9em/)
     expect(num).toMatch(/line-height:\s*1\.45/)
     expect(num).toMatch(/padding-left:\s*2\.5em/)
@@ -190,16 +175,23 @@ describe("block widget layout", () => {
     expect(keyframes).not.toMatch(/\bleft\s*:/)
   })
 
-  it("wraps table cells at word boundaries while keeping headers intact and letting links break", () => {
+  it("wraps table cells at word boundaries, styles Typora thin-grid borders, and styles the context menu", () => {
+    const body = declarationBlocks(".editor-host .omd-table .omd-block-body").join("\n")
+    expect(body).toMatch(/\boverflow-x\s*:\s*auto\s*;/)
+    expect(body).not.toMatch(/\bborder\s*:/)
     const cells = declarationBlocks(".editor-host .omd-table th, .editor-host .omd-table td").join("\n")
+    expect(cells).toMatch(/\bborder\s*:\s*1px\s+solid\s+var\(--omd-border\)\s*;/)
     expect(cells).toMatch(/\boverflow-wrap\s*:\s*break-word\s*;/)
     expect(cells).not.toMatch(/\boverflow-wrap\s*:\s*anywhere\b/)
-    expect(declarationBlocks(".editor-host .omd-table th").join("\n")).toMatch(
-      /\bword-break\s*:\s*keep-all\s*;/,
-    )
+    const th = declarationBlocks(".editor-host .omd-table th").join("\n")
+    expect(th).toMatch(/\bword-break\s*:\s*keep-all\s*;/)
+    expect(th).toMatch(/\bborder-bottom-color\s*:\s*var\(--omd-bar\)\s*;/)
+    expect(th).not.toMatch(/\bposition\s*:\s*sticky\b/)
     expect(
       declarationBlocks(".editor-host .omd-table th a, .editor-host .omd-table td a").join("\n"),
     ).toMatch(/\boverflow-wrap\s*:\s*anywhere\s*;/)
+    const menu = declarationBlocks(".editor-host .omd-table-menu").join("\n")
+    expect(menu).toMatch(/\bposition\s*:\s*fixed\s*;/)
   })
 
   it("toggles explicit omd-table-editing and omd-mermaid-has-state-action classes instead of :has()", () => {

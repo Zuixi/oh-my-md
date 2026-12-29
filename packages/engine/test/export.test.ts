@@ -3,8 +3,6 @@ import { exportHtml, exportRichHtml } from "../src/export/html"
 import { EXPORT_BODY_CSS } from "../src/export/styles"
 import { makeState } from "./helpers"
 
-// 一格同时含有 kbd、sub/sup、带 title 的引用式链接/图片与行内代码里的屏蔽管道：
-// 导出与预览都只能丢标记、不能丢任何一个语义容器。
 const COMBO_TABLE = [
   "| cell |",
   "|------|",
@@ -53,9 +51,9 @@ describe("html export", () => {
     expect(html).toContain("<th><strong>a</strong></th>")
     expect(html).toContain('<th><a href="https://e.com">x</a></th>')
     expect(html).toContain("<th><del>del</del></th>")
-    expect(html).toContain("<td><ul><li>one</li></ul></td>")
+    expect(html).toContain("<td>- one</td>")
     expect(html).toContain("<td><code>code</code></td>")
-    expect(html).toContain("<td><blockquote>q</blockquote></td>")
+    expect(html).toContain("<td>&gt; q</td>")
   })
 
   it("resolves inline and reference link/image semantics with titles", () => {
@@ -88,20 +86,17 @@ describe("html export", () => {
   })
 
   it("projects every cell construct through the single cell model", () => {
-    // Plan 01 的对齐表：GFM 管道屏蔽、<br>、列表、图片、行内数学、上下标。
     const doc = [
       "| pipe | break | list | image | math | rise |",
       "|---|---|---|---|---|---|",
-      "| a \\| b | before<br>after | - one | ![alt](x.png) | $x_1$ | H~2~O 2^10^ |",
+      "| a \\| b | before<br>after | 1. one<br>2. `two` | ![alt](x.png) | $x_1$ | H~2~O 2^10^ |",
     ].join("\n")
     const html = exportHtml(makeState(doc))
     expect(html).toContain("<td>a | b</td>")
     expect(html).not.toContain("a \\| b")
     expect(html).toContain("<td>before<br>after</td>")
-    expect(html).toContain("<td><ul><li>one</li></ul></td>")
+    expect(html).toContain("<td>1. one<br>2. <code>two</code></td>")
     expect(html).toContain('<img src="x.png" alt="alt">')
-    // 同步导出没有 KaTeX：cell 数学回退成不带 `$` 标记的 <code>tex</code>
-    // （rich 导出渲染 KaTeX），这是 cell 模型丢失数学 mark 后的既定回退。
     expect(html).toContain("<td><code>x_1</code></td>")
     expect(html).toContain("<sub>2</sub>")
     expect(html).toContain("<sup>10</sup>")
@@ -124,8 +119,6 @@ describe("html export", () => {
     expect(html).not.toContain("![pic][img]")
   })
 
-  // `<kbd>` 是固定 HTML 对（不是通用 HTML 栈）：有效对导出真实 <kbd> 容器，
-  // 带属性/未闭合/跨块的形状退回字面源码，一个字节都不丢。
   it("exports a fixed <kbd> pair as a kbd container", () => {
     const html = exportHtml(makeState("Press <kbd>Ctrl</kbd> now"))
     expect(html).toContain("<p>Press <kbd>Ctrl</kbd> now</p>")

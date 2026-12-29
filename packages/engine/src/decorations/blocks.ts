@@ -11,7 +11,7 @@ import {
 import { CheckboxWidget, BulletWidget, OrderedWidget, HrWidget, FrontMatterWidget } from "./widgets"
 import { blockSelected, type BlockEmbed } from "./blockWidget"
 import { foldFenceMark, styleCodeblockLines, styleFencedCode } from "./fencedCode"
-import { TableWidget, tableDirectEditEnabled } from "./widgets/table"
+import { TableWidget } from "./widgets/table"
 import { createComplexTableWidget } from "./widgets/complexTable"
 import { HtmlImageBlockWidget } from "./widgets/htmlImageBlock"
 import { parseComplexTableBlock } from "../parse/complexTable"
@@ -24,8 +24,6 @@ import { orderedLabel } from "../lists/ordered"
 import { editorReferenceContext } from "../semantic/references"
 
 const MAX_QUOTE_DEPTH = 4
-// Short prefix probes keep unrelated HTML blocks (potentially hundreds of KiB) from being
-// sliced whole when checking for standalone `<img ...>` or `<table>…</table>` projections.
 const HTML_TABLE_PROBE_CHARS = 64
 const HTML_TABLE_PROBE_RE = /^\s*<table[\s>]/i
 const HTML_IMG_PROBE_CHARS = 32
@@ -33,10 +31,6 @@ const HTML_IMG_PROBE_RE = /^\s*<img[\s/>]/i
 
 const BULLET_WIDGET = new BulletWidget()
 
-// Folds a line-leading syntax mark ('[^id]:') plus its trailing space unless the
-// caret is inside the mark itself — same span granularity as the inline reveal
-// (cursorInside), not line-based: editing the definition content keeps the label
-// folded; clicking into the label reveals it for editing.
 function foldLineMark(node: SyntaxNodeRef, state: EditorState, out: DecoSpec[], name: string) {
   const line = state.doc.lineAt(node.from)
   const end = Math.min(node.to + 1, line.to)
@@ -119,9 +113,6 @@ function listDepthLine(cssClass: string, depth: number): Decoration {
   return deco
 }
 
-// Explicit source-mode table: keep editable Markdown source with monospace line
-// styling and header/delimiter markers so pipes stay vertically aligned without
-// folding inline markers inside cells.
 function styleTableSource(
   node: { from: number; to: number },
   state: EditorState,
@@ -159,7 +150,6 @@ function styleBlockquote(
   if (start > end) return
   const depth = Math.min(Math.max(quoteDepth(node.node), 1), MAX_QUOTE_DEPTH)
   const itemDepth = listDepth(node.node)
-  // Monotonic child cursor over sibling nodes avoids O(L * C) repeated child scans.
   let child: SyntaxNode | null = node.node.firstChild
   for (let pos = start; pos <= end; ) {
     const line = state.doc.lineAt(pos)
@@ -192,7 +182,6 @@ function listIndentStart(lineFrom: number, markFrom: number, state: EditorState)
     if (ch !== " " && ch !== "\t") break
     from--
   }
-  // `> ` is owned by QuoteMark; only extra spaces after it are list indent.
   if (from > lineFrom && state.doc.sliceString(from - 1, from) === ">")
     return from + 1
   return from
@@ -211,8 +200,6 @@ function styleListMark(
     deco: listDepthLine("omd-li", depth),
   })
 
-  // 路线 A：列表符与缩进无条件折叠 —— 点击列表文本只定位光标，不闪源码；
-  // 列表增删走 toggleOrderedList / toggleUnorderedList 命令。
   const indentFrom = listIndentStart(line.from, node.from, state)
   if (indentFrom < node.from) {
     out.push({
@@ -285,8 +272,6 @@ export function blockRules(
       return true
     }
     case "Table": {
-      // 光标停在表内仍保持渲染。只有字段记下的那张表，且选区落在其上时才卸成源码行。
-      // 源码态必须跳过子树：否则 inlineRules 会在单元格里折叠 `**` 并加粗。
       if (isTableShownAsSource(state, node.from, node.to)) {
         styleTableSource(node, state, out, clipFrom, clipTo)
         return true
@@ -302,8 +287,6 @@ export function blockRules(
             table,
             blockEmbed(node.node),
             state.facet(imageResolver),
-            state.facet(tableDirectEditEnabled),
-            // 表格 cell 的引用式链接/图片定义在表格外：一份当前 state 的引用上下文。
             editorReferenceContext(state).resolveReference,
           ),
           block: true,
@@ -386,11 +369,8 @@ export function blockRules(
         })
         return true
       }
-      // Only a single-`<table>` envelope can render as a complex table, so the short
-      // prefix gate keeps non-table HTML blocks from being sliced whole.
       const prefix = state.doc.sliceString(node.from, Math.min(node.to, node.from + HTML_TABLE_PROBE_CHARS))
       if (!HTML_TABLE_PROBE_RE.test(prefix)) return false
-      // Selected: keep the source editable, but never build (or discard) a widget for it.
       if (blockSelected(state, node.from, node.to)) {
         if (!parseComplexTableBlock(state.doc.sliceString(node.from, node.to))) return false
         styleLines(state, out, node.from, node.to, "line:omd-table-src", "omd-table-src", clipFrom, clipTo)

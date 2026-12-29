@@ -30,29 +30,16 @@ import { comparablePath, formatOmdAssetQuery, isPassthroughAssetUrl } from "./wo
 import { t } from "./i18n"
 import { convertFileSrc } from "@tauri-apps/api/core"
 
-/**
- * One editor update reported to the host, stamped with the identity the editor was built for.
- * A reset or a reopen creates a new binding, so a stale callback can be recognized instead of
- * writing into whatever document happens to be active when it arrives.
- */
 export interface EditorDocumentUpdate {
   readonly tabId: number
   readonly documentId: number
-  // Spec 05a: omit full `doc` string — flattening the rope per keystroke is
-  // O(doc); App pulls `view.state.doc` on the materializer cadence instead.
   readonly docChanged: boolean
-  /** `changes` (ChangeDesc) maps outline offsets in O(1); `changeSet` (ChangeSet) serializes JSON deltas to the index Worker. */
   readonly changes?: ChangeDesc
   readonly changeSet?: ChangeSet
   readonly pendingNormalization: OrderedListNormalizationNotice | null
 }
 
 export interface CreateEditorOptions {
-  /**
-   * Task 10：doc 直接收 Text（LARGE 档流式打开的 chunk 组装产物）时，
-   * EditorState.create 跳过对整串的 regex 切行；字符串路径（常规读盘、会话恢复
-   * 等无 docText 的调用方）行为不变。
-   */
   doc: string | Text
   tabId: number
   documentId: number
@@ -69,20 +56,12 @@ export interface CreateEditorOptions {
   onOpenExternalHref?: (href: string) => void
   tabSize?: number
   spellcheck?: boolean
-  /** Markdown-aware auto pairing toggles (engine-owned; hot-swapped per view). */
   autoPair?: AutoPairOptions
-  /** Spec 05b HUGE 档：只读（仍挂 Markdown 语言与实时预览，渐进渲染兜底大文档）。 */
   readOnly?: boolean
-  /** Construct already in Source (no live decorations at create time). */
   defaultLivePreview?: boolean
-  /** Notified when the live/source mode flips, so the host can mirror it. */
   onModeChange?: (isLive: boolean) => void
-  /** Notified on every update with a lightweight cursor/mode snapshot. */
   onStatusChange?: (status: EditorStatus) => void
-  /** Per-editor performance policy (`null` or omitted falls back to legacy globals). */
   performancePolicy?: EditorPerformancePolicy | null
-  experimentalTableDirectEdit?: boolean
-  /** Invoked when the user clicks a rendered image or Mermaid diagram to inspect/zoom. */
   onInspectMedia?: MediaInspectHandler
   getDocumentIndexSnapshot?: () => DocumentIndexSnapshot | null
   mapDocumentIndexPosition?: (pos: number) => number | null
@@ -268,7 +247,6 @@ export function setEditorTabSize(view: EditorView, tabSize: number): void {
   view.dispatch({ effects: tabSizeCompartment.reconfigure(EditorState.tabSize.of(tabSize)) })
 }
 
-/** Hot-applies the engine's auto pair toggles to a mounted view (settings modal). */
 export function setEditorAutoPair(view: EditorView, options: AutoPairOptions): void {
   view.dispatch({ effects: setAutoPair(options) })
 }
@@ -279,10 +257,6 @@ export interface EditorSettingsUpdate {
   readonly tabSize?: number
 }
 
-/**
- * Coalesces changed editor settings (`spellcheck`, `autoPair`, `tabSize`)
- * into a single CodeMirror reconfiguration transaction (`0` dispatches when empty).
- */
 export function applyEditorSettings(
   view: EditorView,
   update: EditorSettingsUpdate,
@@ -380,10 +354,26 @@ function createEditorState(
               : t("mermaid.errorLine", { line })
           ),
         }),
+        tableLabels: () => ({
+          ariaLabel: t("table.menu.aria"),
+          insertRowAbove: t("table.menu.insertRowAbove"),
+          insertRowBelow: t("table.menu.insertRowBelow"),
+          insertColumnLeft: t("table.menu.insertColumnLeft"),
+          insertColumnRight: t("table.menu.insertColumnRight"),
+          alignment: t("table.menu.alignment"),
+          alignLeft: t("table.menu.alignLeft"),
+          alignCenter: t("table.menu.alignCenter"),
+          alignRight: t("table.menu.alignRight"),
+          deleteRow: t("table.menu.deleteRow"),
+          deleteColumn: t("table.menu.deleteColumn"),
+          deleteTable: t("table.menu.deleteTable"),
+          clearCell: t("table.menu.clearCell"),
+          viewSource: t("table.menu.viewSource"),
+          exitSource: t("table.menu.exitSource"),
+        }),
         defaultLivePreview: options.defaultLivePreview,
         autoPair: options.autoPair,
         performancePolicy: options.performancePolicy,
-        experimentalTableDirectEdit: options.experimentalTableDirectEdit,
         onInspectMedia: options.onInspectMedia,
       }),
       assetImageErrorExtension(options.getDocPath, options.onAssetImageError),
@@ -395,9 +385,6 @@ function createEditorState(
       }),
       typewriterExtension(),
       EditorView.updateListener.of((update) => {
-        // Order matters: `reportEditorUpdate` forwards `update.changes` to debounced
-        // consumers (outline) before `reportStatus` publishes the new `head`, so
-        // current-section lookup compares against offsets in the same coordinate space.
         reportEditorUpdate(options, update)
         const modeChanged = reportModeChange(options, update)
         if (update.docChanged || update.selectionSet || modeChanged) {
@@ -409,8 +396,6 @@ function createEditorState(
         "& > .cm-scroller": { overflow: "auto", lineHeight: "1.7" },
         "& > .cm-scroller > .cm-content": {
           padding: `16px ${CONTENT_INLINE_PAD_PX}px max(16px, 50vh)`,
-          // CodeMirror's base theme sets `box-sizing: border-box` on `.cm-content`,
-          // so add both inline paddings to keep the text box at `--omd-content-width`.
           maxWidth: `min(100%, calc(var(--omd-content-width, ${CONTENT_MEASURE}) + ${CONTENT_INLINE_PAD_PX * 2}px))`,
           margin: "0 auto",
         },
@@ -432,13 +417,10 @@ export function createEditor(
   return view
 }
 
-/** The status snapshot type lives in `editorStatus.ts` with its equality; re-exported
- * here because the editor is where hosts pick it up (`CreateEditorOptions.onStatusChange`). */
 export type { EditorStatus }
 
 const NO_STATUS: EditorStatus = { cursor: "1:1", head: 0, mode: "live" }
 
-/** Chrome values read back from a view; test doubles are tolerated as "no status yet". */
 export function editorStatus(view: EditorView | null): EditorStatus {
   if (!view) return NO_STATUS
   try {

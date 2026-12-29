@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { cellEdgeOffsetAt, spanOffsetAtPoint } from "../src/decorations/widgets/tableCellHit"
-import { focusEditableCell, mountEditableCell, renderEditableCell } from "../src/decorations/widgets/tableCellEdit"
+import { focusEditableCell, mountEditableCell } from "../src/decorations/widgets/tableCellEdit"
+import { renderEditableCell } from "../src/decorations/widgets/tableCellProjection"
 
-// Layout is faked: happy-dom has none. Each projected span is a 10px-wide box per character
-// on one 20px line starting at x=100, which is enough to pin the edge-snapping contract.
 function mount(source: string): HTMLElement {
   const root = document.createElement("div")
   document.body.appendChild(root)
@@ -63,7 +62,6 @@ describe("cellEdgeOffsetAt", () => {
   it("lands at the end when pressing below the last line (e.g. empty line after trailing <br>)", () => {
     const source = "hello<br>"
     const root = mount(source)
-    // Even with clientX near the left edge of line 1, clientY is below line 1's bottom (y=20).
     expect(cellEdgeOffsetAt(root, 102, 30, source)).toBe(source.length)
     root.remove()
   })
@@ -80,10 +78,8 @@ describe("cellEdgeOffsetAt", () => {
     document.body.appendChild(root)
     renderEditableCell(root, source, -1)
     const span = root.querySelector<HTMLElement>("[data-from]")!
-    // Union rect spans full width x=100..250, y=0..40; line 2 only reaches x=140.
     span.getBoundingClientRect = () => new DOMRect(100, 0, 150, 40)
     span.getClientRects = () => [new DOMRect(100, 0, 150, 20), new DOMRect(100, 20, 40, 20)] as unknown as DOMRectList
-    // Press on line 2 to the right of line 2's text (x=180, y=30): still inside union rect, past line 2!
     expect(cellEdgeOffsetAt(root, 180, 30, source)).toBe(source.length)
     root.remove()
   })
@@ -100,7 +96,6 @@ describe("spanOffsetAtPoint", () => {
     const original = doc.caretPositionFromPoint
     doc.caretPositionFromPoint = () => ({ offsetNode: span.firstChild!, offset: 3, getClientRect: () => null })
     try {
-      // Even though x is near the left edge of the box (ratio ~0.15), native caret returns offset 3.
       span.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20)
       expect(spanOffsetAtPoint(span, 10, 16, 15, 10)).toBe(13)
     } finally {
@@ -125,7 +120,6 @@ describe("focusEditableCell trailing-space press", () => {
       const from = Number(this.dataset.from)
       return new DOMRect(100 + from * 10, 0, (this.textContent ?? "").length * 10, 20)
     }
-    // The press lands on the projection container itself, not on a glyph span.
     document.elementFromPoint = () => projection
     try {
       focusEditableCell(projection, cell, input, clientX, 10)

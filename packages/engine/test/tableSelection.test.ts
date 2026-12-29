@@ -17,7 +17,6 @@ import { tableAt } from "../src/tables/navigate"
 
 const TABLE = "| **A** | B |\n| --- | --- |\n| 1 | 2 |"
 
-/** Visible text as the shared cell projection produces it (no layout needed). */
 function projected(source: string): string {
   const root = document.createElement("div")
   renderTableCellContent(root, source)
@@ -34,8 +33,6 @@ const fromTable = (row: number, column: number) => ({
 })
 
 describe("cellVisibleSourceOffset", () => {
-  // Rendered text folds Markdown, so a rendered press can only map onto the source bytes
-  // that produced the glyph under the pointer. These are the real boundaries it must pick.
   const cases: {
     readonly name: string
     readonly source: string
@@ -48,8 +45,6 @@ describe("cellVisibleSourceOffset", () => {
       expected: [[0, 2], [1, 3], [4, 6]],
     },
     {
-      // The closing backtick sits between the rendered `code` and the following space, so
-      // every boundary past the code span lands one byte later than the visible column.
       name: "inline code",
       source: "use `code` here",
       expected: [[0, 0], [4, 4], [8, 9], [11, 13]],
@@ -80,8 +75,6 @@ describe("cellVisibleSourceOffset", () => {
       expected: [[0, 0]],
     },
     {
-      // The emoji resolves to a code point the source never spells: the shortcode is skipped
-      // instead of ending the alignment, so a drag past it still copies real source bytes.
       name: "emoji shortcode the source cannot spell",
       source: ":smile: x",
       expected: [[0, 7], [2, 7], [3, 8], [4, 9]],
@@ -99,8 +92,6 @@ describe("cellVisibleSourceOffset", () => {
   }
 
   it("never invents offsets past the source it could align", () => {
-    // Visible text the source cannot fully match (projection-only glyphs) stops at the last
-    // real boundary instead of guessing an in-range index.
     expect(cellVisibleSourceOffset("**bo", "bold", 4)).toBe(4)
     expect(cellVisibleSourceOffset("", "bold", 2)).toBe(0)
     expect(cellVisibleSourceOffset("**bold**", "bold", 99)).toBe(6)
@@ -138,7 +129,6 @@ describe("renderedCellSourceOffset", () => {
     const text = cell.firstChild?.firstChild
     if (!text || text.nodeType !== Node.TEXT_NODE) throw new Error("expected the projected text node")
     stubCaret(text, 2)
-    // Visible offset 2 ends the "bo" run, i.e. source index 4 inside `**bold**`.
     expect(renderedCellSourceOffset({ ...fromTable(1, 0), source: "**bold**" }, cell, 0, 0)).toBe(4)
   })
 
@@ -153,7 +143,6 @@ describe("renderedCellSourceOffset", () => {
   })
 })
 
-/** The widget renders its table asynchronously (see BlockWidget.renderInto). */
 async function renderedCell(view: EditorView, selector: string): Promise<HTMLElement> {
   for (let attempt = 0; attempt < 200; attempt++) {
     const hit = view.dom.querySelector<HTMLElement>(selector)
@@ -170,7 +159,7 @@ function mount(doc: string, extensions: readonly Extension[] = []) {
     state: EditorState.create({
       doc,
       selection: { anchor: 0 },
-      extensions: [editorExtensions({ experimentalTableDirectEdit: true }), ...extensions],
+      extensions: [editorExtensions(), ...extensions],
     }),
     parent,
   })
@@ -202,7 +191,6 @@ describe("table pointer gestures", () => {
     expect(input).not.toBeNull()
     expect(getTableEditSession(view.state)).not.toBeNull()
     release()
-    // Released gestures are gone: a late move cannot rewrite the selection behind the input.
     move(400, 400)
     expect(view.dom.querySelector(".omd-table-cell-input")).toBe(input)
     expect(view.state.selection.main.empty).toBe(true)
@@ -218,18 +206,14 @@ describe("table pointer gestures", () => {
     press(cell, 10, 10)
     expect(view.dom.querySelector(".omd-table-cell-input")).toBeNull()
     expect(getTableEditSession(view.state)).toBeNull()
-    // A read-only press alone stays a click, so the gesture has to travel past the drift
-    // threshold before it commits the cell's source anchor.
     move(10 + TABLE_POINTER_DRIFT_PX + 1, 10)
     release()
     const anchor = view.state.selection.main.anchor
     const headerCell = table.data.header.cells[0]
     if (!headerCell) throw new Error("expected a header cell")
-    // No layout in this DOM: the anchor is still a real source boundary of the pressed cell.
     expect(anchor).toBeGreaterThanOrEqual(table.from + headerCell.from)
     expect(anchor).toBeLessThanOrEqual(table.from + headerCell.to)
     expect(view.state.doc.toString()).toBe(TABLE)
-    // Selection stays on the rendered table without flipping into Markdown source rows.
     expect(view.dom.querySelector(".omd-table-src")).toBeNull()
     expect(view.dom.querySelector(".omd-table table")).not.toBeNull()
     cleanup()
@@ -315,9 +299,6 @@ describe("table pointer gestures", () => {
 
 
 describe("cellVisibleSourceOffset markup shadowing", () => {
-  // red-before-fix: the per-glyph `indexOf` search matched the visible letters inside the
-  // entity name, so pressing at the start of `…hello` anchored on source index 1 and a drag
-  // to the cell end copied `hellip;hello` instead of the text the user saw.
   it("maps text after an entity onto the literal text, not the entity name", () => {
     const source = "&hellip;hello"
     const text = projected(source)
@@ -331,7 +312,6 @@ describe("cellVisibleSourceOffset markup shadowing", () => {
   it("maps text after an emoji shortcode onto the literal text", () => {
     const source = ":smile:smile"
     const text = projected(source)
-    // The shortcode renders as one non-BMP glyph: two UTF-16 columns before the word.
     expect(text.length).toBe(7)
     const mapped = [...Array(text.length + 1).keys()]
       .map(index => cellVisibleSourceOffset(source, text, index))
@@ -340,7 +320,6 @@ describe("cellVisibleSourceOffset markup shadowing", () => {
   })
 
   it("still anchors a literal entity glyph on its own byte", () => {
-    // `&` is what `&amp;` renders: the entity start is a real visible glyph boundary.
     expect(cellVisibleSourceOffset("x &amp; y", "x & y", 2)).toBe(2)
     expect(cellVisibleSourceOffset("x &amp; y", "x & y", 3)).toBe(3)
   })
@@ -371,7 +350,6 @@ describe("cellVisibleSelectionRuns", () => {
     const emojiVisible = projected(emojiSource)
     expect(cellVisibleSelectionRuns(emojiSource, emojiVisible, 0, emojiSource.length))
       .toEqual([{ start: 0, end: emojiVisible.length }])
-    // Starting right after `&hellip;` selects only `hello`, not the leading ellipsis.
     const entitySource = "&hellip;hello"
     const entityVisible = projected(entitySource)
     expect(cellVisibleSelectionRuns(entitySource, entityVisible, 8, entitySource.length))
