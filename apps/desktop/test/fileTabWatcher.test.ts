@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import type { DiskSnapshot, ExpectedDocumentVersion } from "../src/desktopServices"
-import { beginSave, initialSaveState, type SaveStateByTab } from "../src/documentSaveState"
+import { applyDivergence, beginSave, initialSaveState, type SaveStateByTab } from "../src/documentSaveState"
 import { createFileTabWatcher } from "../src/fileTabWatcher"
 import { createFileSession, markSaved, type EditorSession } from "../src/session"
 import { createWorkspace, type Workspace } from "../src/workspace"
@@ -28,6 +28,7 @@ function makeWatcherFixture(paths: readonly string[]) {
   })
   const logReadFailed = vi.fn()
   const logReadRecovered = vi.fn()
+  const reconcile = vi.fn()
   const readDocumentVersion = vi.fn<(path: string) => Promise<ExpectedDocumentVersion>>(
     async path => ({ kind: "existing", version: versionFor(path, "baseline") }),
   )
@@ -47,6 +48,7 @@ function makeWatcherFixture(paths: readonly string[]) {
     setSaveStates,
     readDocumentVersion,
     readDocument,
+    reconcile,
     logReadFailed,
     logReadRecovered,
   })
@@ -62,13 +64,14 @@ function makeWatcherFixture(paths: readonly string[]) {
     setSaveStates,
     readDocumentVersion,
     readDocument,
+    reconcile,
     logReadFailed,
     logReadRecovered,
   }
 }
 
 describe("createFileTabWatcher", () => {
-  it("probes open tabs concurrently and batches divergence into one setSaveStates pass", async () => {
+  it("probes open tabs concurrently and reconciles only the changed ones", async () => {
     const fx = makeWatcherFixture(["/notes/1.md", "/notes/2.md", "/notes/3.md"])
     const gates = new Map<string, ReturnType<typeof deferred<ExpectedDocumentVersion>>>()
     fx.readDocumentVersion.mockImplementation(path => {
@@ -78,7 +81,6 @@ describe("createFileTabWatcher", () => {
     })
 
     const polling = fx.poll()
-    // All 3 version probes must start before any single probe resolves.
     await Promise.resolve()
     expect(fx.readDocumentVersion).toHaveBeenCalledTimes(3)
     expect(gates.size).toBe(3)
@@ -88,10 +90,9 @@ describe("createFileTabWatcher", () => {
     gates.get("/notes/3.md")!.resolve({ kind: "existing", version: versionFor("/notes/3.md", "external") })
     await polling
 
-    expect(fx.setSaveStates).toHaveBeenCalledTimes(1)
-    expect(fx.getStates()[1]?.divergence.kind).toBe("externalChanged")
-    expect(fx.getStates()[2]?.divergence.kind).toBe("none")
-    expect(fx.getStates()[3]?.divergence.kind).toBe("externalChanged")
+    expect(fx.setSaveStates).not.toHaveBeenCalled()
+    expect(fx.reconcile.mock.calls.map(([tabId]) => tabId)).toEqual([1, 3])
+    expect(fx.reconcile).toHaveBeenCalledWith(1, expect.objectContaining({ contents: "external" }))
   })
 
   it("rejects stale observations when ioGeneration changes mid-probe", async () => {
@@ -106,7 +107,6 @@ describe("createFileTabWatcher", () => {
     const polling = fx.poll()
     await Promise.resolve()
 
-    // Tab 1 starts a save while probes are in flight, advancing ioGeneration.
     fx.setStates({
       ...fx.getStates(),
       1: beginSave(fx.getStates()[1]!, 1, "baseline"),
@@ -117,8 +117,7 @@ describe("createFileTabWatcher", () => {
     await polling
 
     expect(fx.readDocument).not.toHaveBeenCalledWith("/notes/1.md")
-    expect(fx.getStates()[1]?.divergence.kind).toBe("none")
-    expect(fx.getStates()[2]?.divergence.kind).toBe("externalChanged")
+    expect(fx.reconcile.mock.calls.map(([tabId]) => tabId)).toEqual([2])
   })
 
   it("rejects stale results when documentKey changes during content read", async () => {
@@ -137,7 +136,6 @@ describe("createFileTabWatcher", () => {
     const polling = fx.poll()
     await vi.waitFor(() => expect(contentGates.size).toBe(2))
 
-    // Replace tab 1 with a new documentId (e.g., reload) while readDocument is in flight.
     const replaced = {
       ...markSaved(fx.tabs[0]!, "/notes/1.md", "reloaded", versionFor("/notes/1.md", "reloaded")),
       documentId: fx.tabs[0]!.documentId + 1,
@@ -161,8 +159,7 @@ describe("createFileTabWatcher", () => {
     })
     await polling
 
-    expect(fx.getStates()[1]?.divergence.kind).toBe("none")
-    expect(fx.getStates()[2]?.divergence.kind).toBe("externalChanged")
+    expect(fx.reconcile.mock.calls.map(([tabId]) => tabId)).toEqual([2])
     expect(fx.logReadRecovered).not.toHaveBeenCalledWith(fx.tabs[0])
   })
 
@@ -177,12 +174,21 @@ describe("createFileTabWatcher", () => {
 
     expect(fx.logReadFailed).toHaveBeenCalledTimes(1)
     expect(fx.getStates()[1]?.divergence.kind).toBe("none")
-    expect(fx.getStates()[2]?.divergence.kind).toBe("externalChanged")
-    expect(fx.getStates()[3]?.divergence.kind).toBe("externalChanged")
-    expect(fx.setSaveStates).toHaveBeenCalledTimes(1)
+    expect(fx.reconcile.mock.calls.map(([tabId]) => tabId)).toEqual([2, 3])
   })
 
-  it("classifies edits made while a slow sibling tab probes as contentConflict with the latest localSnapshot", async () => {
+  it("marks a deleted file with the latest local text", async () => {
+    const fx = makeWatcherFixture(["/notes/1.md"])
+    fx.readDocumentVersion.mockImplementation(async () => ({ kind: "missing" }))
+    fx.setContents(1, "unsaved")
+
+    await fx.poll()
+
+    expect(fx.getStates()[1]?.divergence).toEqual({ kind: "deletedExternally", localSnapshot: "unsaved" })
+    expect(fx.reconcile).not.toHaveBeenCalled()
+  })
+
+  it("reconciles only after the whole round finished, so late local edits are seen", async () => {
     const fx = makeWatcherFixture(["/notes/fast.md", "/notes/slow.md"])
     fx.readDocumentVersion.mockImplementation(async path => ({
       kind: "existing",
@@ -201,9 +207,8 @@ describe("createFileTabWatcher", () => {
 
     const polling = fx.poll()
     await vi.waitFor(() => expect(fx.readDocument).toHaveBeenCalledWith("/notes/slow.md"))
-    // fast.md already finished readDocument while clean, and now the user edits it
-    // before slow.md resolves.
     fx.setContents(1, "user edit in flight")
+    expect(fx.reconcile).not.toHaveBeenCalled()
 
     slowGate.resolve({
       kind: "existing",
@@ -213,10 +218,48 @@ describe("createFileTabWatcher", () => {
     })
     await polling
 
-    const fastDivergence = fx.getStates()[1]?.divergence
-    expect(fastDivergence?.kind).toBe("contentConflict")
-    if (fastDivergence?.kind === "contentConflict") {
-      expect(fastDivergence.localSnapshot).toBe("user edit in flight")
-    }
+    expect(fx.reconcile.mock.calls.map(([tabId]) => tabId)).toEqual([1, 2])
+  })
+
+  it("clears divergence automatically when disk reverts to the baseline fingerprint", async () => {
+    const fx = makeWatcherFixture(["/notes/1.md"])
+    fx.setStates({
+      1: applyDivergence(initialSaveState(), {
+        kind: "contentConflict",
+        localSnapshot: "mine",
+        disk: {
+          requestedPath: "/notes/1.md",
+          contents: "external",
+          version: versionFor("/notes/1.md", "external"),
+        },
+      }),
+    })
+
+    await fx.poll()
+
+    expect(fx.getStates()[1]?.divergence.kind).toBe("none")
+    expect(fx.readDocument).not.toHaveBeenCalled()
+  })
+
+  it("reuses the cached conflict disk snapshot without re-reading disk when the fingerprint is unchanged", async () => {
+    const fx = makeWatcherFixture(["/notes/1.md"])
+    const externalVer = versionFor("/notes/1.md", "external")
+    fx.setStates({
+      1: applyDivergence(initialSaveState(), {
+        kind: "contentConflict",
+        localSnapshot: "mine",
+        disk: {
+          requestedPath: "/notes/1.md",
+          contents: "external",
+          version: externalVer,
+        },
+      }),
+    })
+    fx.readDocumentVersion.mockResolvedValue({ kind: "existing", version: externalVer })
+
+    await fx.poll()
+
+    expect(fx.readDocument).not.toHaveBeenCalled()
+    expect(fx.reconcile).toHaveBeenCalledWith(1, expect.objectContaining({ contents: "external" }))
   })
 })

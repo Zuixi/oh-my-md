@@ -16,15 +16,10 @@ function makeHost(write?: RecoveryHost["write"]) {
   return { host, reportError }
 }
 
-/** 防抖节奏：save 后推进到 trailing 边缘，等待挂起写真正执行。 */
 async function settle() {
   await vi.advanceTimersByTimeAsync(RECOVERY_DEBOUNCE_MS)
 }
 
-/**
- * 一次中断只留一条 `error` 记录：返回它的消息，供测试断言 tab 身份字段。
- * 连续失败只累计计数，不再逐次打印。
- */
 async function loggedFailure(draft: RecoveryDraft): Promise<string> {
   const logged = vi.mocked(useSpyLogger().error)
   const { host } = makeHost(vi.fn().mockRejectedValue(new Error("disk full")))
@@ -52,7 +47,6 @@ describe("recovery writer", () => {
     const logged = vi.mocked(useSpyLogger().error)
     const { host, reportError } = makeHost(vi.fn().mockRejectedValue(new Error("disk full")))
     const writer = createRecoveryWriter()
-    // `/notes/1.md` — a tab with a path, so `path=` already identifies it.
     const named = draftFor(1)
 
     await writer.save(named, host)
@@ -64,23 +58,16 @@ describe("recovery writer", () => {
 
     expect(reportError).toHaveBeenCalledOnce()
     expect(reportError).toHaveBeenCalledWith(`${t("error.recoveryWriteFailed")}: disk full`)
-    // One record for the outage. Repeated failures of the same broken
-    // directory used to write a line per keystroke.
     expect(logged).toHaveBeenCalledOnce()
     const [target, message] = logged.mock.calls[0]
     expect(target).toBe("recovery")
     expect(message).toBe(`${t("error.recoveryWriteFailed")}: disk full path=/notes/1.md`)
-    // `path=` already identifies a named tab; the derived key would only add
-    // an opaque duplicate. So the record must carry no key, in any form; a
-    // regression that re-adds it fails here.
     expect(message).not.toContain("key=")
     expect(message).not.toContain(named.key)
   })
 
   it("keeps the key for an untitled tab, whose only identity is the key", async () => {
     vi.useFakeTimers()
-    // `draft.path` is null for an untitled tab, whose generated `recoveryKey`
-    // is its only identity; a path-only record would leave it anonymous.
     const message = await loggedFailure({
       tabId: 7,
       key: "untitled_7",
@@ -106,7 +93,6 @@ describe("recovery writer", () => {
     const { host, reportError } = makeHost(write)
     const writer = createRecoveryWriter()
 
-    // 内容逐次变化：去重不介入，专测「失败→成功→再失败」的上报重武装。
     await writer.save(draftFor(1, "a"), host)
     await settle()
     await writer.save(draftFor(1, "b"), host)
@@ -118,8 +104,6 @@ describe("recovery writer", () => {
       [`${t("error.recoveryWriteFailed")}: first outage`],
       [`${t("error.recoveryWriteFailed")}: second outage`],
     ])
-    // One record per outage, and the success that ended the first one says how
-    // many failed writes it covered.
     expect(logged).toHaveBeenCalledTimes(2)
     expect(logged.mock.calls[0][1]).toContain("first outage")
     expect(logged.mock.calls[1][1]).toContain("second outage")
@@ -172,7 +156,7 @@ describe("recovery writer", () => {
     expect(write).not.toHaveBeenCalled()
     await settle()
     expect(write).toHaveBeenCalledTimes(1)
-    expect(write).toHaveBeenCalledWith("notes_1_md", "/notes/1.md", "three")
+    expect(write).toHaveBeenCalledWith("notes_1_md", "/notes/1.md", "three", null)
   })
 
   it("serializes a tab's writes so a slow stale write cannot land last", async () => {
@@ -189,8 +173,6 @@ describe("recovery writer", () => {
     await settle()
     expect(write).toHaveBeenCalledTimes(1)
 
-    // 第二次编辑的 trailing 到点时，第一次写还挂在慢盘 IPC 上：新草稿必须
-    // 排队等它落定，而不是并发下发 —— 否则旧内容可能最后落盘，磁盘草稿倒退。
     await writer.save(draftFor(1, "fresh"), host)
     await settle()
     expect(write).toHaveBeenCalledTimes(1)
@@ -198,7 +180,7 @@ describe("recovery writer", () => {
     resolvers[0]!()
     await vi.advanceTimersByTimeAsync(0)
     expect(write).toHaveBeenCalledTimes(2)
-    expect(write.mock.calls[1]).toEqual(["notes_1_md", "/notes/1.md", "fresh"])
+    expect(write.mock.calls[1]).toEqual(["notes_1_md", "/notes/1.md", "fresh", null])
   })
 
   it("skips the write when contents are unchanged since the last write", async () => {
@@ -246,9 +228,23 @@ describe("recovery writer", () => {
     await writer.save(draftFor(1, "same"), host)
     await writer.save(draftFor(2, "same"), host)
     await settle()
-    // Tab 1 was cleared so it writes again; tab 2 remains deduped.
     expect(write).toHaveBeenCalledTimes(3)
-    expect(write).toHaveBeenLastCalledWith("notes_1_md", "/notes/1.md", "same")
+    expect(write).toHaveBeenLastCalledWith("notes_1_md", "/notes/1.md", "same", null)
+  })
+
+  it("writes unchanged contents again when a tab's baseFingerprint changes", async () => {
+    vi.useFakeTimers()
+    const write = vi.fn(async () => undefined)
+    const writer = createRecoveryWriter()
+    const { host } = makeHost(write)
+    await writer.save({ ...draftFor(1, "dirty"), baseFingerprint: "fp-1" }, host)
+    await settle()
+
+    await writer.save({ ...draftFor(1, "dirty"), baseFingerprint: "fp-2" }, host)
+    await settle()
+
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(write).toHaveBeenLastCalledWith("notes_1_md", "/notes/1.md", "dirty", "fp-2")
   })
 
   it("writes unchanged contents again when a tab's recovery key changes", async () => {
@@ -262,7 +258,7 @@ describe("recovery writer", () => {
     await writer.save({ tabId: 1, key: "renamed", path: "/notes/renamed.md", contents: "dirty" }, host)
     await settle()
 
-    expect(write).toHaveBeenLastCalledWith("renamed", "/notes/renamed.md", "dirty")
+    expect(write).toHaveBeenLastCalledWith("renamed", "/notes/renamed.md", "dirty", null)
     expect(write).toHaveBeenCalledTimes(2)
   })
 
@@ -288,7 +284,7 @@ describe("recovery writer", () => {
     const { host } = makeHost(write)
     writer.save(draftFor(1, "x"), host)
     await settle()
-    expect(write).toHaveBeenCalledWith("notes_1_md", "/notes/1.md", "x")
+    expect(write).toHaveBeenCalledWith("notes_1_md", "/notes/1.md", "x", null)
     writer.save(draftFor(2, "y"), host)
     writer.forget(2)
     await settle()
@@ -309,7 +305,6 @@ describe("recovery writer forget", () => {
     await settle()
     expect(write).toHaveBeenCalledOnce()
 
-    // Closing the tab must not delete the record while this IPC may still land.
     let forgotten = false
     const forgetting = writer.forget(1).then(() => { forgotten = true })
     await vi.advanceTimersByTimeAsync(0)
@@ -319,8 +314,6 @@ describe("recovery writer forget", () => {
     await forgetting
     expect(forgotten).toBe(true)
 
-    // The late success must not become the dedupe baseline: a recycled id with
-    // the same draft still writes (its record was deleted after the close).
     await writer.save(draft, host)
     await settle()
     expect(write).toHaveBeenCalledTimes(2)
@@ -341,13 +334,10 @@ describe("recovery writer forget", () => {
     fail(new Error("disk full"))
     await forgetting
 
-    // The tab is gone; a modal alert about its draft would be meaningless.
     expect(reportError).not.toHaveBeenCalled()
   })
 })
 
-// 持续失败只能留一条记录，但恢复那一行必须说清中断持续了多久：用户交上来的
-// 诊断包要能回答"草稿这段时间到底有没有被保护"。
 describe("recovery outage accounting", () => {
   it("reports the suppressed count when the outage ends", async () => {
     vi.useFakeTimers()
@@ -369,8 +359,6 @@ describe("recovery outage accounting", () => {
     expect(vi.mocked(spy.error)).toHaveBeenCalledOnce()
     const recovery = vi.mocked(spy.info).mock.calls[0]
     expect(recovery[0]).toBe("recovery")
-    // Three writes failed (a, b, c) and the fourth succeeded: the count is the
-    // number of writes that went unprotected, not the number of attempts.
     expect(recovery[1]).toContain("recovered after 3 failed write(s)")
   })
 })

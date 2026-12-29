@@ -1,4 +1,5 @@
 import { ChevronRight, Settings } from "lucide-react"
+import type { ReactNode } from "react"
 import { useT, type Translator } from "./i18n"
 import { useEditorStatus, type EditorStatusStore } from "./editorStatusStore"
 import { shortcutFor } from "./shortcuts"
@@ -80,6 +81,7 @@ export function StatusBar(props: {
   updateState?: UpdateState
   updateBannerHidden?: boolean
   onRevealUpdateBanner?: () => void
+  mergeReview?: ReactNode
 }) {
   const t = useT()
   const trimmedWorkspace = props.workspace
@@ -148,6 +150,7 @@ export function StatusBar(props: {
         {props.saveStatus !== "idle"
           ? <span className="statusbar-save-status">{saveStatusDisplay(props.saveStatus, t)}</span>
           : null}
+        {props.mergeReview}
         {props.stats
           ? <span>{t("statusbar.wordsChars", { words: props.stats.words, chars: props.stats.chars })}</span>
           : props.onRequestStats

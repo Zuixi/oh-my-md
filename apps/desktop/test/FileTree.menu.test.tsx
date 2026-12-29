@@ -83,8 +83,6 @@ describe("FileTree sidebar menu", () => {
     await openTreeMenu("doc.md")
     fireEvent.click(screen.getByRole("menuitem", { name: "New File" }))
     const input = screen.getByRole<HTMLInputElement>("textbox", { name: "New file name" })
-    // The placeholder appears immediately; the listing-based suggestion
-    // replaces it asynchronously and must win while the draft is untouched.
     await waitFor(() => expect(input.value).toBe("untitled-2.md"))
     fireEvent.keyDown(input, { key: "Enter" })
 
@@ -344,7 +342,7 @@ describe("FileTree sidebar menu", () => {
       recoveryKey(createFileSession(1, `${to}\\doc.md`, "saved", {
         resolvedPath: `${to}\\doc.md`, fingerprint: "v1:aa",
       })),
-      `${to}\\doc.md`, "latest edit",
+      `${to}\\doc.md`, "latest edit", expect.any(String),
     ))
     expect(screen.getByText("doc.md", { selector: ".filetree-name" })).toBeTruthy()
   })
@@ -431,12 +429,9 @@ describe("FileTree sidebar menu", () => {
   })
 
   it("sees edits made inside the materialization window when dirty-checking a delete", async () => {
-    // Spec 05a 回归护栏：docsRef 滞后 250ms（物化节奏），删除前的脏检查必须先 flush，
-    // 否则窗口内的编辑被判定为"未修改"→ 跳过确认 → 删文件丢内容。
     const harness = makeAppHarness()
     const entries = [{ name: "doc.md", path: "/notes/doc.md", is_dir: false }]
     harness.services.listDir = vi.fn(async () => entries)
-    // confirmClose 返回 false：只要脏检查看到编辑，删除就应被拦下。
     vi.mocked(harness.services.confirmClose).mockReturnValue(false)
 
     harness.renderApp({ docMaterializeMs: 250 })
@@ -451,8 +446,6 @@ describe("FileTree sidebar menu", () => {
   })
 
   it("abandons an in-flight open when the file is deleted before the open lands", async () => {
-    // 新建→立刻删除的竞态：openPath 停在 allowDocumentAssets 时删除完成，
-    // 放行后 openPath 必须自检作废登记并放弃 —— 不加 tab、不报错。
     const harness = makeAppHarness()
     let entries = [
       { name: "doc.md", path: "/notes/doc.md", is_dir: false },
@@ -502,8 +495,6 @@ describe("FileTree sidebar menu", () => {
   })
 
   it("closes a tab that lands inside the delete await window", async () => {
-    // 竞态的另一侧：tab 在 await deletePath 让出的窗口内才落地，删除完成后的
-    // 重查必须把它关掉（旧实现在 confirm 前快照 openTab，会漏掉）。
     const harness = makeAppHarness()
     let entries = [
       { name: "doc.md", path: "/notes/doc.md", is_dir: false },
@@ -539,7 +530,6 @@ describe("FileTree sidebar menu", () => {
     fireEvent.keyDown(input, { key: "Enter" })
     await waitFor(() => expect(screen.getByText("untitled-2.md", { selector: ".filetree-name" })).toBeTruthy())
 
-    // Delete begins (parked on deleteHeld), then the in-flight open lands inside the window.
     await openTreeMenu("untitled-2.md")
     fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }))
     await waitFor(() => expect(harness.services.deletePath).toHaveBeenCalledWith("/notes/untitled-2.md"))
@@ -553,8 +543,6 @@ describe("FileTree sidebar menu", () => {
   })
 
   it("opens a re-created file of the same name after a delete with no open in flight", async () => {
-    // 回归护栏：作废登记必须只针对在途打开 —— 无条件登记会把同名重建文件
-    // （自动命名会复用 untitled.md）的首个打开静默吞掉。
     const harness = makeAppHarness()
     let entries = [
       { name: "doc.md", path: "/notes/doc.md", is_dir: false },

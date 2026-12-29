@@ -10,18 +10,27 @@ import {
   createSaveCopy,
   type DocumentSaveHost,
 } from "./documentSaveRunner"
-import type { SaveStateByTab } from "./documentSaveState"
+import {
+  applyDivergence,
+  clearDivergence,
+  tabSaveState,
+  updateTabSaveState,
+  type SaveStateByTab,
+} from "./documentSaveState"
+import { createExternalSync, type ExternalSync, type ExternalSyncHost } from "./externalSync"
 import { getGlobalLogger } from "./logger"
 import { pathField } from "./logPath"
 import { errorMessage, toDocumentCommandError } from "./desktopServices"
 import type { NormalizationByTab } from "./normalizationState"
 import { sessionPath, type EditorSession } from "./session"
-import type { Workspace } from "./workspace"
+import { replaceTabSession, type Workspace } from "./workspace"
 
 export interface DocumentSaveAppBridge {
   readonly saveFile: ReturnType<typeof createGuardedDocumentSaver>
   readonly saveCopy: ReturnType<typeof createSaveCopy>
   readonly pollFileTabs: () => Promise<void>
+  readonly reconcile: ExternalSync["reconcile"]
+  readonly markRestartConflict: ExternalSync["markRestartConflict"]
 }
 
 export function createDocumentSaveAppBridge(deps: {
@@ -45,6 +54,10 @@ export function createDocumentSaveAppBridge(deps: {
   readonly onSaved?: (path: string) => void
   readonly onSavedAs?: (path: string) => void
   readonly syncDoc: (doc: string, tabId: number) => void
+  readonly resetTabDocument: (session: EditorSession, contents: string) => boolean
+  readonly onExternalSyncApplied: ExternalSyncHost["onApplied"]
+  readonly recordMerge: NonNullable<ExternalSyncHost["recordMerge"]>
+  readonly clearMergeReview: NonNullable<DocumentSaveHost["clearMergeReview"]>
   readonly clearRecovery: (key: string) => void
   readonly cancelPendingRecovery?: (tabId: number) => Promise<void>
   readonly onDurabilityWarning: () => void
@@ -57,6 +70,30 @@ export function createDocumentSaveAppBridge(deps: {
   ) => void
 }): DocumentSaveAppBridge {
   const enqueue = createTabSaveEnqueuer(deps.tabSaveQueues)
+  const updateState = (tabId: number, update: (state: ReturnType<typeof tabSaveState>) => ReturnType<typeof tabSaveState>) => {
+    const states = deps.getSaveStates()
+    deps.setSaveStates(updateTabSaveState(states, tabId, update(tabSaveState(states, tabId))))
+  }
+  const externalSync = createExternalSync({
+    getTab: deps.getTab,
+    getView: deps.getView,
+    getContents: tabId => deps.getContents(tabId),
+    getSaveState: tabId => tabSaveState(deps.getSaveStates(), tabId),
+    commitSession: session => deps.setWorkspace(replaceTabSession(deps.getWorkspace(), session)),
+    setDivergence: (tabId, divergence) => updateState(
+      tabId,
+      state => (divergence.kind === "none" ? clearDivergence(state) : applyDivergence(state, divergence)),
+    ),
+    onApplied: deps.onExternalSyncApplied,
+    resetTabDocument: deps.resetTabDocument,
+    snapshotDocument: deps.services.snapshotDocument
+      ? path => deps.services.snapshotDocument!(path)
+      : undefined,
+    showTransientStatus: deps.reportStatus,
+    recordMerge: deps.recordMerge,
+  })
+  const reconcileMerge = (tabId: number, disk: Parameters<ExternalSync["reconcile"]>[1]) =>
+    externalSync.reconcile(tabId, disk, "merge")
   const saveHost: DocumentSaveHost = {
     isOpening: deps.isOpening,
     getTab: deps.getTab,
@@ -76,6 +113,8 @@ export function createDocumentSaveAppBridge(deps: {
         : deps.services.saveDocument(path, contents, expected),
     readDocument: path => deps.services.readDocument(path),
     readDocumentVersion: path => deps.services.readDocumentVersion(path),
+    reconcile: reconcileMerge,
+    waitExternalSnapshot: externalSync.waitPendingSnapshot,
     revokeDocumentAssets: deps.services.revokeDocumentAssets
       ? (documentPath, activePaths) => deps.services.revokeDocumentAssets!(documentPath, activePaths)
       : undefined,
@@ -85,6 +124,7 @@ export function createDocumentSaveAppBridge(deps: {
     onSavedAs: deps.onSavedAs,
     syncDoc: deps.syncDoc,
     clearRecovery: deps.clearRecovery,
+    clearMergeReview: deps.clearMergeReview,
     cancelPendingRecovery: deps.cancelPendingRecovery,
     operationSeq: deps.operationSeq,
     enqueue,
@@ -105,6 +145,7 @@ export function createDocumentSaveAppBridge(deps: {
     setSaveStates: deps.setSaveStates,
     readDocumentVersion: path => deps.services.readDocumentVersion(path),
     readDocument: path => deps.services.readDocument(path),
+    reconcile: reconcileMerge,
     logReadFailed: (error, tab, stage) => {
       getGlobalLogger().warn("watcher", `read unavailable stage=${stage} tab=${tab.id} document=${tab.documentId} code=${toDocumentCommandError(error).code} ${pathField(sessionPath(tab) ?? "")}`)
     },
@@ -112,15 +153,15 @@ export function createDocumentSaveAppBridge(deps: {
       getGlobalLogger().info("watcher", `read recovered tab=${tab.id} document=${tab.documentId} ${pathField(sessionPath(tab) ?? "")}`)
     },
   }, deps.pollReadFailures)
-  return { saveFile, saveCopy, pollFileTabs }
+  return {
+    saveFile,
+    saveCopy,
+    pollFileTabs,
+    reconcile: externalSync.reconcile,
+    markRestartConflict: externalSync.markRestartConflict,
+  }
 }
 
-/**
- * Pre-save snapshot request. A snapshot is an optimisation for Version History,
- * never a save precondition, so a failure is logged and the save proceeds — but
- * it is *not* swallowed (the old `.catch(() => undefined)` hid a broken
- * snapshot directory behind an empty history).
- */
 export function snapshotAfterSave(services: DesktopServices, path: string): void {
   const snapshot = services.snapshotDocument
   if (!snapshot) return

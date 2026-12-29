@@ -1473,6 +1473,14 @@ button, input, select, textarea { font-family: inherit; }
 }
 .statusbar-review { color: var(--omd-fg); font-weight: 600; }
 .statusbar-save-status { color: var(--omd-fg); font-weight: 600; }
+.statusbar-merge-review {
+  appearance: none; background: none; border: 0; padding: 0; margin: 0;
+  font: inherit; cursor: pointer;
+  color: var(--omd-fg); font-weight: 600;
+}
+.statusbar-merge-review:focus-visible {
+  outline: 2px solid var(--omd-link); outline-offset: 2px;
+}
 .statusbar-update-pill {
   display: inline-flex;
   align-items: center;
@@ -2344,6 +2352,15 @@ html[data-focus="on"] .cm-line:not(.cm-activeLine) { opacity: 0.35; }
 }
 @media (prefers-reduced-motion: reduce) {
   .modal-backdrop { animation: none; }
+}
+.merge-review-modal {
+  width: min(860px, 92vw);
+  max-height: 80vh;
+  overflow: auto;
+  background: var(--omd-bg);
+  border: 1px solid var(--omd-border);
+  border-radius: 12px;
+  user-select: text;
 }
 .settings-modal {
   width: min(740px, 92vw);

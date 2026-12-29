@@ -3,7 +3,6 @@ import type { NormalizationId } from "@omd/engine"
 import type {
   DocumentErrorCode,
   ExpectedDocumentVersion,
-  ExistingDiskSnapshot,
   SaveDocumentResult,
 } from "./desktopServices"
 import {
@@ -20,7 +19,6 @@ export type ConflictActionId =
   | "saveCopy"
   | "reloadDisk"
   | "overwriteDisk"
-  | "keepCurrent"
   | "recreateFile"
   | "closeDiscard"
   | "reopenPrevious"
@@ -63,7 +61,6 @@ export const CONFLICT_ACTION_LABELS: Readonly<Record<ConflictActionId, string>> 
   saveCopy: "conflict.action.saveCopy",
   reloadDisk: "conflict.action.reloadDisk",
   overwriteDisk: "conflict.action.overwriteDisk",
-  keepCurrent: "conflict.action.keepCurrent",
   recreateFile: "conflict.action.recreateFile",
   closeDiscard: "conflict.action.closeDiscard",
   reopenPrevious: "conflict.action.reopenPrevious",
@@ -110,8 +107,6 @@ export function isCurrentSaveTarget(
 }
 
 export function expectedVersionFor(session: EditorSession): ExpectedDocumentVersion {
-  // 惰性 tab 没有磁盘基线；saveFile 已在入口拦截，这里按「无基线」处理，
-  // 即便到达也不会盲目覆盖未知磁盘内容（CreatedConflict 兜底）。
   if (session.persistence.kind === "untitled" || session.persistence.kind === "lazyFile") {
     return { kind: "missing" }
   }
@@ -136,17 +131,6 @@ export function watcherIntent(
     return { kind: "ignore" }
   }
   return { kind: "fetchContents" }
-}
-
-export function divergenceFromSnapshot(
-  disk: ExistingDiskSnapshot,
-  dirty: boolean,
-  localSnapshot: string,
-): Exclude<DiskDivergence, { kind: "none" }> {
-  if (dirty) {
-    return { kind: "contentConflict", localSnapshot, disk }
-  }
-  return { kind: "externalChanged", disk }
 }
 
 export function divergenceFromSaveResult(
@@ -177,11 +161,6 @@ function divergenceBanner(
       return {
         messageKey: "conflict.msg.contentConflict",
         actions: ["compare", "saveCopy", "reloadDisk", "overwriteDisk"],
-      }
-    case "externalChanged":
-      return {
-        messageKey: "conflict.msg.externalChanged",
-        actions: ["compare", "reloadDisk", "keepCurrent"],
       }
     case "deletedExternally":
       return {
@@ -223,15 +202,11 @@ export function conflictBannerModel(
   return { messageKey: saveState.lifecycle.message, actions }
 }
 
-function isConflictDivergence(divergence: DiskDivergence): boolean {
-  return divergence.kind !== "none"
-}
-
 export function topBanner(
   saveState: DocumentSaveState,
   hasNormalizationReview: boolean,
 ): TopBannerKind | null {
-  if (isConflictDivergence(saveState.divergence)) {
+  if (saveState.divergence.kind !== "none") {
     return "conflict"
   }
   if (saveState.lifecycle.kind === "saveFailed") {

@@ -1,13 +1,3 @@
-/**
- * Editor construction and document synchronization for every tab.
- *
- * These functions used to live in `App.tsx` and were rebuilt on each render,
- * which made them impossible to reason about in isolation: `editorOptions`
- * captured the shell, `resetTabDocument` restated the scale/version/cache
- * invariants, and every callback had to guess whether it was looking at the
- * active tab. The controller is created once per mount and reaches all changing
- * state through getters, exactly like `documentOpen.ts`.
- */
 import type { EditorView } from "@codemirror/view"
 import type { ChangeDesc, Text } from "@codemirror/state"
 import {
@@ -32,14 +22,13 @@ import { comparablePath, findTabByPath, parseMarkdownHref, replaceTabSession, sa
 import type { Workspace } from "./workspace"
 import {
   advanceDocumentIdentity,
-  recoveryKey,
   sessionAssetToken,
   sessionContentLoaded,
   sessionPath,
   withSessionAssetToken,
   type EditorSession,
 } from "./session"
-import type { RecoveryWriter } from "./recoveryWriter"
+import { recoveryDraftFor, type RecoveryWriter } from "./recoveryWriter"
 import { createDocumentMaterializer, type DocumentMaterializer } from "./documentMaterializer"
 import type { EditorScalePolicyApplier, LargeDocNotice } from "./editorScalePolicy"
 import { errorMessage, type DesktopServices } from "./desktopServices"
@@ -74,17 +63,13 @@ export interface DocumentViewsDeps {
   readonly setSourceMode: (source: boolean) => void
   readonly setTransientStatus: (message: string | null) => void
   readonly reportError: (message: string) => void
-  /** Arms one tab's own autosave timer after a materialized edit. */
   readonly scheduleAutosave: (tabId: number) => void
   readonly commitWorkspace: (next: Workspace) => void
   readonly commitNormalization: (next: NormalizationByTab) => void
-  /** Drops one tab's outline cache (a reload restarts its version at 0). */
   readonly invalidateOutline: (tabId: number) => void
   readonly mapOutlineChanges?: (tabId: number, version: number, changes: ChangeDesc) => void
-  /** Pending line jump / focus requests handed over once the target view is active. */
   readonly pendingJump: { current: PendingJumpTarget | null }
   readonly pendingFocus: { current: boolean }
-  /** Pull-based materialization trailing window (0 = synchronous, tests). */
   readonly materializeDelayMs: number
   readonly onInspectMedia?: (target: MediaInspectTarget) => void
 }
@@ -108,11 +93,6 @@ export interface DocumentViews {
   readonly pasteOptions: (tabId: number, documentId: number) => ClipboardPasteOptions
   readonly imageInsertOptions: (tabId: number, documentId: number) => ImagePasteOptions
   readonly resetTabDocument: (nextSession: EditorSession, contents: string, docText?: Text) => boolean
-  /**
-   * Re-applies the current settings to a rebuilt view. A tab that was evicted
-   * for a while received none of the settings changes that only reach live
-   * views, so a revive must not leave it on stale spellcheck/auto-pair state.
-   */
   readonly syncEditorSettings?: (view: EditorView, tabId?: number) => void
   readonly ensureViews: () => void
   readonly jumpPending: () => void
@@ -154,7 +134,6 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     try {
       setEditorDocumentContext(view, tabDocPath(tabId), tabAssetToken(tabId))
     } catch {
-      /* fake views without EditorState */
     }
   }
 
@@ -259,15 +238,13 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
 
   const syncDoc = (value: string, tabId = store.getWorkspace().activeId): void => {
     store.setTabDoc(tabId, value)
-    // Re-classify from the live line count; unchanged tiers neither dispatch nor
-    // publish a notice.
     deps.applyScalePolicy.refresh(registry.getView(tabId), tabId)
     documentIndex.setIncludeStats(tabId, !documentScaleRegistry.isSafeMode(tabId))
   }
 
   const saveRecovery = (tab: EditorSession, contents: string): void => {
     void deps.recoveryWriter.save(
-      { tabId: tab.id, key: recoveryKey(tab), path: sessionPath(tab), contents },
+      recoveryDraftFor(tab, contents),
       { write: services.writeRecovery, reportError: deps.reportError },
     )
   }
@@ -355,12 +332,8 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     documentId: number,
     docText?: Text,
   ): CreateEditorOptions => {
-    // HUGE read-only tier: `readOnly` blocks edits; progressive rendering lands
-    // large documents live, so no forced source mode or extension trimming.
     const readOnly = documentScaleRegistry.isReadOnly(tabId)
     const settings = deps.getSettings()
-    // Stale tab/document/view identities must not publish active UI state: a
-    // background view keeps firing selection/mode updates while hidden.
     const isActiveBinding = (): boolean => {
       const workspace = store.getWorkspace()
       if (workspace.activeId !== tabId) return false
@@ -368,7 +341,6 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       return Boolean(tab && tab.documentId === documentId)
     }
     return {
-      // Streaming open passes Text straight through (no whole-string line split).
       doc: docText ?? contents,
       tabId,
       documentId,
@@ -471,7 +443,6 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
 
   const syncEditorSettings = (view: EditorView, tabId?: number): void => {
     const settings = deps.getSettings()
-    // Fake views created by unit tests may reject these reconfigurations.
     try {
       applyEditorSettings(view, {
         spellcheck: settings.spellcheck,
@@ -483,7 +454,6 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
         setEditorDocumentContext(view, tabDocPath(tabId), tabAssetToken(tabId))
       }
     } catch {
-      /* a view without the settings compartments (test doubles) */
     }
   }
 
@@ -494,11 +464,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
   ): boolean => {
     const view = registry.getView(nextSession.id)
     if (!view) {
-      // Pre-mount startup tab (never mounted or evicted): return false so the
-      // caller handles workspace staging and lets `ensureViews` create the view.
       if (!registry.isEvicted(nextSession.id)) return false
-      // Evicted tab: commit the full replacement state while keeping the tab
-      // evicted so the next activation revives it with authoritative content.
       const previousWorkspace = store.getWorkspace()
       const existing = previousWorkspace.tabs.find(item => item.id === nextSession.id)
       const committed = existing && existing.documentId === nextSession.documentId
@@ -522,8 +488,6 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     const previousDoc = store.getTabDoc(nextSession.id)
     deps.commitWorkspace(replaceTabSession(previousWorkspace, nextSession))
     deps.commitNormalization(clearTabNormalization(previousNormalization, nextSession.id))
-    // Whole-document reload: the outline cache dies with the old document and
-    // the version restarts at 0 (a cached v0 must not be served).
     store.setDocVersion(nextSession.id, 0)
     deps.invalidateOutline(nextSession.id)
     try {
@@ -536,13 +500,9 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       syncDoc(previousDoc, nextSession.id)
       throw error
     }
-    // The view consumed the Text directly: drop any staging left for it and
-    // clear latched live bytes so reloading a small file can exit Safe Mode.
     documentScaleRegistry.takeText(nextSession.id)
     documentScaleRegistry.resetLiveBytes(nextSession.id)
     deps.applyScalePolicy(view, nextSession.id)
-    // Reloaded content is authoritative: drop pending so an older view text
-    // cannot overwrite it (Spec 05a).
     materializer.discard(nextSession.id)
     if (sessionContentLoaded(nextSession) && nextSession.id === store.getWorkspace().activeId) {
       registry.setActiveView(nextSession.id)
@@ -560,8 +520,6 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       if (registry.getView(tab.id)) continue
       const el = registry.getHost(tab.id)
       if (!el) continue
-      // An evicted view is rebuilt on activation, not here, so a background
-      // eviction cannot be undone by an unrelated workspace commit.
       if (registry.isEvicted(tab.id)) continue
       const stagedText = documentScaleRegistry.takeText(tab.id)
       const initialContents = store.getTabDoc(tab.id)
@@ -628,7 +586,6 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     }
   }
 
-  /** Views exist only after ensureViews/activateTab and once the host is visible. */
   const jumpPending = (): void => {
     const pending = deps.pendingJump.current
     if (!pending) return
@@ -708,7 +665,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       pendingFocusTargetPath = null
     }
     deps.pendingFocus.current = false
-    try { view.focus() } catch { /* mock views */ }
+    try { view.focus() } catch {}
   }
 
   return {
@@ -734,12 +691,11 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
   }
 }
 
-/** Applies an editor-wide toggle to every live view (fake views may reject). */
 export function forEachLiveView(
   registry: EditorRegistry,
   apply: (view: EditorView) => void,
 ): void {
   for (const view of registry.views().values()) {
-    try { apply(view) } catch { /* mock views */ }
+    try { apply(view) } catch {}
   }
 }

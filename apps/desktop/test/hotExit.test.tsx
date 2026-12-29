@@ -44,19 +44,18 @@ vi.mock("../src/Editor", async importOriginal => {
 afterEach(() => resetMountedApps())
 
 interface RecoveryStore {
-  readonly records: Map<string, { path: string | null; contents: string }>
-  readonly write: (key: string, path: string | null, contents: string) => Promise<void>
+  readonly records: Map<string, { path: string | null; contents: string; baseFingerprint?: string | null }>
+  readonly write: (key: string, path: string | null, contents: string, baseFingerprint?: string | null) => Promise<void>
   readonly list: () => Promise<Array<{ key: string; label: string; path: string | null }>>
-  readonly read: (key: string) => Promise<{ path: string | null; contents: string }>
+  readonly read: (key: string) => Promise<{ path: string | null; contents: string; baseFingerprint?: string | null }>
   readonly remove: (key: string) => Promise<void>
 }
 
-/** In-memory stand-in for the Rust recovery directory. */
 function recoveryStore(): RecoveryStore {
-  const records = new Map<string, { path: string | null; contents: string }>()
+  const records = new Map<string, { path: string | null; contents: string; baseFingerprint?: string | null }>()
   return {
     records,
-    write: async (key, path, contents) => { records.set(key, { path, contents }) },
+    write: async (key, path, contents, baseFingerprint) => { records.set(key, { path, contents, baseFingerprint }) },
     list: async () => [...records.keys()].map(key => ({
       key,
       label: key,
@@ -83,7 +82,6 @@ describe("Hot Exit", () => {
     harness.seedFile("/notes/clean.md", "clean disk")
     harness.renderApp()
     await harness.openFileTab("/notes/a.md", "disk a")
-    // Dirty file tab, then a dirty untitled tab, then a clean file tab.
     harness.editorForTab(1).emit({ doc: "dirty a", docChanged: true, pendingNormalization: null })
     fireEvent.keyDown(window, { key: "n", metaKey: true })
     await waitFor(() => expect(harness.allEditors().length).toBe(2))
@@ -107,26 +105,22 @@ describe("Hot Exit", () => {
     expect(flushed.activeTabIndex).toBe(2)
     expect(recovery.records.size).toBe(2)
 
-    // Relaunch: same shard, same recovery directory.
     vi.mocked(harness.services.getSessionState!).mockResolvedValue(flushed)
     vi.mocked(harness.services.confirmRestore!).mockClear()
     harness.renderApp()
 
     await waitFor(() => {
       expect(harness.services.getSessionState).toHaveBeenCalled()
-      // All three tabs came back; the clean one was restored lazily.
       expect(document.querySelectorAll(".topbar-tabs .tab").length).toBe(3)
     })
     const labels = [...document.querySelectorAll(".topbar-tabs .tab-title")]
       .map(el => el.textContent)
     expect(labels).toEqual(["a.md", "unnamed", "clean.md"])
-    // Both dirty buffers survived the quit, and nothing was offered as a crash.
     expect(document.querySelectorAll(".topbar-tabs .tab-dirty").length).toBe(2)
     expect(document.querySelector(".topbar-tabs .tab.is-active .tab-title")?.textContent)
       .toBe("clean.md")
     expect(harness.services.confirmRestore).not.toHaveBeenCalled()
     const restoredContents = harness.allEditors().slice(-3).map(handle => handle.getOptions().doc)
-    // The active (clean) tab was read eagerly; the dirty buffers came back too.
     expect(restoredContents).toEqual(["dirty a", "scratch draft", "clean disk"])
   })
 
@@ -139,7 +133,6 @@ describe("Hot Exit", () => {
     harness.services.clearRecovery = vi.fn(recovery.remove)
     harness.services.confirmRestore = vi.fn(() => false)
 
-    // A crash left a record behind, but the shard knows nothing about it.
     await recovery.write("orphan_draft_key", null, "orphan contents")
     vi.mocked(harness.services.getSessionState!).mockResolvedValue({
       folder: null,
@@ -152,12 +145,39 @@ describe("Hot Exit", () => {
     await waitFor(() => {
       expect(harness.services.confirmRestore).toHaveBeenCalledWith("orphan_draft_key")
     })
-    // Declining deletes the record instead of resurrecting it next launch.
     await waitFor(() => expect(recovery.records.has("orphan_draft_key")).toBe(false))
   })
 
-  it("upgrades a dirty tab whose file disappeared into an untitled draft", async () => {
+  it("reopens a draft whose file changed while the app was closed as a conflict", async () => {
     const recovery = recoveryStore()
+    const harness = createAppHarness(editor)
+    harness.services.writeRecovery = vi.fn(recovery.write)
+    harness.services.readRecovery = vi.fn(recovery.read)
+    harness.services.listRecoveries = vi.fn(recovery.list)
+    harness.services.clearRecovery = vi.fn(recovery.remove)
+    let saved: SavedSessionState | null = null
+    harness.services.saveSessionState = vi.fn(async state => { saved = state })
+
+    harness.seedFile("/notes/a.md", "disk a")
+    harness.renderApp()
+    await harness.openFileTab("/notes/a.md", "disk a")
+    harness.editorForTab(1).emit({ doc: "dirty a", docChanged: true, pendingNormalization: null })
+    await act(async () => { await harness.triggerSessionFlush() })
+    expect([...recovery.records.values()][0]?.baseFingerprint).toBeTruthy()
+
+    harness.disk("/notes/a.md").set("agent a")
+    vi.mocked(harness.services.getSessionState!).mockResolvedValue(saved!)
+    harness.renderApp()
+
+    await waitFor(() => {
+      expect(screen.getByRole("status", { name: "Save conflict" }).textContent)
+        .toContain("changed on disk while you were editing")
+    })
+    expect(harness.allEditors().slice(-1)[0]?.getOptions().doc).toBe("dirty a")
+    expect(harness.disk("/notes/a.md").contents()).toBe("agent a")
+  })
+
+  it("upgrades a dirty tab whose file disappeared into an untitled draft", async () => {    const recovery = recoveryStore()
     const harness = createAppHarness(editor)
     harness.services.writeRecovery = vi.fn(recovery.write)
     harness.services.readRecovery = vi.fn(recovery.read)
@@ -165,7 +185,6 @@ describe("Hot Exit", () => {
     harness.services.clearRecovery = vi.fn(recovery.remove)
     harness.services.confirmRestore = vi.fn(() => true)
 
-    // The file was deleted between quit and relaunch: the buffer must survive.
     await recovery.write("deleted_file_key", "/notes/gone.md", "contents of a deleted file")
     vi.mocked(harness.services.getSessionState!).mockResolvedValue({
       folder: null,

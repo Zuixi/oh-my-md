@@ -13,9 +13,9 @@ import {
 } from "../src/documentStore"
 import { createDocumentIndexClient, INDEX_EAGER_MAX_CHARS } from "../src/documentIndexClient"
 import { useDocumentStats } from "../src/useDocumentStats"
-import { createFileSession, createSession } from "../src/session"
-import { addTab, createWorkspace, focusTab, replaceTabs } from "../src/workspace"
-import { initialSaveState } from "../src/documentSaveState"
+import { createFileSession, createSession, openSession } from "../src/session"
+import { addTab, createWorkspace, focusTab, replaceTabSession, replaceTabs } from "../src/workspace"
+import { applyDivergence, initialSaveState } from "../src/documentSaveState"
 import { versionFor } from "./fakeDisk"
 
 function seededStore() {
@@ -35,8 +35,6 @@ describe("document store dirty projection", () => {
 
     for (let index = 0; index < 20; index++) {
       store.setTabDoc(1, `edited a ${index}`)
-      // Reference identity, not just value equality: the shell's selector
-      // bails out only when the snapshot is the same object.
       expect(store.getDirtyTabIds()).toBe(dirty)
     }
     expect(store.getWorkspace()).toBeDefined()
@@ -69,7 +67,6 @@ describe("document store dirty projection", () => {
     expect(store.getDirtyTabIds()).toEqual([])
     expect(store.getDirtyTabIds()).not.toBe(survivor)
 
-    // Adding a dirty-ready tab does not resurrect the old array.
     store.setWorkspace(addTab(store.getWorkspace(), createSession(4)))
     expect(store.getDirtyTabIds()).toEqual([])
   })
@@ -187,6 +184,82 @@ describe("document store dirty projection", () => {
   })
 })
 
+describe("document store merge reviews", () => {
+  const merged = { before: "a", after: "b", kind: "merged" as const }
+  const restored = { before: "b", after: "c", kind: "restored" as const }
+
+  it("sets, overwrites and clears a tab's review", () => {
+    const store = seededStore()
+    const listener = vi.fn()
+    store.subscribeState(listener)
+    expect(store.getMergeReview(1)).toBeNull()
+
+    store.setMergeReview(1, merged)
+    expect(store.getMergeReview(1)).toBe(merged)
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    store.setMergeReview(1, restored)
+    expect(store.getMergeReview(1)).toBe(restored)
+    expect(listener).toHaveBeenCalledTimes(2)
+
+    store.clearMergeReview(1)
+    expect(store.getMergeReview(1)).toBeNull()
+    expect(listener).toHaveBeenCalledTimes(3)
+  })
+
+  it("never notifies for a clear that changes nothing", () => {
+    const store = seededStore()
+    const listener = vi.fn()
+    store.subscribeState(listener)
+
+    store.clearMergeReview(1)
+    expect(listener).not.toHaveBeenCalled()
+
+    store.setMergeReview(1, merged)
+    store.setMergeReview(1, merged)
+    store.clearMergeReview(1)
+    store.clearMergeReview(1)
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it("drops the review with the tab doc, even without one", () => {
+    const store = seededStore()
+    store.setMergeReview(1, merged)
+    store.deleteTabDoc(1)
+    expect(store.getMergeReview(1)).toBeNull()
+
+    store.setMergeReview(3, merged)
+    store.deleteTabDoc(3)
+    expect(store.getMergeReview(3)).toBeNull()
+    expect(store.getTabDoc(3)).toBe("")
+  })
+
+  it("drops the review when the tab loads another document or enters a conflict", () => {
+    const store = seededStore()
+    store.setMergeReview(1, merged)
+    expect(store.getMergeReview(1)).toBe(merged)
+
+    const current = store.getWorkspace()
+    const reloaded = openSession(current.tabs[0]!, {
+      requestedPath: "/other.md",
+      contents: "other",
+      version: versionFor("/other.md", "other"),
+    })
+    store.setWorkspace(replaceTabSession(current, reloaded))
+    expect(store.getMergeReview(1)).toBeNull()
+
+    store.setMergeReview(1, restored)
+    expect(store.getMergeReview(1)).toBe(restored)
+    store.setSaveStateByTab({
+      1: applyDivergence(initialSaveState(), {
+        kind: "deletedExternally",
+        localSnapshot: "other",
+      }),
+    })
+    expect(store.getMergeReview(1)).toBeNull()
+  })
+})
+
 describe("useDocumentStats safe-mode subscription and tab reset", () => {
   it("attaches zero doc/version listeners during safe-mode edits and resets statsRequested on tab switch", () => {
     vi.useFakeTimers()
@@ -204,11 +277,9 @@ describe("useDocumentStats safe-mode subscription and tab reset", () => {
 
       const { unmount } = render(createElement(StatsProbe, { s: store }))
       expect(latest!.stats).toBeNull()
-      // Never registers on the combined/version channel.
       expect(subscribeSpy).not.toHaveBeenCalled()
       const rendersAfterMount = renders.mock.calls.length
 
-      // Safe-mode edits (both version bumps and materialized doc writes) must not re-render.
       act(() => {
         store.bumpDocVersion(1)
         store.setTabDoc(1, "one two three")
@@ -217,11 +288,9 @@ describe("useDocumentStats safe-mode subscription and tab reset", () => {
       expect(renders).toHaveBeenCalledTimes(rendersAfterMount)
       expect(latest!.stats).toBeNull()
 
-      // Explicit request computes word count for the active tab.
       act(() => { latest!.requestStats() })
       expect(latest!.stats).toEqual({ words: 3, chars: 13 })
 
-      // Switching tabs resets statsRequested immediately, and returning to tab 1 stays unrequested.
       act(() => { store.setWorkspace(focusTab(store.getWorkspace(), 2)) })
       expect(latest!.stats).toBeNull()
 
@@ -263,7 +332,6 @@ describe("useDocumentStats safe-mode subscription and tab reset", () => {
       }
 
       const { unmount } = render(createElement(StatsProbe))
-      // Deferred doc (>2MiB, not safe mode): returns null with canRequestStats=true (never 0/0).
       expect(latest!.stats).toBeNull()
       expect(latest!.canRequestStats).toBe(true)
 
@@ -272,7 +340,6 @@ describe("useDocumentStats safe-mode subscription and tab reset", () => {
       expect(latest!.stats).not.toBeNull()
       expect(latest!.stats!.words).toBeGreaterThan(100_000)
 
-      // Eager non-safe-mode doc awaiting initial snapshot: stats=null AND canRequestStats=false (no Count button flicker).
       store.setTabDoc(1, "# Normal\n\nhello world")
       documentIndex.openDocument({
         tabId: active.id,

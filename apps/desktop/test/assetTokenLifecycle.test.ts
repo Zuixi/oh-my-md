@@ -51,17 +51,14 @@ describe("SessionPersistence.assetToken single source of truth", () => {
     })
     expect(sessionAssetToken(opened)).toBe("tok-dir-a")
 
-    // Same-directory rename preserves directory token with zero IPC
     const sameDirRenamed = retargetSessionPath(opened, "/workspace/dirA/renamed.md")
     expect(sessionAssetToken(sameDirRenamed)).toBe("tok-dir-a")
 
-    // Cross-directory rename clears stale directory token until refreshed via withSessionAssetToken
     const crossDirRenamed = retargetSessionPath(opened, "/workspace/dirB/a.md")
     expect(sessionAssetToken(crossDirRenamed)).toBeNull()
     const refreshed = withSessionAssetToken(crossDirRenamed, "tok-dir-b")
     expect(sessionAssetToken(refreshed)).toBe("tok-dir-b")
 
-    // Atomic markSaved updates assetToken synchronously
     const savedAs = markSaved(
       opened,
       "/workspace/dirC/copy.md",
@@ -173,7 +170,6 @@ describe("makeImageResolver and memoized setEditorDocumentContext", () => {
       const imgsBefore = [...view.dom.querySelectorAll("img:not(.cm-widgetBuffer)")].map(el => el.getAttribute("src"))
       expect(imgsBefore).toEqual(["./dd.png", "./cell.png"])
 
-      // First save to C:\dirA\note.md
       expect(setEditorDocumentContext(view, "\\\\?\\C:\\dirA\\note.md", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBe(true)
       const imgsFirstSave = [...view.dom.querySelectorAll("img:not(.cm-widgetBuffer)")].map(el => el.getAttribute("src"))
       expect(imgsFirstSave).toEqual([
@@ -181,13 +177,11 @@ describe("makeImageResolver and memoized setEditorDocumentContext", () => {
         `omdasset://localhost/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?src=${encodeURIComponent("./cell.png")}`,
       ])
 
-      // Repeated autosaves with same path (even in different Windows separator spelling) must be a no-op!
       const dispatchSpy = vi.spyOn(view, "dispatch")
       expect(setEditorDocumentContext(view, "C:/dirA/note.md", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBe(false)
       expect(dispatchSpy).not.toHaveBeenCalled()
       dispatchSpy.mockRestore()
 
-      // Save As to C:\dirB\note.md
       expect(setEditorDocumentContext(view, "C:\\dirB\\note.md", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")).toBe(true)
       const imgsSaveAs = [...view.dom.querySelectorAll("img:not(.cm-widgetBuffer)")].map(el => el.getAttribute("src"))
       expect(imgsSaveAs).toEqual([
@@ -278,6 +272,7 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
       saveDocument,
       readDocument: async () => ({ kind: "missing" as const, requestedPath: "" }),
       readDocumentVersion: async () => ({ kind: "missing" as const }),
+      reconcile: () => "stale" as const,
       revokeDocumentAssets,
       revealFolder: vi.fn(),
       rememberRecent: vi.fn(),
@@ -293,7 +288,6 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
     const saveFile = createGuardedDocumentSaver(saveHost)
     const saveCopy = createSaveCopy(saveHost)
 
-    // 1. First save on untitled tab receives atomic assetToken from save_document with ZERO allowDocumentAssets IPC!
     await saveFile(1, "explicit")
     expect(allowDocumentAssets).not.toHaveBeenCalled()
     expect(sessionAssetToken(store.getWorkspace().tabs[0]!)).toBe("atomic:/workspace/old-dir/doc.md")
@@ -301,14 +295,12 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
       `omdasset://localhost/${encodeURIComponent("atomic:/workspace/old-dir/doc.md")}?src=${encodeURIComponent("./pic.png")}`,
     )
 
-    // 2. Save As to another path revokes the previous path and updates token synchronously
     nextPickedPath = "/workspace/other-dir/doc.md"
     await saveFile(1, "explicit", true)
     expect(allowDocumentAssets).not.toHaveBeenCalled()
     expect(revokeDocumentAssets).toHaveBeenCalledWith("/workspace/old-dir/doc.md", ["/workspace/other-dir/doc.md"])
     expect(sessionAssetToken(store.getWorkspace().tabs[0]!)).toBe("atomic:/workspace/other-dir/doc.md")
 
-    // 3. saveCopy passes { retainGrant: false } and revokes the copy path immediately
     revokeDocumentAssets.mockClear()
     nextPickedPath = "/outside/copy.md"
     await saveCopy(1)
@@ -321,7 +313,6 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
     expect(allowDocumentAssets).not.toHaveBeenCalled()
     expect(revokeDocumentAssets).toHaveBeenCalledWith("/outside/copy.md", ["/workspace/other-dir/doc.md"])
 
-    // 4. Folder rename in FileTree mints fresh token via allowDocumentAssets and revokes old path
     revokeDocumentAssets.mockClear()
     let tree = emptyFileTree()
     const treeActions = createFileTreeActions({
@@ -364,7 +355,6 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
       `omdasset://localhost/${encodeURIComponent("minted:/workspace/new-dir/doc.md")}?src=${encodeURIComponent("./pic.png")}`,
     )
 
-    // 5. Hot-exit / recovery fallback ensureTabAssetToken mints token once and guards tab identity
     const tab2 = createFileSession(2, "/workspace/recovered.md", "draft", {
       resolvedPath: "/workspace/recovered.md",
       fingerprint: "v1",
@@ -376,7 +366,6 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
       expect(sessionAssetToken(current2)).toBe("minted:/workspace/recovered.md")
     })
 
-    // 6. Tab close revokes closed document path and passes remaining active tab paths
     revokeDocumentAssets.mockClear()
     const tabs = createTabLifecycle({
       services,
@@ -407,8 +396,6 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
       ["/workspace/recovered.md"],
     )
 
-    // 7. Evicted token recovery on <img> error & bounded non-looping behavior on missing image files,
-    // plus non-silent error reporting when allowDocumentAssets rejects.
     const reportError = vi.fn()
     const recoveryDocViews = createDocumentViews({
       services,
@@ -441,7 +428,6 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
     const view2 = registry.getView(2)!
     view2.dispatch({ selection: { anchor: 0 } })
 
-    // Broken external HTTPS image must never trigger an omdasset HEAD fetch or IPC call.
     const headFetchMock = vi.fn().mockResolvedValueOnce(
       new Response(null, {
         status: 404,
@@ -457,8 +443,6 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
     expect(headFetchMock).toHaveBeenCalledTimes(0)
     expect(allowDocumentAssets).toHaveBeenCalledTimes(0)
 
-    // Simulate LRU eviction: HEAD probe reports expired token (`x-omd-token-status: expired`),
-    // triggering allowDocumentAssets once to mint "re-minted:1" and hot-refresh the view.
     allowDocumentAssets.mockResolvedValueOnce("re-minted:1")
     imgBeforeEvict.dispatchEvent(new Event("error"))
     await vi.waitFor(() => {
@@ -467,8 +451,6 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
     expect(headFetchMock).toHaveBeenCalledTimes(1)
     expect(allowDocumentAssets).toHaveBeenCalledTimes(1)
 
-    // Genuinely missing image file: HEAD returns plain 404 (without `x-omd-token-status: expired`);
-    // zero allowDocumentAssets IPC calls are made, and repeated error events for that URL are latched.
     headFetchMock.mockClear()
     headFetchMock.mockResolvedValue(new Response(null, { status: 404 }))
     allowDocumentAssets.mockClear()
@@ -484,7 +466,6 @@ describe("atomic save, Save As, saveCopy, folder rename, hot-exit token mint, an
     expect(allowDocumentAssets).toHaveBeenCalledTimes(0)
     vi.unstubAllGlobals()
 
-    // Authorization rejection on allowDocumentAssets surfaces through reportError instead of being swallowed.
     const tab3 = createFileSession(3, "/workspace/unauthorized.md", "draft", {
       resolvedPath: "/workspace/unauthorized.md",
       fingerprint: "v1",

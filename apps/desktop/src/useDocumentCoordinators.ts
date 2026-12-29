@@ -1,19 +1,9 @@
-/**
- * The imperative document domain, as one composition unit: guarded saving and
- * its conflict binding, the open coordinator, file-tree actions, ordered-list
- * normalization, the command table, and the external-change watcher.
- *
- * These pieces are mutually recursive (an open must close tabs, a save must
- * reset views, the tree must open paths), so they are assembled together rather
- * than threaded through the shell. `App` receives the finished pieces and only
- * decides where they appear on screen.
- */
 import {
-  useCallback, useMemo, useRef, type Dispatch, type MutableRefObject, type RefObject,
+  useCallback, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type RefObject,
   type SetStateAction,
 } from "react"
 import type { Text } from "@codemirror/state"
-import { errorMessage, type DesktopServices } from "./desktopServices"
+import { errorMessage, type DesktopServices, type DocumentErrorCode } from "./desktopServices"
 import type { DocumentStore } from "./documentStore"
 import type { EditorRegistry } from "./editorRegistry"
 import type { DocumentViews } from "./documentViews"
@@ -24,20 +14,20 @@ import type { AppTheme } from "./theme"
 import { resolveTheme } from "./theme"
 import type { UserSettings } from "./settings"
 import { pageSetupFromSettings } from "./settings"
-import type { EditorSession } from "./session"
+import { recoveryKey, sessionDirty, type EditorSession } from "./session"
 import type { Workspace } from "./workspace"
-import { baseName, openFolder } from "./workspace"
+import { baseName, openFolder, replaceTabSession } from "./workspace"
 import type { FileTreeModel } from "./fileTreeState"
 import type { TabSaveQueues } from "./documentSaveCoordinator"
 import type { SaveStateByTab } from "./documentSaveState"
-import type { NormalizationByTab } from "./normalizationState"
+import { clearTabNormalization, type NormalizationByTab } from "./normalizationState"
 import { DURABILITY_WARNING } from "./documentSaveRunner"
 import { createDocumentSaveAppBridge, snapshotAfterSave } from "./documentSaveAppBridge"
 import { createDocumentOpen, type DocumentOpen } from "./documentOpen"
 import { createFileTreeActions, type FileTreeActions } from "./fileTreeActions"
 import { createNormalizationHandlers } from "./normalizationCoordinator"
 import { useConflictSaveBinding } from "./conflictSaveBinding"
-import { createPendingRecoveryCanceller, clearRecoveryRecord } from "./recoveryCleanup"
+import { createPendingRecoveryCanceller, clearRecoveryAfterForget, clearRecoveryRecord } from "./recoveryCleanup"
 import { buildAppCommands } from "./appCommands"
 import type { AppCommand } from "./commands"
 import type { UpdateCoordinator } from "./updateCoordinator"
@@ -46,7 +36,6 @@ import { useFindReplace } from "./useFindReplace"
 import { useWorkspaceSearch, type WorkspaceSearchState } from "./useWorkspaceSearch"
 import { useSnapshotHistory } from "./useSnapshotHistory"
 
-/** Workspace search debounce; the scan reads every Markdown file. */
 const SEARCH_DEBOUNCE_MS = 200
 
 function refProxy<T extends object>(ref: { readonly current: T }): T {
@@ -66,13 +55,13 @@ export interface DocumentCoordinatorsHost {
   readonly tabs: TabLifecycle
   readonly documentScaleRegistry: DocumentScaleRegistry
   readonly recoveryWriter: RecoveryWriter
+  readonly autosaveSchedule?: (tabId: number) => void
   readonly autosaveCancel: (tabId: number) => void
   readonly settings: UserSettings
   readonly theme: AppTheme
   readonly customCss: string
   readonly t: (key: string, params?: Record<string, string | number>) => string
   readonly isActiveSafeMode: () => boolean
-  /** Workspace folder for the search panel. */
   readonly folder: string | null
   readonly updateCoordinatorRef: RefObject<UpdateCoordinator | null>
   readonly openCoordinatorRef: MutableRefObject<DocumentOpen | null>
@@ -93,7 +82,6 @@ export interface DocumentCoordinatorsHost {
   readonly operationSeq: MutableRefObject<number>
   readonly pollReadFailures: Map<number, string>
   readonly treeModelRef: MutableRefObject<FileTreeModel>
-  /** Commits a fresh tree model to React state (App owns the ref + state pair). */
   readonly commitTree: (next: FileTreeModel) => void
   readonly treeErrorSignatures: Map<string, string>
   readonly treePollInFlight: MutableRefObject<boolean>
@@ -132,6 +120,7 @@ export interface DocumentCoordinators {
   ) => Promise<void>
   readonly saveCopy: (tabId: number) => Promise<void>
   readonly pollFileTabs: () => Promise<void>
+  readonly markRestartConflict: import("./externalSync").ExternalSync["markRestartConflict"]
   readonly openCoordinator: DocumentOpen
   readonly treeActions: FileTreeActions
   readonly commands: AppCommand[]
@@ -199,20 +188,9 @@ export function useDocumentCoordinators(
     return current.store.getTabDoc(tabId)
   }, [])
 
-  const conflictSave = useConflictSaveBinding({
-    services,
-    getTab: tabId => hostRef.current.tabById(tabId),
-    getContents: flushedContents,
-    getSaveStates: () => hostRef.current.store.getSaveStateByTab(),
-    commitSaveState: next => hostRef.current.commitSaveState(next),
-    saveFile: (...args) => hostRef.current.saveFileRef.current(...args),
-    saveCopy: tabId => hostRef.current.saveCopyRef.current(tabId),
-    resetTabDocument: (session, contents) => hostRef.current.resetTabDocumentRef.current(session, contents),
-    requestCloseTab: id => hostRef.current.requestCloseTabRef.current(id),
-    showTransientStatus: message => hostRef.current.showTransientStatus(message),
-  })
-  const conflictSaveRef = useRef(conflictSave)
-  conflictSaveRef.current = conflictSave
+  const [saveErrorCodeByTab, setSaveErrorCodeByTab] = useState<
+    Record<number, DocumentErrorCode | undefined>
+  >({})
 
   const saveBridge = useMemo(() => createDocumentSaveAppBridge({
     services,
@@ -238,6 +216,33 @@ export function useDocumentCoordinators(
       current.services.notifySuccess?.(current.t("notify.saveAsCompleted", { name: baseName(path) }))
     },
     syncDoc: views.syncDoc,
+    resetTabDocument: (session, contents) => hostRef.current.resetTabDocumentRef.current(session, contents),
+    onExternalSyncApplied: (rebased, nextContents, wasDirty, intent, byteLength) => {
+      views.materializer.discard(rebased.id)
+      if (intent === "takeDisk") {
+        hostRef.current.commitNormalization(clearTabNormalization(store.getNormalizationByTab(), rebased.id))
+      }
+      if (byteLength !== undefined) documentScaleRegistry.setBytes(rebased.id, byteLength)
+      documentScaleRegistry.resetLiveBytes(rebased.id)
+      const nextWorkspace = replaceTabSession(store.getWorkspace(), rebased)
+      if (store.setWorkspaceAndTabDoc) {
+        store.setWorkspaceAndTabDoc(nextWorkspace, rebased.id, nextContents)
+      } else {
+        store.setTabDoc(rebased.id, nextContents)
+        hostRef.current.commitWorkspace(nextWorkspace)
+      }
+      views.syncDoc(nextContents, rebased.id)
+      views.refreshTabImages(rebased.id)
+      if (sessionDirty(rebased, nextContents)) {
+        views.saveRecovery(rebased, nextContents)
+        hostRef.current.autosaveSchedule?.(rebased.id)
+      } else if (wasDirty) {
+        hostRef.current.autosaveCancel(rebased.id)
+        clearRecoveryAfterForget(recoveryWriter.forget(rebased.id), hostRef.current.services, recoveryKey(rebased))
+      }
+    },
+    recordMerge: (tabId, review) => store.setMergeReview(tabId, review),
+    clearMergeReview: tabId => store.clearMergeReview(tabId),
     clearRecovery: key => { void clearRecoveryRecord(hostRef.current.services, key) },
     cancelPendingRecovery: createPendingRecoveryCanceller({
       forget: tabId => recoveryWriter.forget(tabId),
@@ -250,19 +255,36 @@ export function useDocumentCoordinators(
     },
     incrementFocusToken: () => hostRef.current.setConflictFocusToken(token => token + 1),
     reportStatus: message => hostRef.current.showTransientStatus(message),
-    onSaveFailed: (tabId, code) => conflictSaveRef.current.onSaveFailed(tabId, code),
+    onSaveFailed: (tabId, code) => {
+      setSaveErrorCodeByTab(previous => ({ ...previous, [tabId]: code }))
+    },
   }), [
     services,
     store,
     registry,
     views,
     recoveryWriter,
+    documentScaleRegistry,
     tabSaveQueues,
     flushedContents,
     host.pollReadFailures,
     host.operationSeq,
   ])
-  const { saveFile, saveCopy, pollFileTabs } = saveBridge
+  const { saveFile, saveCopy, pollFileTabs, reconcile, markRestartConflict } = saveBridge
+
+  const conflictSave = useConflictSaveBinding({
+    services,
+    getTab: tabId => hostRef.current.tabById(tabId),
+    getContents: flushedContents,
+    getSaveStates: () => hostRef.current.store.getSaveStateByTab(),
+    commitSaveState: next => hostRef.current.commitSaveState(next),
+    saveFile: (...args) => hostRef.current.saveFileRef.current(...args),
+    saveCopy,
+    resetTabDocument: (session, contents) => hostRef.current.resetTabDocumentRef.current(session, contents),
+    reconcile,
+    requestCloseTab: id => hostRef.current.requestCloseTabRef.current(id),
+    saveErrorCodeByTab,
+  })
 
   const saveFileTracked = useMemo(() => {
     return async (
@@ -273,8 +295,6 @@ export function useDocumentCoordinators(
       try {
         await saveFile(tabId, trigger, mode)
       } finally {
-        // A successful save makes a pending autosave redundant; any remaining
-        // edit re-arms it through materialization.
         if (!store.isTabDirty(tabId)) {
           hostRef.current.autosaveCancel(tabId)
           recoveryWriter.clearDedup(tabId)
@@ -467,21 +487,8 @@ export function useDocumentCoordinators(
   commandsRef.current = commands
 
   return {
-    conflictSave,
-    saveFile: saveFileTracked,
-    saveCopy,
-    pollFileTabs,
-    openCoordinator,
-    treeActions,
-    commands,
-    acceptNormalization,
-    keepOriginalNumbers,
-    openRecent,
-    openFile,
-    chooseFolder,
-    commandsRef,
-    search,
-    findReplace,
-    history,
+    conflictSave, saveFile: saveFileTracked, saveCopy, pollFileTabs, markRestartConflict,
+    openCoordinator, treeActions, commands, acceptNormalization, keepOriginalNumbers,
+    openRecent, openFile, chooseFolder, commandsRef, search, findReplace, history,
   }
 }

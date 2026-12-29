@@ -1,14 +1,14 @@
-import type { DiskSnapshot, ExpectedDocumentVersion } from "./desktopServices"
-import { divergenceFromSnapshot, watcherIntent } from "./documentSaveCoordinator"
+import type { DiskSnapshot, ExistingDiskSnapshot, ExpectedDocumentVersion } from "./desktopServices"
+import { watcherIntent } from "./documentSaveCoordinator"
 import {
   applyDivergence,
+  clearDivergence,
   isFreshObservation,
   tabSaveState,
   updateTabSaveState,
-  type DiskDivergence,
   type SaveStateByTab,
 } from "./documentSaveState"
-import { sessionContentLoaded, sessionDirty, sessionPath, type EditorSession } from "./session"
+import { sessionContentLoaded, sessionPath, sessionUnanchoredBase, type EditorSession } from "./session"
 import type { Workspace } from "./workspace"
 
 const TAB_PROBE_CONCURRENCY = 8
@@ -20,13 +20,14 @@ export interface FileTabWatcherHost {
   readonly setSaveStates: (next: SaveStateByTab) => void
   readonly readDocumentVersion: (path: string) => Promise<ExpectedDocumentVersion>
   readonly readDocument: (path: string) => Promise<DiskSnapshot>
+  readonly reconcile: (tabId: number, disk: ExistingDiskSnapshot) => void
   readonly logReadFailed: (error: unknown, tab: EditorSession, stage: "version" | "contents") => void
   readonly logReadRecovered?: (tab: EditorSession) => void
 }
 
 type PendingProbeOutcome =
   | {
-      readonly kind: "deletedExternally" | "pathChanged"
+      readonly kind: "deletedExternally" | "pathChanged" | "healed"
       readonly tabId: number
       readonly key: string
       readonly generation: number
@@ -92,8 +93,12 @@ export function createFileTabWatcher(
     }
     if (!current()) return null
     const intent = watcherIntent(tab, probe)
+    const currentSaveState = tabSaveState(host.getSaveStates(), tab.id)
     if (intent.kind === "ignore") {
       recovered()
+      if (currentSaveState.divergence.kind !== "none" && sessionUnanchoredBase(tab) === null) {
+        return { kind: "healed", tabId: tab.id, key, generation }
+      }
       return null
     }
     if (intent.kind === "deleted" || intent.kind === "pathChanged") {
@@ -103,6 +108,22 @@ export function createFileTabWatcher(
         tabId: tab.id,
         key,
         generation,
+      }
+    }
+    if (
+      probe.kind === "existing"
+      && currentSaveState.divergence.kind === "contentConflict"
+      && currentSaveState.divergence.disk.version.fingerprint === probe.version.fingerprint
+      && currentSaveState.divergence.disk.version.resolvedPath === probe.version.resolvedPath
+    ) {
+      recovered()
+      if (sessionUnanchoredBase(tab) !== null) return null
+      return {
+        kind: "diskChanged",
+        tabId: tab.id,
+        key,
+        generation,
+        disk: { kind: "existing", ...currentSaveState.divergence.disk },
       }
     }
     let disk: DiskSnapshot
@@ -124,8 +145,6 @@ export function createFileTabWatcher(
     }
   }
 
-  // One outage per document, not consecutive-message deduplication. The host
-  // may retain this map across bridge rebuilds; prune closed identities here.
   return async () => {
     const tabs = host.getWorkspace().tabs
     for (const [id, identity] of unreadable) {
@@ -134,6 +153,7 @@ export function createFileTabWatcher(
     const outcomes = await mapConcurrent(tabs, TAB_PROBE_CONCURRENCY, probeTab)
     let nextStates = host.getSaveStates()
     let changed = false
+    const diskChanges: Extract<PendingProbeOutcome, { kind: "diskChanged" }>[] = []
     for (const outcome of outcomes) {
       if (!outcome) continue
       const currentTab = host.getWorkspace().tabs.find(
@@ -141,21 +161,33 @@ export function createFileTabWatcher(
       )
       if (!currentTab) continue
       if (!isFreshObservation(tabSaveState(nextStates, outcome.tabId), outcome.generation)) continue
-      // Read local contents and classify dirty/conflict synchronously at commit
-      // time so edits made while slower sibling tabs probed are never lost to a
-      // stale clean-file snapshot.
-      const latestContents = host.getContents(outcome.tabId)
-      const divergence: Exclude<DiskDivergence, { kind: "none" }> = outcome.kind === "diskChanged"
-        ? divergenceFromSnapshot(outcome.disk, sessionDirty(currentTab, latestContents), latestContents)
-        : { kind: outcome.kind, localSnapshot: latestContents }
+      if (outcome.kind === "diskChanged") {
+        diskChanges.push(outcome)
+        continue
+      }
+      if (outcome.kind === "healed") {
+        nextStates = updateTabSaveState(
+          nextStates,
+          outcome.tabId,
+          clearDivergence(tabSaveState(nextStates, outcome.tabId)),
+        )
+        changed = true
+        continue
+      }
       nextStates = updateTabSaveState(
         nextStates,
         outcome.tabId,
-        applyDivergence(tabSaveState(nextStates, outcome.tabId), divergence),
+        applyDivergence(tabSaveState(nextStates, outcome.tabId), {
+          kind: outcome.kind,
+          localSnapshot: host.getContents(outcome.tabId),
+        }),
       )
       changed = true
     }
     if (changed) host.setSaveStates(nextStates)
+    for (const outcome of diskChanges) {
+      if (isTabCurrent(outcome.tabId, outcome.key, outcome.generation)) host.reconcile(outcome.tabId, outcome.disk)
+    }
   }
 }
 

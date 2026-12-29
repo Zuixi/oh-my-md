@@ -1,6 +1,6 @@
 import { useRef, useState } from "react"
 import type { DocumentErrorCode } from "./desktopServices"
-import { makeConflictActions } from "./conflictActions"
+import { makeConflictActions, type ConflictActionDeps } from "./conflictActions"
 import type { ConflictActionId } from "./documentSaveCoordinator"
 import {
   applyDivergence,
@@ -25,16 +25,14 @@ export interface ConflictSaveBindingHost {
   readonly saveFile: (tabId: number, trigger: SaveTrigger, mode?: SaveMode | boolean) => Promise<void>
   readonly saveCopy: (tabId: number) => Promise<void>
   readonly resetTabDocument: (session: EditorSession, contents: string) => boolean
+  readonly reconcile: ConflictActionDeps["reconcile"]
   readonly requestCloseTab: (tabId: number) => void
-  readonly showTransientStatus: (message: string) => void
+  readonly saveErrorCodeByTab: Readonly<Record<number, DocumentErrorCode | undefined>>
 }
 
 export function useConflictSaveBinding(host: ConflictSaveBindingHost) {
   const [diffOpenTabId, setDiffOpenTabId] = useState<number | null>(null)
   const [diffRefreshed, setDiffRefreshed] = useState(false)
-  const [saveErrorCodeByTab, setSaveErrorCodeByTab] = useState<
-    Record<number, DocumentErrorCode | undefined>
-  >({})
 
   const hostRef = useRef(host)
   hostRef.current = host
@@ -57,6 +55,7 @@ export function useConflictSaveBinding(host: ConflictSaveBindingHost) {
         if (!tab) return false
         return hostRef.current.resetTabDocument(openSession(tab, snapshot), snapshot.contents)
       },
+      reconcile: (tabId, disk, intent) => hostRef.current.reconcile(tabId, disk, intent),
       setDivergence: (tabId, divergence) => {
         hostRef.current.commitSaveState(updateTabSaveState(
           hostRef.current.getSaveStates(),
@@ -83,7 +82,6 @@ export function useConflictSaveBinding(host: ConflictSaveBindingHost) {
         setDiffRefreshed(false)
       },
       closeTab: tabId => hostRef.current.requestCloseTab(tabId),
-      reportStatus: message => hostRef.current.showTransientStatus(message),
       clearRecoveryForTab: tabId => {
         const tab = hostRef.current.getTab(tabId)
         if (!tab) return
@@ -98,11 +96,8 @@ export function useConflictSaveBinding(host: ConflictSaveBindingHost) {
     onConflictAction: (action: ConflictActionId, tabId: number) => {
       void conflictActionsRef.current[action](tabId)
     },
-    onSaveFailed: (tabId: number, code: DocumentErrorCode) => {
-      setSaveErrorCodeByTab(previous => ({ ...previous, [tabId]: code }))
-    },
     saveErrorCodeFor: (state: DocumentSaveState, tabId: number) =>
-      state.lifecycle.kind === "saveFailed" ? saveErrorCodeByTab[tabId] : undefined,
+      state.lifecycle.kind === "saveFailed" ? host.saveErrorCodeByTab[tabId] : undefined,
     handleDiskFingerprintChange: (_fingerprint: string) => {
       setDiffRefreshed(true)
     },

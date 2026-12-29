@@ -21,10 +21,6 @@ export type SaveLifecycle =
 export type DiskDivergence =
   | { readonly kind: "none" }
   | {
-      readonly kind: "externalChanged"
-      readonly disk: ExistingDiskSnapshot
-    }
-  | {
       readonly kind: "contentConflict"
       readonly localSnapshot: string
       readonly disk: ExistingDiskSnapshot
