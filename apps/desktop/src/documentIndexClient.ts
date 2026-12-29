@@ -1,4 +1,9 @@
-import { EMPTY_DOCUMENT_INDEX_SNAPSHOT } from "@omd/engine"
+import {
+  DEFAULT_MARKDOWN_SYNTAX,
+  EMPTY_DOCUMENT_INDEX_SNAPSHOT,
+  sameMarkdownSyntax,
+  type MarkdownSyntaxOptions,
+} from "@omd/engine"
 import {
   createInProcessIndexWorker,
   type DocumentIndexWorkerLike,
@@ -43,10 +48,16 @@ export const INDEX_EAGER_MAX_CHARS = 2 * 1024 * 1024
 export const MAX_WORKER_RESTARTS = 2
 const MAX_RESYNC_PER_VERSION = 1
 
+function toMarkdownSyntax(options?: Partial<MarkdownSyntaxOptions>): MarkdownSyntaxOptions {
+  if (!options) return DEFAULT_MARKDOWN_SYNTAX
+  return { subscript: options.subscript === true, superscript: options.superscript === true }
+}
+
 export function createDocumentIndexClient(options?: {
   readonly createWorker?: DocumentIndexWorkerFactory
   readonly createFallbackWorker?: DocumentIndexWorkerFactory
   readonly coalesceMs?: number
+  readonly markdownSyntax?: Partial<MarkdownSyntaxOptions>
   readonly onError?: (event: DocumentIndexErrorEvent) => void
 }): DocumentIndexClient {
   const createWorker = options?.createWorker ?? createDefaultIndexWorker
@@ -57,6 +68,7 @@ export function createDocumentIndexClient(options?: {
   const hub = createIndexSubscriptionHub()
   const snapshots = new Map<number, IndexedTabSnapshot>()
   const tracks = new Map<number, TabTrack>()
+  let markdownSyntax = toMarkdownSyntax(options?.markdownSyntax)
   let worker: DocumentIndexWorkerLike | null = null
   let activeTabId: number | null = null
   let workerRestarts = 0
@@ -212,6 +224,9 @@ export function createDocumentIndexClient(options?: {
       if (activeTabId !== null && !tracks.get(activeTabId)?.deferred) resyncTab(activeTabId)
     }
     worker = created
+    if (!sameMarkdownSyntax(markdownSyntax, DEFAULT_MARKDOWN_SYNTAX)) {
+      worker.postMessage({ type: "setMarkdownSyntax", markdownSyntax })
+    }
     return worker
   }
 
@@ -371,6 +386,14 @@ export function createDocumentIndexClient(options?: {
     })
   }
 
+  function setMarkdownSyntax(nextOptions: MarkdownSyntaxOptions): void {
+    const next = toMarkdownSyntax(nextOptions)
+    if (sameMarkdownSyntax(markdownSyntax, next)) return
+    markdownSyntax = next
+    if (disposed) return
+    worker?.postMessage({ type: "setMarkdownSyntax", markdownSyntax: next })
+  }
+
   function ensureIndexed(tabId: number): void {
     if (disposed) return
     const track = tracks.get(tabId)
@@ -442,6 +465,7 @@ export function createDocumentIndexClient(options?: {
     applyChanges,
     replaceDocument,
     setIncludeStats,
+    setMarkdownSyntax,
     ensureIndexed,
     retryTab,
     setActiveTab,

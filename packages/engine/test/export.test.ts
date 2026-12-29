@@ -3,10 +3,21 @@ import { exportHtml, exportRichHtml } from "../src/export/html"
 import { EXPORT_BODY_CSS } from "../src/export/styles"
 import { makeState } from "./helpers"
 
+const ALL_RISE = { subscript: true, superscript: true } as const
+
 const COMBO_TABLE = [
   "| cell |",
   "|------|",
   "| <kbd>Ctrl</kbd> H~2~O 2^10^ [ref][id] ![pic][img] `a \\| b` |",
+  "",
+  '[id]: https://r.example "RT"',
+  '[img]: ./c.png "CT"',
+].join("\n")
+
+const COMBO_HTML_RISE_TABLE = [
+  "| cell |",
+  "|------|",
+  "| <kbd>Ctrl</kbd> H<sub>2</sub>O 2<sup>10</sup> [ref][id] ![pic][img] `a \\| b` |",
   "",
   '[id]: https://r.example "RT"',
   '[img]: ./c.png "CT"',
@@ -86,12 +97,12 @@ describe("html export", () => {
   })
 
   it("projects every cell construct through the single cell model", () => {
-    const doc = [
+    const htmlRiseDoc = [
       "| pipe | break | list | image | math | rise |",
       "|---|---|---|---|---|---|",
-      "| a \\| b | before<br>after | 1. one<br>2. `two` | ![alt](x.png) | $x_1$ | H~2~O 2^10^ |",
+      "| a \\| b | before<br>after | 1. one<br>2. `two` | ![alt](x.png) | $x_1$ | H<sub>2</sub>O 2<sup>10</sup> |",
     ].join("\n")
-    const html = exportHtml(makeState(doc))
+    const html = exportHtml(makeState(htmlRiseDoc))
     expect(html).toContain("<td>a | b</td>")
     expect(html).not.toContain("a \\| b")
     expect(html).toContain("<td>before<br>after</td>")
@@ -100,6 +111,19 @@ describe("html export", () => {
     expect(html).toContain("<td><code>x_1</code></td>")
     expect(html).toContain("<sub>2</sub>")
     expect(html).toContain("<sup>10</sup>")
+
+    const shorthandDoc = [
+      "| rise |",
+      "|---|",
+      "| H~2~O 2^10^ |",
+    ].join("\n")
+    const defaultHtml = exportHtml(makeState(shorthandDoc))
+    expect(defaultHtml).toContain("H~2~O 2^10^")
+    expect(defaultHtml).not.toContain("<sub>2</sub>")
+    expect(defaultHtml).not.toContain("<sup>10</sup>")
+    const optInHtml = exportHtml(makeState(shorthandDoc, [], undefined, ALL_RISE))
+    expect(optInHtml).toContain("<sub>2</sub>")
+    expect(optInHtml).toContain("<sup>10</sup>")
   })
 
   it("resolves cell references defined after the table, with titles", () => {
@@ -148,13 +172,19 @@ describe("html export", () => {
   })
 
   it("projects kbd beside sub/sup, titled references and a shielded pipe without loss", () => {
-    const html = exportHtml(makeState(COMBO_TABLE))
+    const html = exportHtml(makeState(COMBO_HTML_RISE_TABLE))
     expect(html).toContain("<kbd>Ctrl</kbd>")
     expect(html).toContain("<sub>2</sub>")
     expect(html).toContain("<sup>10</sup>")
     expect(html).toContain('<a href="https://r.example" title="RT">ref</a>')
     expect(html).toContain('<img src="./c.png" alt="pic" title="CT">')
     expect(html).toContain("<code>a | b</code>")
+
+    const optInHtml = exportHtml(makeState(COMBO_TABLE, [], undefined, ALL_RISE))
+    expect(optInHtml).toContain("<kbd>Ctrl</kbd>")
+    expect(optInHtml).toContain("<sub>2</sub>")
+    expect(optInHtml).toContain("<sup>10</sup>")
+    expect(optInHtml).toContain("<code>a | b</code>")
   })
 
   it("includes base typography CSS in sync export", () => {

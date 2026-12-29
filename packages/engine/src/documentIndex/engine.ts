@@ -1,6 +1,11 @@
 import { ChangeSet, type Text } from "@codemirror/state"
 import { TreeFragment, type ChangedRange, type PartialParse, type Tree } from "@lezer/common"
 import { markdownStructureParser } from "../parse/markdownStructure"
+import {
+  normalizeMarkdownSyntax,
+  sameMarkdownSyntax,
+  type MarkdownSyntaxOptions,
+} from "../parse/syntaxOptions"
 import { extractDocumentIndexSnapshot } from "./extract"
 import {
   resolveIncrementalStats,
@@ -38,6 +43,7 @@ export interface DocumentIndexEngine {
     options?: { readonly includeStats?: boolean },
   ) => boolean
   readonly setIncludeStats: (key: string, includeStats: boolean) => boolean
+  readonly setMarkdownSyntax: (options: Partial<MarkdownSyntaxOptions>) => boolean
   readonly step: (key: string, budgetMs?: number) => DocumentIndexStepResult
   readonly computeSync: (key: string) => DocumentIndexSnapshot | null
   readonly has: (key: string) => boolean
@@ -50,11 +56,13 @@ export function createDocumentIndexEngine(options?: {
   readonly maxDocs?: number
   readonly maxTotalChars?: number
   readonly now?: () => number
+  readonly markdownSyntax?: Partial<MarkdownSyntaxOptions>
 }): DocumentIndexEngine {
   const maxDocs = Math.max(1, options?.maxDocs ?? DEFAULT_MAX_INDEXED_DOCS)
   const maxTotalChars = Math.max(1, options?.maxTotalChars ?? DEFAULT_MAX_INDEXED_CHARS)
   const now = options?.now ?? (() => performance.now())
   const entries = new Map<string, IndexedEntry>()
+  let markdownSyntax = normalizeMarkdownSyntax(options?.markdownSyntax)
   let totalChars = 0
   let touchClock = 0
 
@@ -87,10 +95,22 @@ export function createDocumentIndexEngine(options?: {
 
   function ensurePendingParse(entry: IndexedEntry): PartialParse {
     if (entry.pendingParse) return entry.pendingParse
-    const parser = markdownStructureParser()
+    const parser = markdownStructureParser(markdownSyntax)
     const parse = parser.startParse(new TextInput(entry.doc), entry.fragments)
     entry.pendingParse = parse
     return parse
+  }
+
+  function setMarkdownSyntax(nextOptions: Partial<MarkdownSyntaxOptions>): boolean {
+    const next = normalizeMarkdownSyntax(nextOptions)
+    if (sameMarkdownSyntax(markdownSyntax, next)) return false
+    markdownSyntax = next
+    for (const entry of entries.values()) {
+      entry.fragments = []
+      entry.pendingParse = null
+      entry.snapshot = null
+    }
+    return true
   }
 
   function finalizeTree(entry: IndexedEntry, tree: Tree): DocumentIndexSnapshot {
@@ -216,6 +236,7 @@ export function createDocumentIndexEngine(options?: {
     open,
     applyChanges,
     setIncludeStats,
+    setMarkdownSyntax,
     step,
     computeSync,
     has: key => entries.has(key),

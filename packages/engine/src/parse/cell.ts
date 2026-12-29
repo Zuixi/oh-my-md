@@ -9,11 +9,13 @@ import { linkParts } from "../semantic/link"
 import { stringReferenceContext, type MarkdownReferenceContext } from "../semantic/references"
 import { resolveEmoji } from "./emoji"
 import { decodeHtmlEntity } from "./entities"
-import { MARKDOWN_SYNTAX_EXTENSIONS } from "./markdownStructure"
+import { markdownSyntaxExtensions } from "./markdownStructure"
+import { markdownSyntaxKey, type MarkdownSyntaxOptions } from "./syntaxOptions"
 
 export interface CellParseOptions {
   resolveReference?: MarkdownReferenceContext["resolveReference"]
   pipeEscapes?: "markdown" | "gfm-table"
+  markdownSyntax?: MarkdownSyntaxOptions
 }
 
 export type CellNode =
@@ -53,16 +55,18 @@ export interface CellLanguage {
   readonly parser: Parser
 }
 
-let language: CellLanguage | null = null
+const cachedCellLanguages: Array<CellLanguage | undefined> = []
 
-export function cellLanguage(): CellLanguage {
-  if (!language) {
-    const parser = baseMarkdownParser
-      .configure([...MARKDOWN_SYNTAX_EXTENSIONS])
-      .configure({ remove: CELL_REMOVED_BLOCKS })
-    language = { parser }
-  }
-  return language
+export function cellLanguage(options?: Partial<MarkdownSyntaxOptions>): CellLanguage {
+  const key = markdownSyntaxKey(options)
+  const existing = cachedCellLanguages[key]
+  if (existing) return existing
+  const parser = baseMarkdownParser
+    .configure([...markdownSyntaxExtensions(options)])
+    .configure({ remove: CELL_REMOVED_BLOCKS })
+  const created: CellLanguage = { parser }
+  cachedCellLanguages[key] = created
+  return created
 }
 
 interface CellContext extends MarkdownReferenceContext {
@@ -272,13 +276,14 @@ export function parseCell(source: string, options?: CellParseOptions): readonly 
   if (!source) return EMPTY_CELL_NODES
   const cacheable = source.length <= MAX_CACHED_CELL_CHARS
   const cache = cacheable ? cellCacheFor(options?.resolveReference) : null
-  const key = cacheable ? `${options?.pipeEscapes ?? "markdown"}\0${source}` : ""
+  const syntaxKey = markdownSyntaxKey(options?.markdownSyntax)
+  const key = cacheable ? `${syntaxKey}\0${options?.pipeEscapes ?? "markdown"}\0${source}` : ""
   if (cache) {
     const cached = cache.get(key)
     if (cached !== undefined) return cached.nodes
   }
   const nodes = cellChildren(
-    cellLanguage().parser.parse(source).topNode,
+    cellLanguage(options?.markdownSyntax).parser.parse(source).topNode,
     source,
     cellContext(source, options),
   )

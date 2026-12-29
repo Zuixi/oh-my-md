@@ -95,7 +95,7 @@ export function renderCellSlot(
   el: HTMLElement,
   cell: TableCellData | null,
   resolveSrc?: ResolveSrc,
-  resolveReference?: CellParseOptions["resolveReference"],
+  cellOptions?: CellParseOptions,
 ): void {
   if (el.hasAttribute("style")) el.style.removeProperty("position")
   if (el.childNodes.length > 0) el.replaceChildren()
@@ -110,7 +110,10 @@ export function renderCellSlot(
     el.removeAttribute("aria-disabled")
     el.removeAttribute("title")
   }
-  renderTableCellContent(el, cell.text, resolveSrc, { pipeEscapes: "gfm-table", resolveReference })
+  renderTableCellContent(el, cell.text, resolveSrc, {
+    pipeEscapes: "gfm-table",
+    ...cellOptions,
+  })
 }
 
 export function tableEqualityKey(table: TableData): string {

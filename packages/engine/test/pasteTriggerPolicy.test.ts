@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import { escapePasteText, type PasteTextContext } from "../src/paste/triggerPolicy"
 import { parseCell } from "../src/parse/cell"
+import type { MarkdownSyntaxOptions } from "../src/parse/syntaxOptions"
 
 
 type Mode = "minimal" | "strict"
@@ -162,13 +163,30 @@ describe("project dialect triggers", () => {
   it.each<[string, string]>([
     ["==mark==", "\\=\\=mark\\=\\="],
     ["===", "==="],
-    ["H~2~O", "H\\~2\\~O"],
-    ["x^2^", "x\\^2\\^"],
+    ["H~2~O", "H~2~O"],
+    ["x^2^", "x^2^"],
+    ["<sub>2</sub>", "\\<sub>2\\</sub>"],
+    ["<sup>2</sup>", "\\<sup>2\\</sup>"],
+    ["4~6 人日；含弱网缓存优化约 4~7 人日", "4~6 人日；含弱网缓存优化约 4~7 人日"],
     ["a ~ b", "a ~ b"],
     ["$$x$$", "$$x$$"],
     ["[^note]", "\\[^note]"],
-  ])("escapes %j as %j", (value, expected) => {
+  ])("escapes %j as %j under default syntax", (value, expected) => {
     check(value, "paragraph", "minimal", expected)
+  })
+
+  it("escapes ~x~ and ^x^ only when their respective opt-in flags are enabled", () => {
+    const subOnly: MarkdownSyntaxOptions = { subscript: true, superscript: false }
+    const supOnly: MarkdownSyntaxOptions = { subscript: false, superscript: true }
+    const both: MarkdownSyntaxOptions = { subscript: true, superscript: true }
+
+    expect(escapePasteText("H~2~O", "paragraph", "minimal", subOnly)).toBe("H\\~2\\~O")
+    expect(escapePasteText("x^2^", "paragraph", "minimal", subOnly)).toBe("x^2^")
+    expect(escapePasteText("H~2~O", "paragraph", "minimal", supOnly)).toBe("H~2~O")
+    expect(escapePasteText("x^2^", "paragraph", "minimal", supOnly)).toBe("x\\^2\\^")
+    expect(escapePasteText("4~6 人日；含弱网缓存优化约 4~7 人日", "paragraph", "minimal", both))
+      .toBe("4~6 人日；含弱网缓存优化约 4~7 人日")
+    expect(escapePasteText("2^3 + 2^4", "paragraph", "minimal", both)).toBe("2^3 + 2^4")
   })
 
   it.each<[string, string]>([
@@ -252,7 +270,12 @@ describe("strict mode", () => {
 })
 
 describe("extension drift", () => {
-  const CATEGORIES: Readonly<Record<string, { context: PasteTextContext; value: string; expected: string }>> = {
+  const CATEGORIES: Readonly<Record<string, {
+    context: PasteTextContext
+    value: string
+    expected: string
+    markdownSyntax?: Partial<MarkdownSyntaxOptions>
+  }>> = {
     BareAutolink: { context: "paragraph", value: "https://example.dev/a", expected: "https\\://example.dev/a" },
     Table: { context: "lineStart", value: "| a | b |", expected: "\\| a | b |" },
     TaskList: { context: "lineStart", value: "[ ] todo", expected: "\\[ ] todo" },
@@ -261,7 +284,19 @@ describe("extension drift", () => {
     EmptyBulletItem: { context: "lineStart", value: "para\n- ", expected: "para\n\\- " },
     Footnotes: { context: "paragraph", value: "[^note]", expected: "\\[^note]" },
     Math: { context: "paragraph", value: "$x$", expected: "\\$x\\$" },
-    Rise: { context: "paragraph", value: "H~2~O", expected: "H\\~2\\~O" },
+    RiseHtml: { context: "paragraph", value: "H<sub>2</sub>O", expected: "H\\<sub>2\\</sub>O" },
+    SubscriptTilde: {
+      context: "paragraph",
+      value: "H~2~O",
+      expected: "H\\~2\\~O",
+      markdownSyntax: { subscript: true },
+    },
+    SuperscriptCaret: {
+      context: "paragraph",
+      value: "x^2^",
+      expected: "x\\^2\\^",
+      markdownSyntax: { superscript: true },
+    },
     Highlight: { context: "paragraph", value: "==x==", expected: "\\=\\=x\\=\\=" },
     CjkUnderscore: { context: "paragraph", value: "中_文_了", expected: "中\\_文\\_了" },
     Emoji: { context: "paragraph", value: ":smile:", expected: "\\:smile:" },
@@ -270,8 +305,12 @@ describe("extension drift", () => {
   function registeredExtensions(): string[] {
     const path = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "parse", "markdownStructure.ts")
     const source = readFileSync(path, "utf8")
-    const list = /MARKDOWN_SYNTAX_EXTENSIONS[^=]*=\s*\[([\s\S]*?)\n\]/.exec(source)?.[1] ?? ""
-    return [...list.matchAll(/\b[A-Z][A-Za-z0-9]*\b/g)].map(match => match[0])
+    const core = /CORE_MARKDOWN_SYNTAX_EXTENSIONS[^=]*=\s*\[([\s\S]*?)\n\]/.exec(source)?.[1] ?? ""
+    const optional = /OPTIONAL_MARKDOWN_SYNTAX_EXTENSIONS[^=]*=\s*\{([\s\S]*?)\n\}/.exec(source)?.[1] ?? ""
+    return [
+      ...[...core.matchAll(/\b[A-Z][A-Za-z0-9]*\b/g)].map(match => match[0]),
+      ...[...optional.matchAll(/\b[A-Z][A-Za-z0-9]*\b/g)].map(match => match[0]),
+    ]
   }
 
   it("names every registered parser extension", () => {
@@ -280,7 +319,9 @@ describe("extension drift", () => {
   })
 
   it.each(Object.entries(CATEGORIES))("escapes the %s category", (_name, category) => {
-    expect(escapePasteText(category.value, category.context, "minimal")).toBe(category.expected)
+    expect(
+      escapePasteText(category.value, category.context, "minimal", category.markdownSyntax),
+    ).toBe(category.expected)
   })
 })
 

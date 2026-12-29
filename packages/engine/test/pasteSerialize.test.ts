@@ -81,8 +81,8 @@ describe("inline serialization", () => {
     ["highlight", [highlight(text("mark"))], "==mark=="],
     ["underline", [underline(text("u"))], "<u>u</u>"],
     ["kbd", [kbd(text("Ctrl"))], "<kbd>Ctrl</kbd>"],
-    ["subscript", [text("H"), subscript(text("2")), text("O")], "H~2~O"],
-    ["superscript", [text("x"), superscript(text("2"))], "x^2^"],
+    ["subscript", [text("H"), subscript(text("2")), text("O")], "H<sub>2</sub>O"],
+    ["superscript", [text("x"), superscript(text("2"))], "x<sup>2</sup>"],
     ["nested emphasis", [strong(emphasis(text("both")))], "***both***"],
     ["code", [code("x = 1")], "`x = 1`"],
     ["mathInline", [mathInline("x^2 + y^2")], "$x^2 + y^2$"],
@@ -92,6 +92,34 @@ describe("inline serialization", () => {
     ["literal markdown text", [text("**not bold**")], "\\*\\*not bold\\*\\*"],
   ])("serializes %s", (_name, children, expected) => {
     expect(markdown(doc(paragraph(...children)))).toBe(expected)
+  })
+
+  it("serializes sub/sup shorthand when enabled and falls back to HTML tags on whitespace or bare markers", () => {
+    const allRise = { subscript: true, superscript: true } as const
+    expect(serializePasteDocument(doc(paragraph(text("H"), subscript(text("2")), text("O"))), {
+      mode: "minimal",
+      resolveAsset: () => null,
+      markdownSyntax: allRise,
+    }).text).toBe("H~2~O")
+    expect(serializePasteDocument(doc(paragraph(text("x"), superscript(text("2")))), {
+      mode: "minimal",
+      resolveAsset: () => null,
+      markdownSyntax: allRise,
+    }).text).toBe("x^2^")
+    expect(serializePasteDocument(doc(paragraph(subscript(text("a b")))), {
+      mode: "minimal",
+      resolveAsset: () => null,
+      markdownSyntax: allRise,
+    }).text).toBe("<sub>a b</sub>")
+    expect(serializePasteDocument(doc(paragraph(subscript(text("a~b")))), {
+      mode: "minimal",
+      resolveAsset: () => null,
+      markdownSyntax: allRise,
+    }).text).toBe("<sub>a~b</sub>")
+    expect(serializePasteDocument(doc(paragraph(superscript(text("a<b>")))), {
+      mode: "minimal",
+      resolveAsset: () => null,
+    }).text).toBe(String.raw`<sup>a\<b\></sup>`)
   })
 
   it("keeps the fixed HTML children literal", () => {
@@ -437,8 +465,25 @@ describe("cell model round trips", () => {
       table: table([[ [paragraph(text("H"), subscript(text("2")), text("O"), superscript(text("3")))] ]]),
     })
     const source = tableCellSource(markdown(document), 0)
-    expect(source).toBe("H~2~O^3^")
+    expect(source).toBe("H<sub>2</sub>O<sup>3</sup>")
     expect(parseCell(source, GFM)).toEqual([
+      { type: "text", text: "H" },
+      { type: "sub", children: [{ type: "text", text: "2" }] },
+      { type: "text", text: "O" },
+      { type: "sup", children: [{ type: "text", text: "3" }] },
+    ])
+
+    const allRise = { subscript: true, superscript: true } as const
+    const shorthandSource = tableCellSource(
+      serializePasteDocument(document, {
+        mode: "minimal",
+        resolveAsset: () => null,
+        markdownSyntax: allRise,
+      }).text,
+      0,
+    )
+    expect(shorthandSource).toBe("H~2~O^3^")
+    expect(parseCell(shorthandSource, { ...GFM, markdownSyntax: allRise })).toEqual([
       { type: "text", text: "H" },
       { type: "sub", children: [{ type: "text", text: "2" }] },
       { type: "text", text: "O" },

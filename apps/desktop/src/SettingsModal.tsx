@@ -26,6 +26,7 @@ import {
   loggingStatusKind,
   type LoggingStatusKind,
 } from "./SettingsDiagnosticsSection"
+import { SettingsMarkdownSyntaxSection } from "./SettingsMarkdownSyntaxSection"
 import { SettingsUpdatesSection } from "./SettingsUpdatesSection"
 import type { UpdateState, UpdateUiStatus } from "./updateCoordinator"
 import type { UpdateActions } from "./useAppLifecycleEffects"
@@ -418,6 +419,8 @@ export function SettingsModal(props: SettingsModalProps) {
                   )}
                 />
               </div>
+
+              <SettingsMarkdownSyntaxSection settings={settings} onUpdate={update} />
             </div>
           ) : null}
 

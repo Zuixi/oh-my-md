@@ -1,6 +1,10 @@
 import { Compartment, Facet } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { markdownLanguageSupport } from "./parse/markdown"
+import {
+  markdownSyntaxCompartment,
+  markdownSyntaxExtension,
+} from "./parse/markdown"
+import type { MarkdownSyntaxOptions } from "./parse/syntaxOptions"
 import { emojiCompletion } from "./parse/emojiComplete"
 import { livePreviewCompartment, livePreviewExt, isLivePreview, toggleKeymap } from "./modes/livePreview"
 import { codeSyntaxHighlighting } from "./highlight/codeHighlight"
@@ -302,6 +306,13 @@ export {
   setSafeModeRendering,
 } from "./safeModeRendering"
 export { DEFAULT_AUTO_PAIR, setAutoPair, type AutoPairOptions } from "./format/autoPair"
+export {
+  DEFAULT_MARKDOWN_SYNTAX,
+  markdownSyntaxFacet,
+  sameMarkdownSyntax,
+  type MarkdownSyntaxOptions,
+} from "./parse/syntaxOptions"
+export { setMarkdownSyntax } from "./parse/markdown"
 export { inVerbatim } from "./parse/verbatim"
 
 export interface EngineOptions {
@@ -311,6 +322,7 @@ export interface EngineOptions {
   tableLabels?: TableLabelsInput
   defaultLivePreview?: boolean
   autoPair?: AutoPairOptions
+  markdownSyntax?: MarkdownSyntaxOptions
   performancePolicy?: EditorPerformancePolicy | null
   onInspectMedia?: MediaInspectHandler
 }
@@ -334,7 +346,7 @@ export function editorExtensions(options: EngineOptions = {}) {
   const policy = options.performancePolicy ?? null
   const imageResolverCompartment = new Compartment()
   return [
-    markdownLanguageSupport(),
+    markdownSyntaxCompartment.of(markdownSyntaxExtension(options.markdownSyntax)),
     emojiCompletion,
     tableKeymap,
     codeLineKeymap,

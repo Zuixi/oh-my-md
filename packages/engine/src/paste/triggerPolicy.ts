@@ -13,6 +13,11 @@
  */
 
 import { resolveEmoji } from "../parse/emoji"
+import { hasUnescapedRiseWhitespace } from "../parse/rise"
+import {
+  normalizeMarkdownSyntax,
+  type MarkdownSyntaxOptions,
+} from "../parse/syntaxOptions"
 
 export type PasteTextContext =
   | "paragraph"
@@ -27,27 +32,24 @@ export type PasteTextContext =
 /** CommonMark 可转义 ASCII 标点；strict 模式对每个字符前置反斜杠。 */
 const ESCAPABLE = new Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
-/** CommonMark 的空白：只有空格、制表、换行（NBSP 不是）。 */
 const WHITESPACE = /[ \t\n\r]/
 const PUNCT = /[\p{P}\p{S}]/u
-/** 与 `parse/cjkUnderscore.ts` 同一组 CJK 脚本；flanking 时按标点算。 */
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const ENTITY = /&(?:#\d+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/g
 const EMOJI_ALIAS = /:([a-z0-9_+-]+):/g
-/** 强调家族 + 方言 delimiter：`emphasis` 上下文的边界需要额外隔离。 */
-const DELIMITERS = new Set(["*", "_", "~", "^", "=", "`", "$"])
+const BASE_DELIMITERS = new Set(["*", "_", "~", "=", "`", "$"])
 const TAG_START = /[A-Za-z/!?]/
 
-/** escapePasteText 的唯一入口。 */
 export function escapePasteText(
   value: string,
   context: PasteTextContext,
   mode: "minimal" | "strict",
+  markdownSyntax?: Partial<MarkdownSyntaxOptions>,
 ): string {
-  // destination / attribute 是专用编码，不是「可见文本」：两种模式一致。
   if (context === "linkDestination") return encodeDestination(value)
   if (context === "htmlAttribute") return encodeAttribute(value)
-  return mode === "strict" ? strictText(value, context) : minimalText(value, context)
+  if (mode === "strict") return strictText(value, context)
+  return minimalText(value, context, normalizeMarkdownSyntax(markdownSyntax))
 }
 
 // ---------------------------------------------------------------- strict
@@ -83,23 +85,25 @@ function protectIndentation(value: string): string {
 
 // ---------------------------------------------------------------- minimal
 
-function minimalText(value: string, context: PasteTextContext): string {
+function minimalText(
+  value: string,
+  context: PasteTextContext,
+  syntax: MarkdownSyntaxOptions,
+): string {
   const marks = new Set<number>()
-  markInlineTriggers(value, marks)
+  markInlineTriggers(value, marks, syntax)
   if (context === "linkLabel") markAll(value, marks, "[]")
   if (context === "htmlText") markAll(value, marks, "<>")
-  if (context === "emphasis") markBoundaryDelimiters(value, marks)
+  if (context === "emphasis") markBoundaryDelimiters(value, marks, syntax)
   if (context === "lineStart") markLineStarts(value, marks)
   const cell = context === "tableCell"
   let out = ""
   for (let i = 0; i < value.length; i++) {
     const char = value[i]
-    // cell 源码是 GFM 行切分出的一段：字面反斜杠成对、管道逐个屏蔽。
     if (cell && char === "\\") { out += "\\\\"; continue }
     if (cell && char === "|") { out += "\\|"; continue }
     out += marks.has(i) ? "\\" + char : char
   }
-  // 行首缩进/制表符没有反斜杠转义：用等值实体编码打断（可见文本不变）。
   if (context === "lineStart") out = protectIndentation(out)
   return cell ? out.replace(/\r\n|\r|\n/g, " ") : out
 }
@@ -108,24 +112,33 @@ function markAll(value: string, marks: Set<number>, chars: string): void {
   for (let i = 0; i < value.length; i++) if (chars.includes(value[i])) marks.add(i)
 }
 
-/** emphasis 内部：与父 marker 相邻的 delimiter 必须隔离，否则会合并。 */
-function markBoundaryDelimiters(value: string, marks: Set<number>): void {
-  const last = value.length - 1
-  if (last < 0) return
-  if (DELIMITERS.has(value[0])) marks.add(0)
-  if (DELIMITERS.has(value[last])) marks.add(last)
+function isBoundaryDelimiter(char: string, syntax: MarkdownSyntaxOptions): boolean {
+  return BASE_DELIMITERS.has(char) || (syntax.superscript && char === "^")
 }
 
-function markInlineTriggers(value: string, marks: Set<number>): void {
-  // 行内代码：任何反引号都可能开启 code span。
+function markBoundaryDelimiters(
+  value: string,
+  marks: Set<number>,
+  syntax: MarkdownSyntaxOptions,
+): void {
+  const last = value.length - 1
+  if (last < 0) return
+  if (isBoundaryDelimiter(value[0], syntax)) marks.add(0)
+  if (isBoundaryDelimiter(value[last], syntax)) marks.add(last)
+}
+
+function markInlineTriggers(
+  value: string,
+  marks: Set<number>,
+  syntax: MarkdownSyntaxOptions,
+): void {
   markAll(value, marks, "`")
   const points = codePoints(value)
   markEmphasisRuns(points, marks)
-  // 每个方言 opener 只认自己合法的宽度：`$$` 不是 InlineMath，`===` 不是
-  // highlight，`^^` 不是 superscript，`~~`/`~` 分别是 strike/subscript。
   markPairedRuns(points, marks, "$", width => width === 1)
-  markPairedRuns(points, marks, "~", () => true)
-  markPairedRuns(points, marks, "^", width => width === 1)
+  markPairedRuns(points, marks, "~", width => width === 2)
+  if (syntax.subscript) markPairedRuns(points, marks, "~", width => width === 1, true)
+  if (syntax.superscript) markPairedRuns(points, marks, "^", width => width === 1, true)
   markPairedRuns(points, marks, "=", width => width === 2)
   markBrackets(value, marks)
   markAngles(value, marks)
@@ -231,16 +244,12 @@ interface DelimiterRun {
   readonly closes: boolean
 }
 
-/**
- * `$` / `~` / `^` / `=` 的 opener-closer 配对：只有同一行里真的能配成一对时
- * 才转义（`$x$` 转义，`$5` 直通）。`acceptsWidth` 是各 parser 的 opener 门槛：
- * `$$` 不是 InlineMath、`^^` 不是 superscript、`===` 不是 highlight。
- */
 function markPairedRuns(
   points: Points,
   marks: Set<number>,
   char: string,
   acceptsWidth: (width: number) => boolean,
+  forbidWhitespace = false,
 ): void {
   const { chars } = points
   const runs: DelimiterRun[] = []
@@ -266,6 +275,7 @@ function markPairedRuns(
       if (!runs[m].closes) continue
       const between = chars.slice(runs[k].end, runs[m].start)
       if (between.includes("\n")) break
+      if (forbidWhitespace && hasUnescapedRiseWhitespace(between)) break
       markPoints(points, marks, runs[k].start, runs[k].end)
       markPoints(points, marks, runs[m].start, runs[m].end)
       k = m

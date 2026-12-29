@@ -9,6 +9,11 @@
  * literal text 的转义规则全部来自 `./triggerPolicy`。
  */
 
+import { canUseRiseShorthand } from "../parse/rise"
+import {
+  normalizeMarkdownSyntax,
+  type MarkdownSyntaxOptions,
+} from "../parse/syntaxOptions"
 import type {
   PasteBlock,
   PasteBoundary,
@@ -27,13 +32,14 @@ export interface SerializePasteOptions {
   readonly mode: "minimal" | "strict"
   readonly resolveAsset: (key: string) => string | null
   readonly allowComplexTable?: boolean
+  readonly markdownSyntax?: Partial<MarkdownSyntaxOptions>
 }
 
 interface Ctx {
   readonly mode: "minimal" | "strict"
   readonly resolveAsset: (key: string) => string | null
   readonly allowComplexTable: boolean
-  /** 当前行内上下文是 GFM cell 源码（管道/反斜杠按 cell 规则编码）。 */
+  readonly markdownSyntax: MarkdownSyntaxOptions
   readonly cell: boolean
   unresolved: number
   unsupportedTables: number
@@ -55,6 +61,7 @@ export function serializePasteDocument(
     mode: options.mode,
     resolveAsset: options.resolveAsset,
     allowComplexTable,
+    markdownSyntax: normalizeMarkdownSyntax(options.markdownSyntax),
     cell: false,
     unresolved: 0,
     unsupportedTables: 0,
@@ -297,18 +304,15 @@ function inlineVisibleText(nodes: readonly PasteInline[]): string {
 
 // ----------------------------------------------------------------- inlines
 
-const WRAPPERS: Readonly<Record<Exclude<Wrapper["type"], "link">, readonly [string, string]>> = {
+const WRAPPERS: Readonly<Record<Exclude<Wrapper["type"], "link" | "subscript" | "superscript">, readonly [string, string]>> = {
   strong: ["**", "**"],
   emphasis: ["*", "*"],
   strike: ["~~", "~~"],
   highlight: ["==", "=="],
   underline: ["<u>", "</u>"],
   kbd: ["<kbd>", "</kbd>"],
-  subscript: ["~", "~"],
-  superscript: ["^", "^"],
 }
 
-/** `<u>` / `<kbd>` 里继续走 Lezer inline parser，`<`/`>` 必须保持字面。 */
 const TAG_CHILDREN: ReadonlySet<string> = new Set(["underline", "kbd"])
 
 function inlines(nodes: readonly PasteInline[], context: PasteTextContext, ctx: Ctx): string {
@@ -357,15 +361,28 @@ function inlines(nodes: readonly PasteInline[], context: PasteTextContext, ctx: 
 }
 
 function wrapperText(node: Wrapper, ctx: Ctx): string {
-  const [open, close] = WRAPPERS[node.type as Exclude<Wrapper["type"], "link">]
+  if (node.type === "subscript" || node.type === "superscript") {
+    const isSub = node.type === "subscript"
+    const enabled = isSub ? ctx.markdownSyntax.subscript : ctx.markdownSyntax.superscript
+    const marker = isSub ? "~" : "^"
+    if (enabled) {
+      const shorthandInner = inlines(node.children, "emphasis", ctx)
+      if (canUseRiseShorthand(shorthandInner, marker)) {
+        return marker + shorthandInner + marker
+      }
+    }
+    const tag = isSub ? "sub" : "sup"
+    const htmlInner = inlines(node.children, "htmlText", ctx)
+    return `<${tag}>${htmlInner}</${tag}>`
+  }
+  const [open, close] = WRAPPERS[node.type as Exclude<Wrapper["type"], "link" | "subscript" | "superscript">]
   const inner = inlines(node.children, TAG_CHILDREN.has(node.type) ? "htmlText" : "emphasis", ctx)
   return open + inner + close
 }
 
 function text(value: string, context: PasteTextContext, ctx: Ctx): string {
-  if (!ctx.cell) return escapePasteText(value, context, ctx.mode)
-  // cell 源码里所有文本都要屏蔽管道；label 还要挡住 `[]` 收尾。
-  const escaped = escapePasteText(value, "tableCell", ctx.mode)
+  if (!ctx.cell) return escapePasteText(value, context, ctx.mode, ctx.markdownSyntax)
+  const escaped = escapePasteText(value, "tableCell", ctx.mode, ctx.markdownSyntax)
   return context === "linkLabel" ? escapeBrackets(escaped) : escaped
 }
 

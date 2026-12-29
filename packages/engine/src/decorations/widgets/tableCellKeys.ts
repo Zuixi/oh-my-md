@@ -1,6 +1,7 @@
 import { isolateHistory, redo, undo } from "@codemirror/commands"
 import type { TransactionSpec } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
+import { markdownSyntaxFacet, type MarkdownSyntaxOptions } from "../../parse/syntaxOptions"
 import { exitTableAboveSpec, exitTableBelowSpec } from "../../format/tableKeymap"
 import { getTableEditSession } from "../../tables/directEdit"
 import { CELL_LINE_BREAK, trimmedCellLeadingOffset } from "../../tables/edit"
@@ -26,6 +27,7 @@ export interface CellKeyContext {
   readonly value: string
   readonly start: number
   readonly end: number
+  readonly markdownSyntax?: MarkdownSyntaxOptions
 }
 
 export interface CellKeyEvent {
@@ -127,7 +129,7 @@ export function cellKeyIntent(event: CellKeyEvent, ctx: CellKeyContext): CellKey
       const prev = neighbor(ctx, -1)
       return prev && { kind: "move", ...prev, caret: clampCaret(ctx.cell(prev.row, prev.column), Infinity) }
     }
-    const step = stepOverHiddenCellMarks(ctx.value, ctx.start, -1)
+    const step = stepOverHiddenCellMarks(ctx.value, ctx.start, -1, { markdownSyntax: ctx.markdownSyntax })
     if (step?.kind === "edge") {
       const prev = neighbor(ctx, -1)
       return prev && { kind: "move", ...prev, caret: clampCaret(ctx.cell(prev.row, prev.column), Infinity) }
@@ -139,7 +141,7 @@ export function cellKeyIntent(event: CellKeyEvent, ctx: CellKeyContext): CellKey
       const next = neighbor(ctx, 1)
       return next && { kind: "move", ...next }
     }
-    const step = stepOverHiddenCellMarks(ctx.value, ctx.start, 1)
+    const step = stepOverHiddenCellMarks(ctx.value, ctx.start, 1, { markdownSyntax: ctx.markdownSyntax })
     if (step?.kind === "edge") {
       const next = neighbor(ctx, 1)
       return next && { kind: "move", ...next }
@@ -173,6 +175,7 @@ function keyContext(table: TableContext, deps: CellKeyDeps): CellKeyContext {
     value: input.value,
     start: input.selectionStart ?? 0,
     end: input.selectionEnd ?? input.selectionStart ?? 0,
+    markdownSyntax: deps.view.state.facet(markdownSyntaxFacet),
   }
 }
 

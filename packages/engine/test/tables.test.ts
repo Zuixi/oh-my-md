@@ -142,7 +142,7 @@ describe("tables", () => {
   })
 
   it("keeps every CellNode kind of a mixed cell in the widget DOM", async () => {
-    const src = "| cell |\n|------|\n| <kbd>Ctrl</kbd> H~2~O 2^10^ [ref][id] ![pic][img] `a \\| b` |"
+    const src = "| cell |\n|------|\n| <kbd>Ctrl</kbd> H<sub>2</sub>O 2<sup>10</sup> [ref][id] ![pic][img] `a \\| b` |"
     const resolveReference = stringReferenceContext(
       `${src}\n\n[id]: https://r.example "RT"\n[img]: ./c.png "CT"`,
     ).resolveReference
@@ -158,6 +158,21 @@ describe("tables", () => {
     expect(td.querySelector("img")?.getAttribute("alt")).toBe("pic")
     expect(td.querySelector("img")?.getAttribute("title")).toBe("CT")
     expect(td.querySelector("code")?.textContent).toBe("a | b")
+
+    const shorthandSrc = "| cell |\n|------|\n| H~2~O 2^10^ |"
+    const shorthandWidget = new TableWidget(
+      shorthandSrc,
+      0,
+      tableData(shorthandSrc),
+      undefined,
+      undefined,
+      undefined,
+      { subscript: true, superscript: true },
+    )
+    const shorthandDom = shorthandWidget.toDOM({ requestMeasure: () => {}, state: { readOnly: false } } as never)
+    await Promise.resolve()
+    expect(shorthandDom.querySelector("td sub")?.textContent).toBe("2")
+    expect(shorthandDom.querySelector("td sup")?.textContent).toBe("10")
   })
 
   it("resolves cell images through the widget resolveSrc", async () => {

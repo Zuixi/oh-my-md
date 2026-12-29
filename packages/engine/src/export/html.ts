@@ -267,7 +267,6 @@ export interface ExportRichHtmlOptions extends RichImageOptions {
    * gets the no-script CSP meta instead.
    */
   includeReadyScript?: boolean
-  /** Optional localized labels for empty or failed Mermaid blocks in export. */
   mermaidLabels?: ExportMermaidLabels
 }
 

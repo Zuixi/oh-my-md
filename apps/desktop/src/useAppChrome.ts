@@ -7,19 +7,27 @@
  * instead of forty `useState` lines.
  */
 import { useRef, useState, type Dispatch, type SetStateAction } from "react"
-import type { AutoPairOptions } from "@omd/engine"
+import type { AutoPairOptions, MarkdownSyntaxOptions } from "@omd/engine"
 import type { DesktopServices } from "./desktopServices"
+import type { DocumentIndexClient } from "./documentIndexClient"
 import type { EditorRegistry } from "./editorRegistry"
 import type { LargeDocNotice } from "./editorScalePolicy"
 import type { QuickOpenState } from "./documentOpen"
 import type { UpdateState, UpdateUiStatus } from "./updateCoordinator"
 import type { AppTheme } from "./theme"
-import { DEFAULT_SETTINGS, sameAutoPair, type UserSettings } from "./settings"
+import { DEFAULT_SETTINGS, sameAutoPair, sameMarkdownSyntax, type UserSettings } from "./settings"
 import { persistSettingsChange } from "./settingsPersistence"
 import { createTransientStatusNotifier } from "./transientStatus"
 import { createSkippedStatusNotifier } from "./normalizationCoordinator"
 import { forEachLiveView } from "./documentViews"
-import { setEditorAutoPair, setEditorSpellcheck, setEditorTabSize } from "./Editor"
+import {
+  applyEditorSettings as applyViewEditorSettings,
+  setEditorAutoPair,
+  setEditorMarkdownSyntax,
+  setEditorSpellcheck,
+  setEditorTabSize,
+  type EditorSettingsUpdate,
+} from "./Editor"
 import { readOutlineOpenPreference, readSidebarOpenPreference } from "./useShellEffects"
 import { readSidebarWidth } from "./sidebarResize"
 import { setLocale } from "./i18n"
@@ -46,7 +54,9 @@ export interface AppChromeState {
   /** Editor-wide pushes used when settings load or change. */
   readonly applySpellcheck: (on: boolean) => void
   readonly applyAutoPair: (next: AutoPairOptions) => void
+  readonly applyMarkdownSyntax: (next: MarkdownSyntaxOptions) => void
   readonly applyTabSize: (tabSize: number) => void
+  readonly applyEditorSettings: (update: EditorSettingsUpdate) => void
   readonly settingsOpen: boolean
   readonly setSettingsOpen: Dispatch<SetStateAction<boolean>>
   readonly aboutOpen: boolean
@@ -88,8 +98,9 @@ export interface AppChromeState {
 export function useAppChrome(input: {
   readonly services: DesktopServices
   readonly registry: EditorRegistry
+  readonly documentIndex?: DocumentIndexClient
 }): AppChromeState {
-  const { services, registry } = input
+  const { services, registry, documentIndex } = input
   const [transientStatus, setTransientStatus] = useState<string | null>(null)
   const transientStatusTimerRef = useRef<number | null>(null)
   const showTransientStatus = createTransientStatusNotifier(
@@ -172,8 +183,20 @@ export function useAppChrome(input: {
     forEachLiveView(registry, view => setEditorAutoPair(view, next))
   }
 
+  function applyMarkdownSyntax(next: MarkdownSyntaxOptions): void {
+    forEachLiveView(registry, view => setEditorMarkdownSyntax(view, next))
+    documentIndex?.setMarkdownSyntax(next)
+  }
+
   function applyTabSize(tabSize: number): void {
     forEachLiveView(registry, view => setEditorTabSize(view, tabSize))
+  }
+
+  function applyEditorSettings(update: EditorSettingsUpdate): void {
+    forEachLiveView(registry, view => applyViewEditorSettings(view, update))
+    if (update.markdownSyntax !== undefined) {
+      documentIndex?.setMarkdownSyntax(update.markdownSyntax)
+    }
   }
 
   function handleSaveSettings(next: UserSettings): void {
@@ -188,6 +211,9 @@ export function useAppChrome(input: {
     }
     if (!sameAutoPair(sanitized.autoPair, settingsRef.current.autoPair)) {
       applyAutoPair(sanitized.autoPair)
+    }
+    if (!sameMarkdownSyntax(sanitized.markdownSyntax, settingsRef.current.markdownSyntax)) {
+      applyMarkdownSyntax(sanitized.markdownSyntax)
     }
     if (sanitized.tabSize !== settingsRef.current.tabSize) {
       applyTabSize(sanitized.tabSize)
@@ -217,7 +243,9 @@ export function useAppChrome(input: {
     handleSaveSettings,
     applySpellcheck,
     applyAutoPair,
+    applyMarkdownSyntax,
     applyTabSize,
+    applyEditorSettings,
     settingsOpen,
     setSettingsOpen,
     aboutOpen,

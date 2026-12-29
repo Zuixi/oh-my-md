@@ -2,6 +2,7 @@ import type { StateEffect } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
 import { BoundedLru } from "../../cache/boundedLru"
 import { CELL_HIDDEN_NODES, cellHtmlBreakTag, cellLanguage, type CellParseOptions } from "../../parse/cell"
+import { markdownSyntaxKey } from "../../parse/syntaxOptions"
 import { decodeHtmlEntity } from "../../parse/entities"
 import { escapeParts } from "../../semantic/breaks"
 import { parseSafeHtmlImgTag } from "../../semantic/htmlImg"
@@ -44,10 +45,10 @@ export function cellVisibleSourceOffset(
   source: string,
   visible: string,
   index: number,
-  resolveReference?: CellParseOptions["resolveReference"],
+  options?: CellParseOptions,
 ): number {
   const target = Math.max(0, Math.min(index, visible.length))
-  const glyphs = alignVisibleGlyphs(source, visible, resolveReference)
+  const glyphs = alignVisibleGlyphs(source, visible, options)
   let before = 0
   while (before < glyphs.length && glyphs[before].visibleStart < target) {
     before++
@@ -98,15 +99,15 @@ function alignCacheFor(
 export function alignVisibleGlyphs(
   source: string,
   visible: string,
-  resolveReference?: CellParseOptions["resolveReference"],
+  options?: CellParseOptions,
 ): readonly VisibleGlyph[] {
-  const cache = alignCacheFor(resolveReference)
-  const key = `${source}\u0000${visible}`
+  const cache = alignCacheFor(options?.resolveReference)
+  const key = `${markdownSyntaxKey(options?.markdownSyntax)}\u0000${source}\u0000${visible}`
   const cached = cache.get(key)
   if (cached) return cached
 
   const glyphs: VisibleGlyph[] = []
-  const markup = unspellableSpans(source, resolveReference)
+  const markup = unspellableSpans(source, options)
   let search = 0
   for (let at = 0; at < visible.length;) {
     const glyph = glyphAt(visible, at)
@@ -128,17 +129,18 @@ export function alignVisibleGlyphs(
 
 function unspellableSpans(
   source: string,
-  resolveReference?: CellParseOptions["resolveReference"],
+  options?: CellParseOptions,
 ): readonly (readonly [number, number])[] {
   const spans: (readonly [number, number])[] = []
   const baseRefs = stringReferenceContext(source)
+  const resolveReference = options?.resolveReference
   const references: MarkdownReferenceContext = resolveReference
     ? {
         sliceString: (from, to) => baseRefs.sliceString(from, to),
         resolveReference: label => resolveReference(label) ?? baseRefs.resolveReference(label),
       }
     : baseRefs
-  cellLanguage().parser.parse(source).iterate({
+  cellLanguage(options?.markdownSyntax).parser.parse(source).iterate({
     enter: node => {
       if (node.name === "LinkReference") return false
       if (node.name === "Autolink") {
@@ -210,16 +212,16 @@ export function renderedCellSourceOffset(
   element: HTMLElement,
   clientX: number,
   clientY: number,
-  resolveReference?: CellParseOptions["resolveReference"],
+  options?: CellParseOptions,
 ): number {
   const visible = element.textContent ?? ""
   const point = domCaretPoint(element.ownerDocument, clientX, clientY)
   if (point && element.contains(point.node)) {
-    return cellVisibleSourceOffset(cell.source, visible, visiblePrefixLength(element, point), resolveReference)
+    return cellVisibleSourceOffset(cell.source, visible, visiblePrefixLength(element, point), options)
   }
   const rect = element.getBoundingClientRect()
   const near = rect.width <= 0 || clientX < rect.left + rect.width / 2 ? 0 : visible.length
-  return cellVisibleSourceOffset(cell.source, visible, near, resolveReference)
+  return cellVisibleSourceOffset(cell.source, visible, near, options)
 }
 
 export function renderedTableOffsetAtPoint(
@@ -228,13 +230,13 @@ export function renderedTableOffsetAtPoint(
   cellAt: (row: number, column: number) => TableCellData | null,
   clientX: number,
   clientY: number,
-  resolveReference?: CellParseOptions["resolveReference"],
+  options?: CellParseOptions,
 ): number | null {
   const hit = tableCellSlotAt(host.ownerDocument.elementFromPoint(clientX, clientY))
   if (!hit || !host.contains(hit.element)) return null
   const cell = cellAt(hit.row, hit.column)
   if (!cell) return null
-  const offset = renderedCellSourceOffset(cell, hit.element, clientX, clientY, resolveReference)
+  const offset = renderedCellSourceOffset(cell, hit.element, clientX, clientY, options)
   return tableFrom + cell.from + offset
 }
 
@@ -243,9 +245,9 @@ export function renderedTablePointerOffset(
   host: HTMLElement,
   table: TableContext,
   cellAt: (row: number, column: number) => TableCellData | null,
-  resolveReference?: CellParseOptions["resolveReference"],
+  options?: CellParseOptions,
 ): number | null {
-  return renderedTableOffsetAtPoint(host, table.from, cellAt, event.clientX, event.clientY, resolveReference)
+  return renderedTableOffsetAtPoint(host, table.from, cellAt, event.clientX, event.clientY, options)
 }
 
 export function pressCaretOffset(
@@ -253,11 +255,11 @@ export function pressCaretOffset(
   element: HTMLElement,
   input: HTMLInputElement | null,
   event: MouseEvent,
-  resolveReference?: CellParseOptions["resolveReference"],
+  options?: CellParseOptions,
 ): number {
   const offset = input
     ? input.selectionStart ?? trimmedCellLeadingOffset(cell.source)
-    : renderedCellSourceOffset(cell, element, event.clientX, event.clientY, resolveReference)
+    : renderedCellSourceOffset(cell, element, event.clientX, event.clientY, options)
   return Math.max(0, Math.min(offset, cell.source.length))
 }
 

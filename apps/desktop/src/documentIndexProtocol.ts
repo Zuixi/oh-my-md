@@ -1,4 +1,4 @@
-import type { DocumentIndexSnapshot } from "@omd/engine/document-index"
+import type { DocumentIndexSnapshot, MarkdownSyntaxOptions } from "@omd/engine/document-index"
 
 export type DocumentIndexWorkerRequest =
   | {
@@ -53,6 +53,10 @@ export type DocumentIndexWorkerRequest =
       readonly tabId: number
       readonly documentId?: number
       readonly version?: number
+    }
+  | {
+      readonly type: "setMarkdownSyntax"
+      readonly markdownSyntax: MarkdownSyntaxOptions
     }
   | {
       readonly type: "close"

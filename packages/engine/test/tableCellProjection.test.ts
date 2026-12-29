@@ -210,38 +210,58 @@ describe("table model keeps raw Markdown in `text`", () => {
   })
 })
 
+const ALL_RISE = { subscript: true, superscript: true } as const
+
 describe("subscript and superscript containers", () => {
-  it("projects `~x~` as a sub container without its marker", () => {
-    expect(parseCell("H~2~O")).toEqual([
+  it("projects <sub> and <sup> by default and keeps ~x~ / ^x^ literal until enabled", () => {
+    expect(parseCell("H<sub>2</sub>O")).toEqual([
       { type: "text", text: "H" },
       { type: "sub", children: [{ type: "text", text: "2" }] },
       { type: "text", text: "O" },
     ])
-    expect(flat(parseCell("H~2~O"))).toBe("H2O")
-    expect(flat(parseCell("H~2~O"))).not.toContain("~")
-  })
-
-  it("projects `^x^` as a sup container without its marker", () => {
-    expect(parseCell("2^10^")).toEqual([
+    expect(parseCell("2<sup>10</sup>")).toEqual([
       { type: "text", text: "2" },
       { type: "sup", children: [{ type: "text", text: "10" }] },
     ])
-    expect(flat(parseCell("2^10^"))).toBe("210")
+    expect(parseCell("H~2~O")).toEqual([{ type: "text", text: "H~2~O" }])
+    expect(parseCell("2^10^")).toEqual([{ type: "text", text: "2^10^" }])
   })
 
-  it("keeps inline formatting inside sub and sup", () => {
-    const sub = parseCell("~a *b*~")[0]
+  it("projects `~x~` as a sub container without its marker when enabled", () => {
+    expect(parseCell("H~2~O", { markdownSyntax: ALL_RISE })).toEqual([
+      { type: "text", text: "H" },
+      { type: "sub", children: [{ type: "text", text: "2" }] },
+      { type: "text", text: "O" },
+    ])
+    expect(flat(parseCell("H~2~O", { markdownSyntax: ALL_RISE }))).toBe("H2O")
+    expect(flat(parseCell("H~2~O", { markdownSyntax: ALL_RISE }))).not.toContain("~")
+  })
+
+  it("projects `^x^` as a sup container without its marker when enabled", () => {
+    expect(parseCell("2^10^", { markdownSyntax: ALL_RISE })).toEqual([
+      { type: "text", text: "2" },
+      { type: "sup", children: [{ type: "text", text: "10" }] },
+    ])
+    expect(flat(parseCell("2^10^", { markdownSyntax: ALL_RISE }))).toBe("210")
+  })
+
+  it("keeps inline formatting inside sub and sup and rejects unescaped whitespace in ~x~/^x^", () => {
+    const htmlSub = parseCell("<sub>a *b*</sub>")[0]
+    expect(htmlSub.type).toBe("sub")
+    expect(htmlSub.type === "sub" && htmlSub.children.some(node => node.type === "em")).toBe(true)
+    const sub = parseCell("~a\\ *b*~", { markdownSyntax: ALL_RISE })[0]
     expect(sub.type).toBe("sub")
     expect(sub.type === "sub" && sub.children.some(node => node.type === "em")).toBe(true)
-    const sup = parseCell("^a `c`^")[0]
+    const sup = parseCell("^a`c`^", { markdownSyntax: ALL_RISE })[0]
     expect(sup.type).toBe("sup")
     expect(sup.type === "sup" && sup.children.some(node => node.type === "code")).toBe(true)
+    expect(parseCell("~a *b*~", { markdownSyntax: ALL_RISE }).some(node => node.type === "sub")).toBe(false)
   })
 
   it("keeps strikethrough and escaped markers out of the rise containers", () => {
-    expect(parseCell("~~del~~")[0].type).toBe("del")
-    expect(flat(parseCell("\\~x~"))).toBe("~x~")
-    expect(flat(parseCell("\\^x^"))).toBe("^x^")
+    expect(parseCell("~~del~~", { markdownSyntax: ALL_RISE })[0].type).toBe("del")
+    expect(flat(parseCell("\\~x~", { markdownSyntax: ALL_RISE }))).toBe("~x~")
+    expect(flat(parseCell("\\^x^", { markdownSyntax: ALL_RISE }))).toBe("^x^")
   })
 })
 
@@ -285,7 +305,7 @@ describe("existing cell semantics stay on the sole parser", () => {
   })
 
   it("keeps a single flat AST per cell for mixed content", () => {
-    const nodes = parseCell("~s~ **b** `c \\| d` [l](u \"t\") ![i](p.png)", GFM)
+    const nodes = parseCell("<sub>s</sub> **b** `c \\| d` [l](u \"t\") ![i](p.png)", GFM)
     expect(nodes.map(node => node.type)).toEqual([
       "sub", "text", "strong", "text", "code", "text", "link", "text", "image",
     ])
@@ -332,10 +352,16 @@ describe("cell DOM projection", () => {
   })
 
   it("renders subscript and superscript containers without their markers", () => {
-    const div = render("H~2~O 2^10^ ~a *b*~")
+    const htmlDiv = render("H<sub>2</sub>O 2<sup>10</sup> <sub>a *b*</sub>")
+    expect(htmlDiv.querySelector("sub")?.textContent).toBe("2")
+    expect(htmlDiv.querySelector("sup")?.textContent).toBe("10")
+    expect(htmlDiv.textContent).toBe("H2O 210 a b")
+    expect(htmlDiv.querySelector("sub em")?.textContent).toBe("b")
+
+    const div = render("H~2~O 2^10^ ~*b*~", undefined, { markdownSyntax: ALL_RISE })
     expect(div.querySelector("sub")?.textContent).toBe("2")
     expect(div.querySelector("sup")?.textContent).toBe("10")
-    expect(div.textContent).toBe("H2O 210 a b")
+    expect(div.textContent).toBe("H2O 210 b")
     expect(div.textContent).not.toContain("~")
     expect(div.textContent).not.toContain("^")
     expect(div.querySelector("sub em")?.textContent).toBe("b")
@@ -392,7 +418,9 @@ describe("keyboard key containers", () => {
         { type: "code", text: "c" },
       ],
     }])
-    expect(parseCell("~a~ ^b^ <kbd>K</kbd>").map(node => node.type))
+    expect(parseCell("<sub>a</sub> <sup>b</sup> <kbd>K</kbd>").map(node => node.type))
+      .toEqual(["sub", "text", "sup", "text", "kbd"])
+    expect(parseCell("~a~ ^b^ <kbd>K</kbd>", { markdownSyntax: ALL_RISE }).map(node => node.type))
       .toEqual(["sub", "text", "sup", "text", "kbd"])
   })
 
@@ -415,15 +443,27 @@ describe("keyboard key containers", () => {
 describe("mounted table widget cell projection", () => {
   const view = () => ({ requestMeasure: () => {}, state: { readOnly: false } }) as never
 
-  function mount(doc: string, index = 0) {
-    const state = makeState(doc)
+  function mount(
+    doc: string,
+    index = 0,
+    markdownSyntax?: CellParseOptions["markdownSyntax"],
+  ) {
+    const state = makeState(doc, [], undefined, markdownSyntax)
     const nodes = tableNodes(doc)
     const node = nodes[index]
     if (!node) throw new Error(`expected table #${index}`)
     const data = tableDataFromNode(node, state)
     if (!data) throw new Error("expected table data")
     const resolveReference = editorReferenceContext(state).resolveReference
-    const widget = new TableWidget(doc.slice(node.from, node.to), node.from, data, undefined, undefined, resolveReference)
+    const widget = new TableWidget(
+      doc.slice(node.from, node.to),
+      node.from,
+      data,
+      undefined,
+      undefined,
+      resolveReference,
+      markdownSyntax,
+    )
     return { widget, dom: widget.toDOM(view()), resolveReference }
   }
 
@@ -453,7 +493,13 @@ describe("mounted table widget cell projection", () => {
   })
 
   it("renders sub and sup containers in mounted cells", async () => {
-    const { dom } = mount("| s | t |\n|---|---|\n| H~2~O | 2^10^ |")
+    const { dom: htmlDom } = mount("| s | t |\n|---|---|\n| H<sub>2</sub>O | 2<sup>10</sup> |")
+    await Promise.resolve()
+    expect(htmlDom.querySelector("td sub")?.textContent).toBe("2")
+    expect(htmlDom.querySelector("td sup")?.textContent).toBe("10")
+    expect(htmlDom.querySelector("td")?.textContent).toBe("H2O")
+
+    const { dom } = mount("| s | t |\n|---|---|\n| H~2~O | 2^10^ |", 0, ALL_RISE)
     await Promise.resolve()
     expect(dom.querySelector("td sub")?.textContent).toBe("2")
     expect(dom.querySelector("td sup")?.textContent).toBe("10")

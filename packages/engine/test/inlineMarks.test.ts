@@ -2,17 +2,19 @@ import { describe, expect, it } from "vitest"
 import { syntaxTree } from "@codemirror/language"
 import { collectDecorationSpecs } from "../src/decorations/build"
 import { exportHtml } from "../src/export/html"
+import type { MarkdownSyntaxOptions } from "../src/parse/syntaxOptions"
 import { makeState } from "./helpers"
 
-const names = (doc: string) => {
+const ALL_RISE: MarkdownSyntaxOptions = { subscript: true, superscript: true }
+
+const names = (doc: string, syntax?: Partial<MarkdownSyntaxOptions>) => {
   const out: string[] = []
-  syntaxTree(makeState(doc)).iterate({ enter: n => { out.push(n.name) } })
+  syntaxTree(makeState(doc, [], undefined, syntax)).iterate({ enter: n => { out.push(n.name) } })
   return out
 }
 
-// 精确源码区间：固定 HTML 对的闭合位置是这套规则的全部意义。
-const nodeText = (doc: string, name: string) => {
-  const state = makeState(doc)
+const nodeText = (doc: string, name: string, syntax?: Partial<MarkdownSyntaxOptions>) => {
+  const state = makeState(doc, [], undefined, syntax)
   const out: string[] = []
   syntaxTree(state).iterate({
     enter: n => { if (n.name === name) out.push(state.doc.sliceString(n.from, n.to)) },
@@ -20,8 +22,8 @@ const nodeText = (doc: string, name: string) => {
   return out
 }
 
-const tags = (doc: string, sel: number) => {
-  const state = makeState(doc).update({ selection: { anchor: sel } }).state
+const tags = (doc: string, sel: number, syntax?: Partial<MarkdownSyntaxOptions>) => {
+  const state = makeState(doc, [], undefined, syntax).update({ selection: { anchor: sel } }).state
   return collectDecorationSpecs(state, 0, doc.length).map(d => d.tag)
 }
 
@@ -62,28 +64,52 @@ describe("non-caret selections keep marks folded (selection is visual)", () => {
 })
 
 describe("subscript / superscript parsing", () => {
-  it("parses ~x~ as Subscript and ^x^ as Superscript", () => {
-    expect(names("H~2~O and x^2^ here")).toContain("Subscript")
-    expect(names("H~2~O and x^2^ here")).toContain("Superscript")
+  it("keeps ~x~ and ^x^ literal by default while always parsing <sub> and <sup>", () => {
+    expect(names("H~2~O and x^2^ here")).not.toContain("Subscript")
+    expect(names("H~2~O and x^2^ here")).not.toContain("Superscript")
+    expect(names("H<sub>2</sub>O and x<sup>2</sup> here")).toContain("Subscript")
+    expect(names("H<sub>2</sub>O and x<sup>2</sup> here")).toContain("Superscript")
+    const doc = "H<sub>2</sub>O and x<sup>2</sup>\n\nfar away"
+    const t = tags(doc, doc.length)
+    expect(t).toContain("mark:omd-sub")
+    expect(t).toContain("mark:omd-sup")
+    expect(t).toContain("replace:RiseMark")
+  })
+
+  it("parses ~x~ as Subscript and ^x^ as Superscript when enabled", () => {
+    expect(names("H~2~O and x^2^ here", ALL_RISE)).toContain("Subscript")
+    expect(names("H~2~O and x^2^ here", ALL_RISE)).toContain("Superscript")
+    expect(names("H~2~O and x^2^ here", { subscript: true })).toContain("Subscript")
+    expect(names("H~2~O and x^2^ here", { subscript: true })).not.toContain("Superscript")
+    expect(names("H~2~O and x^2^ here", { superscript: true })).not.toContain("Subscript")
+    expect(names("H~2~O and x^2^ here", { superscript: true })).toContain("Superscript")
   })
 
   it("does not treat ~~strikethrough~~ as subscript", () => {
-    const n = names("~~strike~~")
-    expect(n).not.toContain("Subscript")
-    expect(n).toContain("Strikethrough")
+    for (const syntax of [undefined, ALL_RISE]) {
+      const n = names("~~strike~~", syntax)
+      expect(n).not.toContain("Subscript")
+      expect(n).toContain("Strikethrough")
+    }
   })
 
-  it("folds the marks and applies omd-sub / omd-sup classes off-cursor", () => {
+  it("folds the marks and applies omd-sub / omd-sup classes off-cursor when enabled", () => {
     const doc = "H~2~O and x^2^\n\nfar away"
-    const t = tags(doc, doc.length)
+    const t = tags(doc, doc.length, ALL_RISE)
     expect(t).toContain("mark:omd-sub")
     expect(t).toContain("mark:omd-sup")
   })
 
-  it("handles escaped chars and inline code spans inside subscript and superscript", () => {
-    expect(nodeText("~a\\b~", "Subscript")).toEqual(["~a\\b~"])
-    expect(nodeText("~a `b~c` d~", "Subscript")).toEqual(["~a `b~c` d~"])
-    expect(nodeText("^x\\y^", "Superscript")).toEqual(["^x\\y^"])
+  it("handles escaped chars, inline code spans, and rejects unescaped whitespace inside ~x~/^x^", () => {
+    expect(nodeText("~a\\b~", "Subscript", ALL_RISE)).toEqual(["~a\\b~"])
+    expect(nodeText("~a\\ b~", "Subscript", ALL_RISE)).toEqual(["~a\\ b~"])
+    expect(nodeText("~a`b~c`d~", "Subscript", ALL_RISE)).toEqual(["~a`b~c`d~"])
+    expect(nodeText("^x\\y^", "Superscript", ALL_RISE)).toEqual(["^x\\y^"])
+    expect(nodeText("~a `b~c` d~", "Subscript", ALL_RISE)).toEqual([])
+    expect(nodeText("~a b~", "Subscript", ALL_RISE)).toEqual([])
+    expect(nodeText("~a\tb~", "Subscript", ALL_RISE)).toEqual([])
+    expect(nodeText("~a\u3000b~", "Subscript", ALL_RISE)).toEqual([])
+    expect(nodeText("^a b^", "Superscript", ALL_RISE)).toEqual([])
   })
 })
 
@@ -95,9 +121,13 @@ describe("LaTeX-style math delimiters still parse", () => {
 })
 
 describe("sub/sup export", () => {
-  it("exports subscript and superscript as <sub>/<sup>", () => {
-    expect(exportHtml(makeState("H~2~O"))).toContain("<sub>2</sub>")
-    expect(exportHtml(makeState("x^2^"))).toContain("<sup>2</sup>")
+  it("exports always-on <sub>/<sup> and opt-in ~x~/^x^ as <sub>/<sup>", () => {
+    expect(exportHtml(makeState("H<sub>2</sub>O"))).toContain("<sub>2</sub>")
+    expect(exportHtml(makeState("x<sup>2</sup>"))).toContain("<sup>2</sup>")
+    expect(exportHtml(makeState("H~2~O"))).toContain("H~2~O")
+    expect(exportHtml(makeState("H~2~O"))).not.toContain("<sub>2</sub>")
+    expect(exportHtml(makeState("H~2~O", [], undefined, ALL_RISE))).toContain("<sub>2</sub>")
+    expect(exportHtml(makeState("x^2^", [], undefined, ALL_RISE))).toContain("<sup>2</sup>")
   })
 })
 

@@ -11,7 +11,7 @@
  * render closures, so every piece of App state is reached through a
  * getter/ref indirection (`*Ref.current` wiring lives in App).
  */
-import type { AutoPairOptions } from "@omd/engine"
+import type { AutoPairOptions, MarkdownSyntaxOptions } from "@omd/engine"
 import {
   lazyFileSession, openSession, recoveryKey, sessionAssetToken, sessionPath,
   type EditorSession,
@@ -22,7 +22,7 @@ import {
   type Workspace,
 } from "./workspace"
 import type { SavedSessionState } from "./sessionRestore"
-import { DEFAULT_SETTINGS, sameAutoPair, type UserSettings } from "./settings"
+import { DEFAULT_SETTINGS, sameAutoPair, sameMarkdownSyntax, type UserSettings } from "./settings"
 import type { DesktopServices } from "./desktopServices"
 import type { EditorSettingsUpdate } from "./Editor"
 import type { TreeEntry } from "./fileTreeState"
@@ -44,6 +44,7 @@ export interface AppSessionInitHost {
   /** Hot-apply persisted settings to already mounted views. */
   applySpellcheck(on: boolean): void
   applyAutoPair(next: AutoPairOptions): void
+  applyMarkdownSyntax?(next: MarkdownSyntaxOptions): void
   applyTabSize?(tabSize: number): void
   /** Coalesced editor reconfiguration for startup settings catch-up. */
   applyEditorSettings?(update: EditorSettingsUpdate): void
@@ -85,17 +86,25 @@ export async function loadInitialSettings(host: AppSessionInitHost): Promise<Use
     if (saved) {
       if (host.isMounted()) {
         const current = host.getSettingsState()
+        const syntaxChanged = !sameMarkdownSyntax(saved.markdownSyntax, current.markdownSyntax)
         const diff: EditorSettingsUpdate = {
           ...(saved.spellcheck !== current.spellcheck ? { spellcheck: saved.spellcheck } : {}),
           ...(!sameAutoPair(saved.autoPair, current.autoPair) ? { autoPair: saved.autoPair } : {}),
+          ...(syntaxChanged ? { markdownSyntax: saved.markdownSyntax } : {}),
           ...(saved.tabSize !== current.tabSize ? { tabSize: saved.tabSize } : {}),
         }
-        if (diff.spellcheck !== undefined || diff.autoPair !== undefined || diff.tabSize !== undefined) {
+        if (
+          diff.spellcheck !== undefined
+          || diff.autoPair !== undefined
+          || diff.markdownSyntax !== undefined
+          || diff.tabSize !== undefined
+        ) {
           if (host.applyEditorSettings) {
             host.applyEditorSettings(diff)
           } else {
             if (diff.spellcheck !== undefined) host.applySpellcheck(diff.spellcheck)
             if (diff.autoPair !== undefined) host.applyAutoPair(diff.autoPair)
+            if (diff.markdownSyntax !== undefined) host.applyMarkdownSyntax?.(diff.markdownSyntax)
             if (diff.tabSize !== undefined) host.applyTabSize?.(diff.tabSize)
           }
         }

@@ -6,11 +6,15 @@ import {
   homeToContentStart,
   getPendingOrderedListNormalization,
   isLivePreview,
+  markdownSyntaxFacet,
+  sameMarkdownSyntax,
   setAutoPair,
   setImageResolver,
+  setMarkdownSyntax,
   type AutoPairOptions,
   type DocumentIndexSnapshot,
   type EditorPerformancePolicy,
+  type MarkdownSyntaxOptions,
   type MediaInspectHandler,
   type OrderedListNormalizationNotice,
 } from "@omd/engine"
@@ -57,6 +61,7 @@ export interface CreateEditorOptions {
   tabSize?: number
   spellcheck?: boolean
   autoPair?: AutoPairOptions
+  markdownSyntax?: MarkdownSyntaxOptions
   readOnly?: boolean
   defaultLivePreview?: boolean
   onModeChange?: (isLive: boolean) => void
@@ -251,9 +256,15 @@ export function setEditorAutoPair(view: EditorView, options: AutoPairOptions): v
   view.dispatch({ effects: setAutoPair(options) })
 }
 
+export function setEditorMarkdownSyntax(view: EditorView, options: MarkdownSyntaxOptions): void {
+  if (sameMarkdownSyntax(view.state.facet(markdownSyntaxFacet), options)) return
+  view.dispatch({ effects: setMarkdownSyntax(options) })
+}
+
 export interface EditorSettingsUpdate {
   readonly spellcheck?: boolean
   readonly autoPair?: AutoPairOptions
+  readonly markdownSyntax?: MarkdownSyntaxOptions
   readonly tabSize?: number
 }
 
@@ -267,6 +278,12 @@ export function applyEditorSettings(
   }
   if (update.autoPair !== undefined) {
     effects.push(setAutoPair(update.autoPair))
+  }
+  if (
+    update.markdownSyntax !== undefined
+    && !sameMarkdownSyntax(view.state.facet(markdownSyntaxFacet), update.markdownSyntax)
+  ) {
+    effects.push(setMarkdownSyntax(update.markdownSyntax))
   }
   if (update.tabSize !== undefined) {
     effects.push(tabSizeCompartment.reconfigure(EditorState.tabSize.of(update.tabSize)))
@@ -373,6 +390,7 @@ function createEditorState(
         }),
         defaultLivePreview: options.defaultLivePreview,
         autoPair: options.autoPair,
+        markdownSyntax: options.markdownSyntax,
         performancePolicy: options.performancePolicy,
         onInspectMedia: options.onInspectMedia,
       }),

@@ -17,7 +17,7 @@ export interface TableWidgetHost {
   readonly src: string
   readonly view: EditorView | undefined
   readonly resolveSrc?: ResolveSrc
-  readonly resolveReference?: ResolveReference
+  readonly cellOptions: CellParseOptions
   livePos(): number
 }
 
@@ -73,6 +73,6 @@ export function restoreTableCell(host: HTMLElement, row: number, column: number)
     el,
     tableCellAt(owner.table, row, column),
     owner.resolveSrc,
-    owner.resolveReference,
+    owner.cellOptions,
   )
 }

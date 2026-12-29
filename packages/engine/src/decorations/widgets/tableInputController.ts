@@ -56,7 +56,7 @@ function editingCellOptions(
   const owner = domOwner.get(host)
   return {
     pipeEscapes: "gfm-table",
-    resolveReference: owner?.resolveReference,
+    ...owner?.cellOptions,
     resolveSrc: owner?.resolveSrc,
     composing,
     readOnly: view.state.readOnly,

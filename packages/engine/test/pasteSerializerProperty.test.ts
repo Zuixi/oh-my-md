@@ -147,16 +147,27 @@ describe("minimal output only triggers when it must", () => {
       "InlineMath", "MathBlock", "Subscript", "Superscript", "Emoji",
       "FootnoteReference", "Link", "Image",
     ])
-    const nodeNames = (source: string): string[] => {
+    const nodeNames = (
+      source: string,
+      syntax?: { readonly subscript: boolean; readonly superscript: boolean },
+    ): string[] => {
       const names: string[] = []
-      const cursor = markdownLanguageSupport().language.parser.parse(source).cursor()
+      const cursor = markdownLanguageSupport(syntax).language.parser.parse(source).cursor()
       do { names.push(cursor.name) } while (cursor.next())
       return names
     }
-    const openers = ["$x$", "==x==", "H~2~O", "x^2^", "~~strike~~", ":smile:", "[^1]", "**b**", "[a](b)"]
-    for (const value of openers) {
+    const defaultOpeners = [
+      "$x$", "==x==", "<sub>2</sub>", "<sup>2</sup>", "~~strike~~", ":smile:", "[^1]", "**b**", "[a](b)",
+    ]
+    for (const value of defaultOpeners) {
       expect(nodeNames(value).filter(name => SEMANTIC.has(name))).not.toHaveLength(0)
       const escaped = nodeNames(escapePasteText(value, "paragraph", "minimal"))
+      expect(escaped.filter(name => SEMANTIC.has(name))).toHaveLength(0)
+    }
+    const allRise = { subscript: true, superscript: true } as const
+    for (const value of ["H~2~O", "x^2^"]) {
+      expect(nodeNames(value, allRise).filter(name => SEMANTIC.has(name))).not.toHaveLength(0)
+      const escaped = nodeNames(escapePasteText(value, "paragraph", "minimal", allRise), allRise)
       expect(escaped.filter(name => SEMANTIC.has(name))).toHaveLength(0)
     }
   })

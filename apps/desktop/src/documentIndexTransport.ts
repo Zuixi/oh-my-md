@@ -3,6 +3,7 @@ import {
   sameDocumentStats,
   sameOutlineHeadings,
   type DocumentIndexSnapshot,
+  type MarkdownSyntaxOptions,
   type ReferenceDefinition,
 } from "@omd/engine"
 import {
@@ -61,6 +62,7 @@ export interface DocumentIndexClient {
   readonly applyChanges: (input: ApplyIndexedChangesInput) => void
   readonly replaceDocument: (input: IndexedDocumentInput) => void
   readonly setIncludeStats: (tabId: number, includeStats: boolean) => void
+  readonly setMarkdownSyntax: (options: MarkdownSyntaxOptions) => void
   readonly ensureIndexed: (tabId: number) => void
   readonly retryTab: (tabId: number) => void
   readonly setActiveTab: (tabId: number) => void

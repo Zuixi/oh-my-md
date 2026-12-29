@@ -89,7 +89,11 @@ function alignAttr(align: TableAlignment | undefined): string {
 }
 
 function cellNodes(source: string, ctx: ExportContext): readonly CellNode[] {
-  return parseCell(source, { pipeEscapes: "gfm-table", resolveReference: ctx.refs.resolveReference })
+  return parseCell(source, {
+    pipeEscapes: "gfm-table",
+    resolveReference: ctx.refs.resolveReference,
+    markdownSyntax: ctx.markdownSyntax,
+  })
 }
 
 function cellSourceHtml(source: string, ctx: ExportContext): string {

@@ -476,6 +476,7 @@ describe("DocumentIndexClient and worker protocol", () => {
       open: vi.fn(),
       applyChanges: vi.fn(() => { throw new Error("apply boom") }),
       setIncludeStats: vi.fn(() => false),
+      setMarkdownSyntax: vi.fn(() => false),
       step: vi.fn(() => { throw new Error("step boom") }),
       computeSync: vi.fn(() => null),
       has: vi.fn(() => true),

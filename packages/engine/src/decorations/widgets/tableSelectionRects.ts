@@ -17,13 +17,13 @@ export function cellVisibleSelectionRuns(
   visible: string,
   from: number,
   to: number,
-  resolveReference?: CellParseOptions["resolveReference"],
+  options?: CellParseOptions,
 ): VisibleRun[] {
   const selFrom = Math.max(0, Math.min(from, source.length))
   const selTo = Math.max(selFrom, Math.min(to, source.length))
   if (selFrom >= selTo || visible.length === 0) return []
 
-  const glyphs = alignVisibleGlyphs(source, visible, resolveReference)
+  const glyphs = alignVisibleGlyphs(source, visible, options)
   if (glyphs.length === 0) return []
 
   const runs: VisibleRun[] = []
@@ -142,7 +142,7 @@ export function renderedTableSelectionRects(
   dom: HTMLElement,
   blockRange: BlockSourceRange,
   selRange: BlockSourceRange,
-  resolveReference?: CellParseOptions["resolveReference"],
+  options?: CellParseOptions,
 ): DOMRect[] {
   const body = dom.querySelector<HTMLElement>(".omd-block-body") ?? dom
   const clip = body.getBoundingClientRect()
@@ -174,7 +174,7 @@ export function renderedTableSelectionRects(
           visible,
           interFrom - cellFrom,
           interTo - cellFrom,
-          resolveReference,
+          options,
         )
         if (runs.length > 0) collectRunRects(cellEl, runs, clip, out)
       }

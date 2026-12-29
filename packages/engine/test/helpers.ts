@@ -1,7 +1,8 @@
 import { EditorState, type Extension } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { forceParsing, syntaxTreeAvailable } from "@codemirror/language"
-import { markdownLanguageSupport } from "../src/parse/markdown"
+import { markdownSyntaxExtension } from "../src/parse/markdown"
+import type { MarkdownSyntaxOptions } from "../src/parse/syntaxOptions"
 import { drainPendingLiveBuild, livePreviewField } from "../src/decorations/build"
 
 // ensureSyntaxTree alone does not finish parsing large documents without an
@@ -20,8 +21,13 @@ export function makeState(
   doc: string,
   extra: Extension[] = [],
   selection?: { anchor: number; head?: number },
+  markdownSyntax?: Partial<MarkdownSyntaxOptions>,
 ) {
-  const state = EditorState.create({ doc, selection, extensions: [markdownLanguageSupport(), ...extra] })
+  const state = EditorState.create({
+    doc,
+    selection,
+    extensions: [markdownSyntaxExtension(markdownSyntax), ...extra],
+  })
   const treeComplete = syntaxTreeAvailable(state, state.doc.length)
   const live = state.field(livePreviewField, false)
   if (treeComplete && (!live || live.pending.length === 0)) return state

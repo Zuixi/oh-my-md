@@ -17,6 +17,7 @@
 import type { EditorState, Text } from "@codemirror/state"
 import { syntaxTree } from "@codemirror/language"
 import type { SyntaxNode } from "@lezer/common"
+import { markdownSyntaxFacet, type MarkdownSyntaxOptions } from "../parse/syntaxOptions"
 import { normalizeBlockPaste } from "./blockBoundaries"
 import type {
   PasteBlock,
@@ -65,24 +66,30 @@ export function planSmartPaste(
   assets?: PasteAssetResolution,
 ): SmartPastePlan {
   const resolveAsset: ResolveAsset = key => assets?.get(key) ?? null
+  const markdownSyntax = state.facet(markdownSyntaxFacet)
   const doc = state.doc
-  // 宿主传进来的 range 必须落在文档内：规整函数会按位置切行，越界直接抛。
   const from = Math.min(Math.max(range.from, 0), doc.length)
   const safeRange: PasteRange = { from, to: Math.min(Math.max(range.to, from), doc.length) }
   if (prepared.policy === "literalFallback") {
-    // 归一化护栏溢出 / host 转换失败：零候选、零验证解析。
-    return strictPlan(prepared, safeRange, doc, resolveAsset, false)
+    return strictPlan(prepared, safeRange, doc, resolveAsset, markdownSyntax, false)
   }
 
   const plainText = prepared.plainText
-  if (canUsePlainCandidate(prepared.document, plainText, state, from)) {
+  if (canUsePlainCandidate(prepared.document, plainText, state, from, markdownSyntax)) {
     const boundary = INLINE
     const text = normalizeBlockPaste(doc, safeRange.from, safeRange.to, plainText, boundary).text
-    const result = validatePasteCandidate({ state, range: safeRange, text, boundary, intent: { kind: "literal" } })
+    const result = validatePasteCandidate({
+      state,
+      range: safeRange,
+      text,
+      boundary,
+      intent: { kind: "literal" },
+      markdownSyntax,
+    })
     if (result.kind === "accepted") {
       return { kind: "plain", text, diagnostics: aggregate(prepared.diagnostics) }
     }
-    return strictPlan(prepared, safeRange, doc, resolveAsset, true)
+    return strictPlan(prepared, safeRange, doc, resolveAsset, markdownSyntax, true)
   }
 
   const allowComplexTable = canHostComplexTable(state, safeRange)
@@ -90,9 +97,8 @@ export function planSmartPaste(
     mode: "minimal",
     resolveAsset,
     allowComplexTable,
+    markdownSyntax,
   })
-  // 候选边界就是 serializer 的事实；宿主只能在 `normalizeBlockPaste` 里决定
-  // 是否补分隔（行中/行首），不得改写已验证的字节。
   const boundary = serialized.boundary
   const text = normalizeBlockPaste(doc, safeRange.from, safeRange.to, serialized.text, boundary).text
   const result = validatePasteCandidate({
@@ -104,11 +110,12 @@ export function planSmartPaste(
       kind: "structured",
       document: lowerValidationDocument(prepared.document, resolveAsset, allowComplexTable),
     },
+    markdownSyntax,
   })
   if (result.kind === "accepted") {
     return { kind: "markdown", text, diagnostics: aggregate(prepared.diagnostics, serialized.diagnostics) }
   }
-  return strictPlan(prepared, safeRange, doc, resolveAsset, true)
+  return strictPlan(prepared, safeRange, doc, resolveAsset, markdownSyntax, true)
 }
 
 // ------------------------------------------------------------ candidates
@@ -122,17 +129,14 @@ function canUsePlainCandidate(
   plainText: string,
   state: EditorState,
   pos: number,
+  markdownSyntax: MarkdownSyntaxOptions,
 ): boolean {
-  // Empty visible text is not the same as an empty document. An image-only (or
-  // otherwise structure-only) clipboard has no text/plain payload, but its
-  // semantic blocks still carry the content; taking the plain path would insert
-  // nothing and leave the already-written asset unreferenced.
   if (plainText === "") return document.blocks.length === 0
   if (document.blocks.some(block => block.type !== "paragraph" || !block.children.every(isPlainInline))) {
     return false
   }
   if (!sameVisibleText(document, plainText)) return false
-  return !hasTriggerHazard(plainText, hostTextContext(state, pos))
+  return !hasTriggerHazard(plainText, hostTextContext(state, pos), markdownSyntax)
 }
 
 function isPlainInline(node: PasteInline): boolean {
@@ -163,10 +167,14 @@ function sameVisibleText(document: PasteDocument, plainText: string): boolean {
  * trigger policy 是「这段可见文本会不会被读成语义」的唯一判据：最小转义若改变
  * 了字节，说明宿主上下文里存在隐患，明文快路径不安全。
  */
-function hasTriggerHazard(text: string, context: PasteTextContext): boolean {
-  if (escapePasteText(text, "lineStart", "minimal") !== text) return true
+function hasTriggerHazard(
+  text: string,
+  context: PasteTextContext,
+  markdownSyntax: MarkdownSyntaxOptions,
+): boolean {
+  if (escapePasteText(text, "lineStart", "minimal", markdownSyntax) !== text) return true
   if (context === "paragraph") return false
-  return escapePasteText(text, context, "minimal") !== text
+  return escapePasteText(text, context, "minimal", markdownSyntax) !== text
 }
 
 /** 插入点所在的宿主行内上下文（未覆盖的树按 `paragraph` 处理）。 */
@@ -206,9 +214,14 @@ function strictPlan(
   range: PasteRange,
   doc: Text,
   resolveAsset: ResolveAsset,
+  markdownSyntax: MarkdownSyntaxOptions,
   addDiagnostic: boolean,
 ): SmartPastePlan {
-  const serialized = serializePasteDocument(prepared.document, { mode: "strict", resolveAsset })
+  const serialized = serializePasteDocument(prepared.document, {
+    mode: "strict",
+    resolveAsset,
+    markdownSyntax,
+  })
   const boundary: PasteBoundary = {
     start: "block",
     end: serialized.boundary.end === "inline" ? ISOLATED.end : serialized.boundary.end,

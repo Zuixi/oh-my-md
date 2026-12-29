@@ -48,7 +48,7 @@ describe("document outline", () => {
 
   it("projects inline formatting, code, math, entities, emoji, links, images, and anchors cleanly", () => {
     const doc = [
-      "## Hello **bold**, *italic*, ~~del~~, ==mark==, <u>under</u>, <kbd>Ctrl</kbd>, H~2~O, 2^10^",
+      "## Hello **bold**, *italic*, ~~del~~, ==mark==, <u>under</u>, <kbd>Ctrl</kbd>, H<sub>2</sub>O, 2<sup>10</sup>",
       "",
       "## Use `a\\.b` and `` `c` `` here",
       "",

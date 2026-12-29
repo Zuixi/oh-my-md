@@ -9,6 +9,7 @@ import {
   parseSettings,
   loggingGenerationAfterChange,
   sameAutoPair,
+  sameMarkdownSyntax,
   sanitizeSettings,
   type UserSettings,
 } from "../src/settings"
@@ -30,6 +31,7 @@ describe("settings model", () => {
       defaultMode: "live",
       spellcheck: false,
       autoPair: { brackets: true, quotes: true, markdownSyntax: true },
+      markdownSyntax: { subscript: false, superscript: false },
       locale: "auto",
       // Retina-safe PNG export: 800 CSS px at 2x = 1600 px wide.
       exportWidth: 800,
@@ -120,6 +122,7 @@ describe("settings model", () => {
       defaultMode: "source",
       spellcheck: true,
       autoPair: { brackets: false, quotes: true, markdownSyntax: false },
+      markdownSyntax: { subscript: true, superscript: false },
       locale: "auto",
       exportWidth: 1200,
       exportScale: 3,
@@ -147,6 +150,7 @@ describe("settings model", () => {
       defaultMode: "source",
       spellcheck: true,
       autoPair: { brackets: false, quotes: true, markdownSyntax: false },
+      markdownSyntax: { subscript: true, superscript: false },
       locale: "auto",
       exportWidth: 1200,
       exportScale: 3,
@@ -170,6 +174,21 @@ describe("settings model", () => {
       brackets: true,
       quotes: true,
       markdownSyntax: true,
+    })
+  })
+
+  it("defaults markdownSyntax toggles off for legacy settings.json and fills partial objects", () => {
+    expect(parseSettings(JSON.stringify({ theme: "dark" })).markdownSyntax).toEqual({
+      subscript: false,
+      superscript: false,
+    })
+    expect(parseSettings('{"markdownSyntax":{"subscript":true}}').markdownSyntax).toEqual({
+      subscript: true,
+      superscript: false,
+    })
+    expect(parseSettings('{"markdownSyntax":{"subscript":"yes","superscript":true}}').markdownSyntax).toEqual({
+      subscript: false,
+      superscript: true,
     })
   })
 
@@ -253,6 +272,16 @@ describe("sameAutoPair", () => {
     expect(sameAutoPair({ ...all, brackets: false }, all)).toBe(false)
     expect(sameAutoPair({ ...all, quotes: false }, all)).toBe(false)
     expect(sameAutoPair({ ...all, markdownSyntax: false }, all)).toBe(false)
+  })
+})
+
+describe("sameMarkdownSyntax", () => {
+  const off: UserSettings["markdownSyntax"] = { subscript: false, superscript: false }
+
+  it("treats equal syntax flags as unchanged and detects individual flips", () => {
+    expect(sameMarkdownSyntax({ ...off }, { ...off })).toBe(true)
+    expect(sameMarkdownSyntax({ ...off, subscript: true }, off)).toBe(false)
+    expect(sameMarkdownSyntax({ ...off, superscript: true }, off)).toBe(false)
   })
 })
 
