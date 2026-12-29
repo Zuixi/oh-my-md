@@ -5,9 +5,8 @@ use std::time::Duration;
 
 use reqwest::Client;
 
-use super::super::cache::{
-    run_with_network_retries, update_redirect_policy, CancelToken, NETWORK_RETRY_MAX_ATTEMPTS,
-};
+use super::super::cache::{run_with_network_retries, CancelToken, NETWORK_RETRY_MAX_ATTEMPTS};
+use super::super::transport::update_redirect_policy;
 use super::*;
 
 const TEST_MAX_BYTES: u64 = 1024;
@@ -495,4 +494,84 @@ fn content_range_parser_only_accepts_valid_byte_ranges() {
     assert_eq!(unsatisfied_total("bytes */10"), Some(10));
     assert_eq!(unsatisfied_total("bytes */*"), None);
     assert_eq!(unsatisfied_total("bytes 0-1/10"), None);
+}
+
+#[tokio::test]
+async fn fetch_rejects_non_regular_checkpoint_paths_and_symlinks() {
+    let client = test_client();
+    let dir = tempfile::tempdir().unwrap();
+
+    let dir_part = dir.path().join("dir.part");
+    tokio::fs::create_dir(&dir_part).await.unwrap();
+    let err = fetch(
+        &client,
+        "http://127.0.0.1:1/pkg",
+        &dir_part,
+        TEST_MAX_BYTES,
+        |_, _, _| {},
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.is_retryable(), "{err}");
+    assert!(err.to_string().contains("not a regular file"), "{err}");
+
+    let victim = dir.path().join("victim.txt");
+    tokio::fs::write(&victim, b"precious").await.unwrap();
+
+    let link_part = dir.path().join("linked.part");
+    let link_created = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&victim, &link_part).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(&victim, &link_part).is_ok()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    };
+    if link_created {
+        let err = fetch(
+            &client,
+            "http://127.0.0.1:1/pkg",
+            &link_part,
+            TEST_MAX_BYTES,
+            |_, _, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(!err.is_retryable(), "{err}");
+        assert_eq!(tokio::fs::read(&victim).await.unwrap(), b"precious");
+
+        let real_part = dir.path().join("real.part");
+        tokio::fs::write(&real_part, b"stale").await.unwrap();
+        let link_full = beside(&real_part, "full");
+        let full_link_ok = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&victim, &link_full).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(&victim, &link_full).is_ok()
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                false
+            }
+        };
+        if full_link_ok {
+            let (url, handle) = serve(http("200 OK", &[("Content-Length", "7")], b"fresh!!"));
+            let err = fetch(&client, &url, &real_part, TEST_MAX_BYTES, |_, _, _| {})
+                .await
+                .unwrap_err();
+            handle.join().unwrap();
+            assert!(!err.is_retryable(), "{err}");
+            assert_eq!(tokio::fs::read(&victim).await.unwrap(), b"precious");
+            assert_eq!(tokio::fs::read(&real_part).await.unwrap(), b"stale");
+        }
+    }
 }

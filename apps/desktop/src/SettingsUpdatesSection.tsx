@@ -2,14 +2,19 @@ import { useEffect, useState } from "react"
 import { getLocale, useT } from "./i18n"
 import type { UserSettings } from "./settings"
 import { SettingsRow, SettingsSwitch } from "./SettingsControls"
-import type { UpdateUiStatus } from "./updateCoordinator"
+import type { UpdateState, UpdateUiStatus } from "./updateCoordinator"
+import { projectSettingsUpdateRow } from "./updatePresentation"
+import type { UpdateActions } from "./useAppLifecycleEffects"
 
 export interface SettingsUpdatesSectionProps {
   readonly settings: UserSettings
   readonly onUpdate: (partial: Partial<UserSettings>) => void
   readonly getAppVersion?: () => Promise<string>
+  readonly updateState?: UpdateState
   readonly updateStatus?: UpdateUiStatus
+  readonly updateActions?: UpdateActions
   readonly onCheckForUpdates?: () => void
+  readonly onCloseModal?: () => void
 }
 
 function formatLastChecked(timestampMs: number | null, neverLabel: string): string {
@@ -26,7 +31,16 @@ function formatLastChecked(timestampMs: number | null, neverLabel: string): stri
 }
 
 export function SettingsUpdatesSection(props: SettingsUpdatesSectionProps) {
-  const { settings, onUpdate, getAppVersion, updateStatus, onCheckForUpdates } = props
+  const {
+    settings,
+    onUpdate,
+    getAppVersion,
+    updateState,
+    updateStatus,
+    updateActions,
+    onCheckForUpdates,
+    onCloseModal,
+  } = props
   const t = useT()
   const [version, setVersion] = useState<string | null>(null)
 
@@ -40,12 +54,19 @@ export function SettingsUpdatesSection(props: SettingsUpdatesSectionProps) {
     return () => { active = false }
   }, [getAppVersion])
 
-  const checking = updateStatus?.checking ?? false
-  const busy = updateStatus?.busy ?? false
   const lastChecked = formatLastChecked(
     updateStatus?.lastCheckedAtMs ?? null,
     t("settings.updates.neverChecked"),
   )
+  const action = projectSettingsUpdateRow({
+    state: updateState,
+    status: updateStatus,
+    lastChecked,
+    actions: updateActions,
+    onCheckForUpdates,
+    onCloseModal,
+    t,
+  })
 
   return (
     <>
@@ -73,15 +94,15 @@ export function SettingsUpdatesSection(props: SettingsUpdatesSectionProps) {
         />
         <SettingsRow
           label={t("settings.updates.lastChecked")}
-          note={lastChecked}
+          note={action.note}
           control={(
             <button
               type="button"
               className="settings-btn settings-btn-secondary"
-              disabled={checking || busy || !onCheckForUpdates}
-              onClick={onCheckForUpdates}
+              disabled={action.disabled}
+              onClick={action.onClick}
             >
-              {t(checking ? "settings.updates.checking" : "settings.updates.checkNow")}
+              {action.label}
             </button>
           )}
         />

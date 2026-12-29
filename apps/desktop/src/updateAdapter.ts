@@ -1,15 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core"
 
-/**
- * Narrow wrapper around the Rust-owned updater commands (`update_check`,
- * `update_download`, `update_cancel_download`, `update_install`,
- * `update_discard`, `update_status`) and clean app restart (`restart_app`).
- *
- * Raw plugin permissions are withheld from the webview; every network fetch,
- * resumable cache write, signature verification, and install step executes in
- * Rust behind these narrow commands.
- */
-
 export interface UpdateProcessStatus {
   readonly checking: boolean
   readonly lastCheckedAtMs?: number
@@ -21,6 +11,7 @@ export interface UpdateCheckInfo {
   readonly notes: string
   readonly publishedAt?: string
   readonly cachedBytes: number
+  readonly alreadyDownloaded?: boolean
   readonly generation?: number
 }
 
@@ -42,6 +33,7 @@ export interface AdapterUpdate {
   readonly notes: string
   readonly publishedAt?: string
   readonly cachedBytes?: number
+  readonly alreadyDownloaded?: boolean
   download(onEvent: (event: AdapterDownloadEvent) => void): Promise<void>
   cancelDownload?(): Promise<void>
   install(): Promise<void>
@@ -68,6 +60,7 @@ export function createTauriUpdateAdapter(): UpdateAdapter {
         notes: info.notes ?? "",
         publishedAt: info.publishedAt,
         cachedBytes: info.cachedBytes,
+        alreadyDownloaded: Boolean(info.alreadyDownloaded),
         download(onEvent: (event: AdapterDownloadEvent) => void): Promise<void> {
           const channel = new Channel<RustUpdateDownloadEvent>()
           channel.onmessage = (event: RustUpdateDownloadEvent) => {

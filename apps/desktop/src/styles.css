@@ -1668,6 +1668,10 @@ button, input, select, textarea { font-family: inherit; }
   border-color: var(--omd-link);
   font-weight: 500;
 }
+.update-banner-primary[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
 .update-banner-primary:focus-visible,
 .update-banner-view:focus-visible,
 .update-banner-dismiss:focus-visible {

@@ -146,6 +146,7 @@ describe("Tauri frontend security configuration", () => {
           dangerousAcceptInvalidCerts?: boolean
           dangerousAcceptInvalidHostnames?: boolean
           allowDowngrades?: boolean
+          requireSignedVersion?: boolean
           endpoints?: string[]
         }
       }
@@ -156,6 +157,7 @@ describe("Tauri frontend security configuration", () => {
     expect(updater.dangerousAcceptInvalidCerts).toBeUndefined()
     expect(updater.dangerousAcceptInvalidHostnames).toBeUndefined()
     expect(updater.allowDowngrades).toBeUndefined()
+    expect(updater.requireSignedVersion).toBe(true)
     expect(updater.endpoints !== undefined && updater.endpoints.length > 0).toBe(true)
     for (const endpoint of updater.endpoints ?? []) {
       expect(endpoint.startsWith("https://")).toBe(true)

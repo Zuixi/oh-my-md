@@ -21,6 +21,8 @@ interface FakeAdapterUpdate {
   readonly version: string
   readonly notes: string
   readonly publishedAt?: string
+  readonly cachedBytes?: number
+  readonly alreadyDownloaded?: boolean
   download(onEvent?: (event: AdapterDownloadEvent) => void): Promise<void>
   install(): Promise<void>
   close(): Promise<void>
@@ -81,16 +83,10 @@ function last(states: UpdateState[]): UpdateState {
   return states[states.length - 1]!
 }
 
-/**
- * Returns state history via a fresh subscription. `subscribe` replays the
- * current state, so a late subscription sees at least the terminal state;
- * used only for tests asserting on the final projection.
- */
 function statesOf(coordinator: UpdateCoordinator): UpdateState[] {
   return collect(coordinator).states
 }
 
-/** Drives the default fixture through check -> download -> downloaded. */
 async function reachDownloaded(coordinator: UpdateCoordinator): Promise<void> {
   await coordinator.check("manual")
   await coordinator.download()
@@ -133,7 +129,7 @@ describe("createUpdateCoordinator", () => {
     expect(states).toEqual([{ kind: "idle" }])
   })
 
-  it("publishes manual check -> available with install support and no private metadata", async () => {
+  it("publishes manual check -> available with install support and visible banner", async () => {
     const { deps, updater } = makeEnv()
     const coordinator = createUpdateCoordinator(deps)
     const { states } = collect(coordinator)
@@ -141,6 +137,7 @@ describe("createUpdateCoordinator", () => {
     await coordinator.check("manual")
 
     expect(updater.check).toHaveBeenCalledTimes(1)
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
     expect(states).toEqual([
       { kind: "idle" },
       { kind: "checking", source: "manual" },
@@ -148,13 +145,14 @@ describe("createUpdateCoordinator", () => {
     ])
   })
 
-  it("publishes startup check -> available with the startup source", async () => {
+  it("publishes startup check -> available with hidden banner for StatusBar discovery", async () => {
     const { deps } = makeEnv()
     const coordinator = createUpdateCoordinator(deps)
     const { states } = collect(coordinator)
 
     await coordinator.check("startup")
 
+    expect(coordinator.getStatus().bannerHidden).toBe(true)
     expect(states).toEqual([
       { kind: "idle" },
       { kind: "checking", source: "startup" },
@@ -211,25 +209,7 @@ describe("createUpdateCoordinator", () => {
     ])
   })
 
-  it("publishes idle without any user callback when a startup check fails", async () => {
-    const boom = new Error("network down")
-    const { deps, updater } = makeEnv({ classifyError: vi.fn().mockReturnValue("network") })
-    updater.check.mockRejectedValueOnce(boom)
-    const coordinator = createUpdateCoordinator(deps)
-    const { states } = collect(coordinator)
-
-    await coordinator.check("startup")
-
-    expect(deps.classifyError).toHaveBeenCalledWith(boom, "check")
-    expect(deps.reportManualFailure).not.toHaveBeenCalled()
-    expect(deps.notifyLatest).not.toHaveBeenCalled()
-    expect(states).toEqual([
-      { kind: "idle" },
-      { kind: "checking", source: "startup" },
-      { kind: "idle" },
-    ])
-  })
-  it("logs a startup check failure (including signature/manifest) through logFailure with no user UI", async () => {
+  it("logs a startup check failure through logFailure with no user UI", async () => {
     const boom = new Error("minisign signature mismatch")
     const { deps, updater } = makeEnv({ classifyError: vi.fn().mockReturnValue("signature") })
     updater.check.mockRejectedValueOnce(boom)
@@ -239,7 +219,6 @@ describe("createUpdateCoordinator", () => {
     await coordinator.check("startup")
 
     expect(deps.classifyError).toHaveBeenCalledWith(boom, "check")
-    expect(deps.logFailure).toHaveBeenCalledTimes(1)
     expect(deps.logFailure).toHaveBeenCalledWith("signature")
     expect(deps.reportManualFailure).not.toHaveBeenCalled()
     expect(deps.notifyLatest).not.toHaveBeenCalled()
@@ -248,24 +227,6 @@ describe("createUpdateCoordinator", () => {
       { kind: "checking", source: "startup" },
       { kind: "idle" },
     ])
-  })
-
-  it("keeps manual check failures on the user-facing path without logFailure", async () => {
-    const boom = new Error("bad manifest")
-    const { deps, updater } = makeEnv({ classifyError: vi.fn().mockReturnValue("manifest") })
-    updater.check.mockRejectedValueOnce(boom)
-    const coordinator = createUpdateCoordinator(deps)
-
-    await coordinator.check("manual")
-
-    expect(deps.logFailure).not.toHaveBeenCalled()
-    expect(deps.reportManualFailure).toHaveBeenCalledWith("manifest")
-    expect(last(statesOf(coordinator))).toEqual({
-      kind: "failed",
-      stage: "check",
-      failure: "manifest",
-      retryable: false,
-    })
   })
 
   it("reports and publishes a manual check failure with the classified kind", async () => {
@@ -277,6 +238,7 @@ describe("createUpdateCoordinator", () => {
 
     await coordinator.check("manual")
 
+    expect(deps.logFailure).not.toHaveBeenCalled()
     expect(deps.classifyError).toHaveBeenCalledWith(boom, "check")
     expect(deps.reportManualFailure).toHaveBeenCalledWith("manifest")
     expect(last(states)).toEqual({
@@ -295,7 +257,7 @@ describe("createUpdateCoordinator", () => {
     ["signature", false],
     ["platformUnsupported", false],
     ["flushTimeout", false],
-    ["install", false],
+    ["install", true],
   ] as const)("maps a %s failure to retryable=%s", async (kind, retryable) => {
     const { deps, updater } = makeEnv({ classifyError: vi.fn().mockReturnValue(kind) })
     updater.check.mockRejectedValueOnce(new Error(kind))
@@ -495,7 +457,7 @@ describe("createUpdateCoordinator", () => {
     expect(handle.download).not.toHaveBeenCalled()
   })
 
-  it("ignores a second download while a download is running", async () => {
+  it("ignores a second download and a check while a download is running", async () => {
     let finishDownload: () => void = () => {}
     const handle = makeHandle({
       download: vi.fn().mockReturnValue(
@@ -510,42 +472,22 @@ describe("createUpdateCoordinator", () => {
 
     await coordinator.check("manual")
     const first = coordinator.download()
-    const second = coordinator.download()
-    await second
+    await coordinator.download()
+    await coordinator.check("manual")
     finishDownload()
     await first
 
     expect(handle.download).toHaveBeenCalledTimes(1)
-  })
-
-  it("ignores a check while a download is running", async () => {
-    let finishDownload: () => void = () => {}
-    const handle = makeHandle({
-      download: vi.fn().mockReturnValue(
-        new Promise<void>((resolve) => {
-          finishDownload = resolve
-        }),
-      ),
-    })
-    const { deps, updater } = makeEnv()
-    updater.check.mockResolvedValueOnce(handle)
-    const coordinator = createUpdateCoordinator(deps)
-
-    await coordinator.check("manual")
-    const downloadPromise = coordinator.download()
-    await coordinator.check("manual")
-    finishDownload()
-    await downloadPromise
-
     expect(updater.check).toHaveBeenCalledTimes(1)
   })
 
-  it("flushes edits, classifies readiness, and requests a restart flush into readyToInstall", async () => {
+  it("flushes edits, checks readiness, runs prepareRestart, installs, and relaunches in one click", async () => {
     const order: string[] = []
-    const { deps, handle } = makeEnv({
-      flushPendingEdits: vi.fn(() => {
-        order.push("flush")
-      }),
+    const handle = makeHandle({
+      install: vi.fn(async () => { order.push("install") }),
+    })
+    const { deps, updater } = makeEnv({
+      flushPendingEdits: vi.fn(() => { order.push("flush") }),
       checkRestartReadiness: vi.fn(() => {
         order.push("readiness")
         return { ready: true, reasons: [] }
@@ -555,20 +497,24 @@ describe("createUpdateCoordinator", () => {
         return { kind: "ready" }
       }),
     })
+    updater.check.mockResolvedValueOnce(handle)
+    updater.relaunch.mockImplementation(async () => { order.push("relaunch") })
     const coordinator = createUpdateCoordinator(deps)
-    const { states } = collect(coordinator)
 
     await reachDownloaded(coordinator)
     await coordinator.requestInstall()
 
-    expect(order).toEqual(["flush", "readiness", "prepare"])
-    expect(handle.install).not.toHaveBeenCalled()
-    expect(last(states)).toEqual({ kind: "readyToInstall", update: UPDATE })
+    expect(order).toEqual([
+      "flush", "readiness", "prepare", "flush", "readiness",
+      "install",
+      "flush", "readiness", "prepare", "flush", "readiness",
+      "relaunch",
+    ])
   })
 
-  it("presents blockers and skips the restart flush when readiness fails", async () => {
+  it("presents blockers and skips prepareRestart and install when readiness fails", async () => {
     const reasons: UpdateBlockedTab[] = [{ tabId: 1, displayName: "draft.md", reason: "dirtyDocument" }]
-    const { deps } = makeEnv({
+    const { deps, handle } = makeEnv({
       checkRestartReadiness: vi.fn().mockReturnValue({ ready: false, reasons }),
     })
     const coordinator = createUpdateCoordinator(deps)
@@ -579,18 +525,19 @@ describe("createUpdateCoordinator", () => {
 
     expect(deps.flushPendingEdits).toHaveBeenCalledTimes(1)
     expect(deps.prepareRestart).not.toHaveBeenCalled()
+    expect(handle.install).not.toHaveBeenCalled()
     expect(last(states)).toEqual({ kind: "blocked", update: UPDATE, reasons })
   })
 
-  it("re-evaluates readiness when asked again from the blocked state", async () => {
-    const { deps } = makeEnv({
+  it("re-evaluates readiness when asked again from the blocked state and installs once clean", async () => {
+    const { deps, handle, updater } = makeEnv({
       checkRestartReadiness: vi
         .fn()
         .mockReturnValueOnce({
           ready: false,
           reasons: [{ tabId: 1, displayName: "a.md", reason: "activeSave" }] satisfies UpdateBlockedTab[],
         })
-        .mockReturnValueOnce({ ready: true, reasons: [] }),
+        .mockReturnValue({ ready: true, reasons: [] }),
     })
     const coordinator = createUpdateCoordinator(deps)
     const { states } = collect(coordinator)
@@ -604,12 +551,34 @@ describe("createUpdateCoordinator", () => {
     })
 
     await coordinator.requestInstall()
-    expect(deps.prepareRestart).toHaveBeenCalledTimes(1)
-    expect(last(states)).toEqual({ kind: "readyToInstall", update: UPDATE })
+    expect(handle.install).toHaveBeenCalledTimes(1)
+    expect(updater.relaunch).toHaveBeenCalledTimes(1)
   })
 
-  it("aborts with a flush-timeout failure while keeping the app running", async () => {
-    const { deps } = makeEnv({ prepareRestart: vi.fn<() => Promise<PrepareUpdateRestartResult>>().mockResolvedValue({ kind: "timedOut" }) })
+  it("blocks install when a document becomes dirty during prepareRestart", async () => {
+    const reasons: UpdateBlockedTab[] = [{ tabId: 1, displayName: "draft.md", reason: "dirtyDocument" }]
+    const { deps, handle, updater } = makeEnv({
+      checkRestartReadiness: vi
+        .fn()
+        .mockReturnValueOnce({ ready: true, reasons: [] })
+        .mockReturnValueOnce({ ready: false, reasons }),
+    })
+    const coordinator = createUpdateCoordinator(deps)
+    const { states } = collect(coordinator)
+
+    await reachDownloaded(coordinator)
+    await coordinator.requestInstall()
+
+    expect(deps.prepareRestart).toHaveBeenCalledTimes(1)
+    expect(handle.install).not.toHaveBeenCalled()
+    expect(updater.relaunch).not.toHaveBeenCalled()
+    expect(last(states)).toEqual({ kind: "blocked", update: UPDATE, reasons })
+  })
+
+  it("aborts with a retryable flush-timeout failure while keeping the app running", async () => {
+    const { deps, handle } = makeEnv({
+      prepareRestart: vi.fn<() => Promise<PrepareUpdateRestartResult>>().mockResolvedValue({ kind: "timedOut" }),
+    })
     const coordinator = createUpdateCoordinator(deps)
     const { states } = collect(coordinator)
 
@@ -617,12 +586,13 @@ describe("createUpdateCoordinator", () => {
     await coordinator.requestInstall()
 
     expect(deps.reportManualFailure).toHaveBeenCalledWith("flushTimeout")
+    expect(handle.install).not.toHaveBeenCalled()
     expect(states.some((state) => state.kind === "installing")).toBe(false)
     expect(last(states)).toEqual({
       kind: "failed",
       stage: "readiness",
       failure: "flushTimeout",
-      retryable: false,
+      retryable: true,
     })
   })
 
@@ -658,101 +628,6 @@ describe("createUpdateCoordinator", () => {
     expect(deps.checkRestartReadiness).not.toHaveBeenCalled()
   })
 
-  it("keeps the final confirmation separate: requestInstall never installs", async () => {
-    const { deps, handle } = makeEnv()
-    const coordinator = createUpdateCoordinator(deps)
-    const { states } = collect(coordinator)
-
-    await reachDownloaded(coordinator)
-    await coordinator.requestInstall()
-
-    expect(handle.install).not.toHaveBeenCalled()
-    expect(last(states)).toEqual({ kind: "readyToInstall", update: UPDATE })
-  })
-
-  it("re-checks readiness at install time and blocks on edits made after the final confirmation", async () => {
-    const reasons: UpdateBlockedTab[] = [{ tabId: 1, displayName: "draft.md", reason: "dirtyDocument" }]
-    const order: string[] = []
-    const { deps, handle, updater } = makeEnv({
-      flushPendingEdits: vi.fn(() => { order.push("flush") }),
-      checkRestartReadiness: vi
-        .fn()
-        .mockImplementationOnce(() => { order.push("readiness"); return { ready: true, reasons: [] } })
-        .mockImplementationOnce(() => { order.push("readiness"); return { ready: false, reasons } }),
-      prepareRestart: vi.fn<() => Promise<PrepareUpdateRestartResult>>(async () => {
-        order.push("prepare")
-        return { kind: "ready" }
-      }),
-    })
-    const coordinator = createUpdateCoordinator(deps)
-    const { states } = collect(coordinator)
-
-    await reachDownloaded(coordinator)
-    await coordinator.requestInstall()
-    expect(last(states)).toEqual({ kind: "readyToInstall", update: UPDATE })
-
-    await coordinator.install()
-
-    expect(order).toEqual(["flush", "readiness", "prepare", "flush", "readiness"])
-    expect(handle.install).not.toHaveBeenCalled()
-    expect(updater.relaunch).not.toHaveBeenCalled()
-    expect(last(states)).toEqual({ kind: "blocked", update: UPDATE, reasons })
-  })
-
-  it("requires a repeated requestInstall after an install-time block before the installer runs", async () => {
-    const reasons: UpdateBlockedTab[] = [{ tabId: 1, displayName: "draft.md", reason: "saveConflict" }]
-    const { deps, handle } = makeEnv({
-      checkRestartReadiness: vi
-        .fn()
-        .mockReturnValueOnce({ ready: true, reasons: [] })
-        .mockReturnValueOnce({ ready: false, reasons })
-        .mockReturnValueOnce({ ready: true, reasons: [] })
-        .mockReturnValue({ ready: true, reasons: [] }),
-    })
-    const coordinator = createUpdateCoordinator(deps)
-    const { states } = collect(coordinator)
-
-    await reachDownloaded(coordinator)
-    await coordinator.requestInstall()
-    await coordinator.install()
-    expect(last(states)).toEqual({ kind: "blocked", update: UPDATE, reasons })
-
-    // The user saves and repeats the confirmation flow; prepareRestart runs
-    // again, and only the second install() reaches the installer.
-    await coordinator.requestInstall()
-    expect(deps.prepareRestart).toHaveBeenCalledTimes(2)
-    expect(last(states)).toEqual({ kind: "readyToInstall", update: UPDATE })
-
-    await coordinator.install()
-    expect(handle.install).toHaveBeenCalledTimes(1)
-  })
-
-  it("reports an install-time readiness throw through the readiness stage", async () => {
-    const boom = new Error("readiness broken")
-    const { deps } = makeEnv({
-      checkRestartReadiness: vi
-        .fn()
-        .mockReturnValueOnce({ ready: true, reasons: [] })
-        .mockImplementationOnce(() => { throw boom }),
-      classifyError: vi.fn().mockReturnValue("unknown"),
-    })
-    const coordinator = createUpdateCoordinator(deps)
-    const { states } = collect(coordinator)
-
-    await reachDownloaded(coordinator)
-    await coordinator.requestInstall()
-    await coordinator.install()
-
-    expect(deps.classifyError).toHaveBeenCalledWith(boom, "readiness")
-    expect(deps.reportManualFailure).toHaveBeenCalledWith("unknown")
-    expect(last(states)).toEqual({
-      kind: "failed",
-      stage: "readiness",
-      failure: "unknown",
-      retryable: true,
-    })
-  })
-
   it("relaunches only after install resolves on non-Windows", async () => {
     let finishInstall: () => void = () => {}
     const handle = makeHandle({
@@ -768,10 +643,9 @@ describe("createUpdateCoordinator", () => {
     const { states } = collect(coordinator)
 
     await reachDownloaded(coordinator)
-    await coordinator.requestInstall()
-    expect(last(states)).toEqual({ kind: "readyToInstall", update: UPDATE })
-
-    const installPromise = coordinator.install()
+    const installPromise = coordinator.requestInstall()
+    await Promise.resolve()
+    await Promise.resolve()
     expect(handle.install).toHaveBeenCalledTimes(1)
     expect(updater.relaunch).not.toHaveBeenCalled()
     expect(last(states)).toEqual({ kind: "installing", update: UPDATE })
@@ -781,20 +655,6 @@ describe("createUpdateCoordinator", () => {
     expect(updater.relaunch).toHaveBeenCalledTimes(1)
   })
 
-  it("keeps one private handle across check, download, and install", async () => {
-    const handle = makeHandle()
-    const { deps, updater } = makeEnv()
-    updater.check.mockResolvedValueOnce(handle)
-    const coordinator = createUpdateCoordinator(deps)
-
-    await reachDownloaded(coordinator)
-    await coordinator.requestInstall()
-    await coordinator.install()
-
-    expect(handle.download).toHaveBeenCalledTimes(1)
-    expect(handle.install).toHaveBeenCalledTimes(1)
-  })
-
   it("calls the installer on Windows without requiring resolution or relaunching", async () => {
     const handle = makeHandle({ install: vi.fn().mockReturnValue(new Promise<void>(() => {})) })
     const { deps, updater } = makeEnv({ isWindows: vi.fn().mockReturnValue(true) })
@@ -802,21 +662,11 @@ describe("createUpdateCoordinator", () => {
     const coordinator = createUpdateCoordinator(deps)
 
     await reachDownloaded(coordinator)
-    await coordinator.requestInstall()
-    void coordinator.install()
+    void coordinator.requestInstall()
+    await Promise.resolve()
+    await Promise.resolve()
 
     expect(handle.install).toHaveBeenCalledTimes(1)
-    expect(updater.relaunch).not.toHaveBeenCalled()
-  })
-
-  it("ignores install outside the readyToInstall state", async () => {
-    const { deps, updater, handle } = makeEnv()
-    const coordinator = createUpdateCoordinator(deps)
-
-    await reachDownloaded(coordinator)
-    await coordinator.install()
-
-    expect(handle.install).not.toHaveBeenCalled()
     expect(updater.relaunch).not.toHaveBeenCalled()
   })
 
@@ -830,7 +680,6 @@ describe("createUpdateCoordinator", () => {
 
     await reachDownloaded(coordinator)
     await coordinator.requestInstall()
-    await coordinator.install()
 
     expect(deps.classifyError).toHaveBeenCalledWith(boom, "install")
     expect(deps.reportManualFailure).toHaveBeenCalledWith("install")
@@ -839,34 +688,27 @@ describe("createUpdateCoordinator", () => {
       kind: "failed",
       stage: "install",
       failure: "install",
-      retryable: false,
+      retryable: true,
     })
   })
 
-  it("closes the previous handle when a newer check replaces it", async () => {
+  it("closes the previous handle when a newer check replaces it or finds no update", async () => {
     const first = makeHandle()
     const second = makeHandle()
     const { deps, updater } = makeEnv()
-    updater.check.mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    updater.check
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second)
+      .mockResolvedValueOnce(null)
     const coordinator = createUpdateCoordinator(deps)
 
     await coordinator.check("manual")
     await coordinator.check("manual")
-
     expect(first.close).toHaveBeenCalledTimes(1)
     expect(second.close).not.toHaveBeenCalled()
-  })
-
-  it("releases the retained handle when a later check finds no update", async () => {
-    const handle = makeHandle()
-    const { deps, updater } = makeEnv()
-    updater.check.mockResolvedValueOnce(handle).mockResolvedValueOnce(null)
-    const coordinator = createUpdateCoordinator(deps)
 
     await coordinator.check("manual")
-    await coordinator.check("manual")
-
-    expect(handle.close).toHaveBeenCalledTimes(1)
+    expect(second.close).toHaveBeenCalledTimes(1)
   })
 
   it("closes the retained handle on dispose even when close rejects", async () => {
@@ -894,32 +736,7 @@ describe("createUpdateCoordinator", () => {
     await pending
 
     expect(states.length).toBe(lengthBeforeDisposal)
-    // the found handle is closed rather than retained after disposal
     expect(lateHandle.close).toHaveBeenCalledTimes(1)
-  })
-
-  it("suppresses late download completion after disposal", async () => {
-    let finishDownload: () => void = () => {}
-    const handle = makeHandle({
-      download: vi.fn().mockReturnValue(
-        new Promise<void>((resolve) => {
-          finishDownload = resolve
-        }),
-      ),
-    })
-    const { deps, updater } = makeEnv()
-    updater.check.mockResolvedValueOnce(handle)
-    const coordinator = createUpdateCoordinator(deps)
-    const { states } = collect(coordinator)
-
-    await coordinator.check("manual")
-    const pending = coordinator.download()
-    const lengthBeforeDisposal = states.length
-    coordinator.dispose()
-    finishDownload()
-    await pending
-
-    expect(states.length).toBe(lengthBeforeDisposal)
   })
 
   it("treats operations after disposal as no-ops", async () => {
@@ -933,18 +750,21 @@ describe("createUpdateCoordinator", () => {
     expect(handle.close).not.toHaveBeenCalled()
   })
 
-  it("dismisses back to idle from available", async () => {
+  it("dismisses back to idle from available and downloaded", async () => {
     const { deps } = makeEnv()
     const coordinator = createUpdateCoordinator(deps)
     const { states } = collect(coordinator)
 
     await coordinator.check("manual")
     coordinator.dismiss()
+    expect(last(states)).toEqual({ kind: "idle" })
 
+    await reachDownloaded(coordinator)
+    coordinator.dismiss()
     expect(last(states)).toEqual({ kind: "idle" })
   })
 
-  it("hiding during download does not cancel it and still reports completion", async () => {
+  it("dismissing during download does not cancel it and still reports completion", async () => {
     let finishDownload: () => void = () => {}
     const handle = makeHandle({
       download: vi.fn().mockReturnValue(
@@ -966,16 +786,5 @@ describe("createUpdateCoordinator", () => {
     finishDownload()
     await pending
     expect(last(states)).toEqual({ kind: "downloaded", update: UPDATE })
-  })
-
-  it("dismisses back to idle from downloaded", async () => {
-    const { deps } = makeEnv()
-    const coordinator = createUpdateCoordinator(deps)
-    const { states } = collect(coordinator)
-
-    await reachDownloaded(coordinator)
-    coordinator.dismiss()
-
-    expect(last(states)).toEqual({ kind: "idle" })
   })
 })

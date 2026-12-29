@@ -169,11 +169,48 @@ fn is_disallowed_reparse_tag(reparse_tag: u32) -> bool {
         || reparse_tag == IO_REPARSE_TAG_AF_UNIX
 }
 
-/// Opens `path` only if it is a regular non-symlink file, closing the TOCTOU
-/// symlink-swap window between `canonicalize`/`symlink_metadata` and `open`:
-/// - Unix: `O_NONBLOCK | O_NOFOLLOW` + `fstat` regular-file check.
-/// - Windows: `FILE_FLAG_OPEN_REPARSE_POINT` + `GetFileType` (`FILE_TYPE_DISK`)
-///   + `FileAttributeTagInfo` reparse-tag rejection.
+#[cfg(windows)]
+fn verify_disk_regular_handle(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileAttributeTagInfo, GetFileInformationByHandleEx, GetFileType,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_TYPE_DISK,
+    };
+
+    let handle = HANDLE(file.as_raw_handle());
+    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path is not a disk regular file",
+        ));
+    }
+    let metadata = file.metadata()?;
+    if (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0 {
+        return Ok(false);
+    }
+    let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileAttributeTagInfo,
+            (&mut tag_info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    }
+    .map_err(|e| std::io::Error::other(format!("reparse tag query failed: {e}")))?;
+    if (tag_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+        && is_disallowed_reparse_tag(tag_info.ReparseTag)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "symbolic link or reparse point rejected",
+        ));
+    }
+    Ok((tag_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0)
+}
+
 pub(crate) fn open_regular_file_nofollow(
     path: &Path,
 ) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
@@ -202,57 +239,18 @@ pub(crate) fn open_regular_file_nofollow(
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::Storage::FileSystem::{
-            FileAttributeTagInfo, GetFileInformationByHandleEx, GetFileType,
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_TYPE_DISK,
-        };
-
-        let check_handle = |file: &std::fs::File| -> std::io::Result<bool> {
-            let handle = HANDLE(file.as_raw_handle());
-            if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "path is not a disk regular file",
-                ));
-            }
-            let metadata = file.metadata()?;
-            if (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0 {
-                return Ok(false);
-            }
-            let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
-            unsafe {
-                GetFileInformationByHandleEx(
-                    handle,
-                    FileAttributeTagInfo,
-                    (&mut tag_info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
-                    std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-                )
-            }
-            .map_err(|e| std::io::Error::other(format!("reparse tag query failed: {e}")))?;
-            if (tag_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
-                && is_disallowed_reparse_tag(tag_info.ReparseTag)
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "symbolic link or reparse point rejected",
-                ));
-            }
-            Ok((tag_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0)
-        };
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
         let probe = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(path)?;
-        let has_benign_filter_reparse = check_handle(&probe)?;
+        let has_benign_filter_reparse = verify_disk_regular_handle(&probe)?;
         let file = if has_benign_filter_reparse {
             drop(probe);
             let reopened = std::fs::File::open(path)?;
-            let _ = check_handle(&reopened)?;
+            let _ = verify_disk_regular_handle(&reopened)?;
             reopened
         } else {
             probe
@@ -269,6 +267,132 @@ pub(crate) fn open_regular_file_nofollow(
     #[cfg(not(any(unix, windows)))]
     {
         open_regular_file(path)
+    }
+}
+
+pub(crate) fn open_regular_file_write_nofollow(
+    path: &Path,
+    append: bool,
+) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let mut options = std::fs::OpenOptions::new();
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        if append {
+            options.append(true);
+        } else {
+            options.create(true).write(true);
+        }
+        let file = options.open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "path is not a regular file",
+            ));
+        }
+        let fd = file.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags >= 0 {
+            let _ = unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+        }
+        if !append {
+            file.set_len(0)?;
+        }
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_WRITE_DATA,
+        };
+
+        let write_access = |append_mode: bool| -> u32 {
+            if append_mode {
+                (FILE_GENERIC_WRITE.0 & !FILE_WRITE_DATA.0) | FILE_READ_ATTRIBUTES.0
+            } else {
+                FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0
+            }
+        };
+
+        let open_existing = |append_mode: bool| -> std::io::Result<std::fs::File> {
+            let access = write_access(append_mode);
+            let probe = std::fs::OpenOptions::new()
+                .access_mode(access)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(path)?;
+            let has_benign_filter_reparse = verify_disk_regular_handle(&probe)?;
+            let file = if has_benign_filter_reparse {
+                drop(probe);
+                let reopened = std::fs::OpenOptions::new().access_mode(access).open(path)?;
+                let _ = verify_disk_regular_handle(&reopened)?;
+                reopened
+            } else {
+                probe
+            };
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "path is not a regular file",
+                ));
+            }
+            Ok(file)
+        };
+
+        if append {
+            return open_existing(true);
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .access_mode(write_access(false))
+            .create_new(true)
+            .open(path)
+        {
+            Ok(file) => {
+                let _ = verify_disk_regular_handle(&file)?;
+                if !file.metadata()?.is_file() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "path is not a regular file",
+                    ));
+                }
+                Ok(file)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let file = open_existing(false)?;
+                file.set_len(0)?;
+                Ok(file)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "path is not a regular file",
+                ));
+            }
+        }
+        let mut options = std::fs::OpenOptions::new();
+        if append {
+            options.append(true);
+        } else {
+            options.create(true).write(true).truncate(true);
+        }
+        let file = options.open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "path is not a regular file",
+            ));
+        }
+        Ok(file)
     }
 }
 

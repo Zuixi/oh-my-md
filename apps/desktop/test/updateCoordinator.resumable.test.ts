@@ -17,7 +17,7 @@ interface ControllableHandle extends AdapterUpdate {
 }
 
 function makeControllableHandle(
-  overrides: Partial<Pick<AdapterUpdate, "version" | "notes" | "publishedAt" | "cachedBytes">> = {},
+  overrides: Partial<Pick<AdapterUpdate, "version" | "notes" | "publishedAt" | "cachedBytes" | "alreadyDownloaded">> = {},
 ): ControllableHandle {
   let onEvent: ((event: AdapterDownloadEvent) => void) | null = null
   let resolveDownload: (() => void) | null = null
@@ -31,6 +31,7 @@ function makeControllableHandle(
     notes: overrides.notes ?? "Release notes",
     publishedAt: overrides.publishedAt,
     cachedBytes: overrides.cachedBytes,
+    alreadyDownloaded: overrides.alreadyDownloaded,
     download: vi.fn(async cb => {
       onEvent = cb
       await new Promise<void>((resolve, reject) => {
@@ -96,7 +97,44 @@ describe("isCancelError", () => {
   })
 })
 
-describe("UpdateCoordinator resumable download, hide/reveal, retry, and status", () => {
+describe("UpdateCoordinator resumable download, local reuse, save-all, and live readiness", () => {
+  it("transitions directly to downloaded when updater.check reports alreadyDownloaded", async () => {
+    const readyHandle = makeControllableHandle({ cachedBytes: 12_345, alreadyDownloaded: true })
+    const { deps, updater } = makeEnv()
+    updater.check.mockResolvedValueOnce(readyHandle)
+    const coordinator = createUpdateCoordinator(deps)
+    const states: UpdateState[] = []
+    coordinator.subscribe(s => states.push(s))
+
+    await coordinator.check("manual")
+
+    expect(readyHandle.download).not.toHaveBeenCalled()
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
+    expect(states[states.length - 1]).toEqual({
+      kind: "downloaded",
+      update: { version: "0.2.0", notes: "Release notes", publishedAt: undefined, cachedBytes: 12_345 },
+    })
+
+    await coordinator.requestInstall()
+    expect(readyHandle.install).toHaveBeenCalledTimes(1)
+    expect(updater.relaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps banner hidden on startup check and reveals on manual check without re-downloading", async () => {
+    const readyHandle = makeControllableHandle({ cachedBytes: 8192, alreadyDownloaded: true })
+    const { deps, updater } = makeEnv()
+    updater.check.mockResolvedValueOnce(readyHandle)
+    const coordinator = createUpdateCoordinator(deps)
+
+    await coordinator.check("startup")
+    expect(coordinator.getStatus().bannerHidden).toBe(true)
+
+    await coordinator.check("manual")
+    expect(updater.check).toHaveBeenCalledTimes(1)
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
+    expect(readyHandle.download).not.toHaveBeenCalled()
+  })
+
   it("cancels an active download cleanly, preserves cachedBytes, and skips reportManualFailure", async () => {
     const { deps, handle } = makeEnv()
     const coordinator = createUpdateCoordinator(deps)
@@ -131,10 +169,8 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
 
     handle.emit({ kind: "connecting", downloaded: 1000 })
     handle.emit({ kind: "snapshot", downloaded: 1000, total: 5000, resumed: true })
-    // Below 250ms sample interval: no speed computed yet.
     advanceNow(100)
     handle.emit({ kind: "snapshot", downloaded: 1500, total: 5000, resumed: true })
-    // Crosses >= 250ms (total 500ms since anchor): 2000 bytes / 0.5s = 4000 B/s, remaining 2000 B => 1s ETA.
     advanceNow(400)
     handle.emit({ kind: "snapshot", downloaded: 3000, total: 5000, resumed: true })
     handle.emit({ kind: "verifying", downloaded: 5000, total: 5000 })
@@ -192,16 +228,13 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     expect(coordinator.getStatus().bannerHidden).toBe(true)
     expect(states[states.length - 1]!.kind).toBe("downloading")
 
-    // Mid-download progress updates state but keeps bannerHidden=true.
     handle.emit({ kind: "snapshot", downloaded: 256, total: 1024, resumed: false })
     expect(coordinator.getStatus().bannerHidden).toBe(true)
     expect(states[states.length - 1]).toMatchObject({ kind: "downloading", downloaded: 256, total: 1024 })
 
-    // Explicit reveal unhides.
     coordinator.revealBanner()
     expect(coordinator.getStatus().bannerHidden).toBe(false)
 
-    // Hide again, then finish: downloaded auto-reveals.
     coordinator.hideBanner()
     expect(coordinator.getStatus().bannerHidden).toBe(true)
     handle.finish()
@@ -211,7 +244,7 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     expect(statuses.length).toBeGreaterThan(0)
   })
 
-  it("auto-reveals the banner when a hidden download fails", async () => {
+  it("auto-reveals the banner when a hidden download fails or when manual check is invoked mid-download", async () => {
     const { deps, handle } = makeEnv()
     const coordinator = createUpdateCoordinator(deps)
 
@@ -220,6 +253,10 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     coordinator.hideBanner()
     expect(coordinator.getStatus().bannerHidden).toBe(true)
 
+    await coordinator.check("manual")
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
+
+    coordinator.hideBanner()
     handle.fail(new Error("connection reset"))
     await downloadPromise
 
@@ -236,22 +273,18 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     const states: UpdateState[] = []
     coordinator.subscribe(s => states.push(s))
 
-    // 1. Check failure -> retry runs check("manual").
     await coordinator.check("manual")
     expect(states[states.length - 1]).toMatchObject({ kind: "failed", stage: "check" })
     await coordinator.retry()
     expect(updater.check).toHaveBeenCalledTimes(2)
     expect(states[states.length - 1]).toMatchObject({ kind: "available" })
 
-    // 2. Download failure after partial progress -> retry reuses handle without re-checking.
     const firstDownload = coordinator.download()
     firstHandle.emit({ kind: "snapshot", downloaded: 1500, total: 5000, resumed: false })
     firstHandle.fail(new Error("socket closed"))
     await firstDownload
     expect(states[states.length - 1]).toMatchObject({ kind: "failed", stage: "download" })
 
-    const retryDownload = coordinator.download
-    void retryDownload
     const secondDownload = coordinator.retry()
     expect(updater.check).toHaveBeenCalledTimes(2)
     expect(states[states.length - 1]).toMatchObject({ kind: "downloading", downloaded: 1500 })
@@ -259,14 +292,78 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     await secondDownload
     expect(states[states.length - 1]).toMatchObject({ kind: "downloaded" })
 
-    // 3. Readiness failure -> retry re-runs requestInstall().
     vi.mocked(deps.prepareRestart)
       .mockRejectedValueOnce(new Error("transient ipc error"))
-      .mockResolvedValueOnce({ kind: "ready" })
+      .mockResolvedValue({ kind: "ready" })
     await coordinator.requestInstall()
     expect(states[states.length - 1]).toMatchObject({ kind: "failed", stage: "readiness" })
     await coordinator.retry()
-    expect(states[states.length - 1]).toMatchObject({ kind: "readyToInstall" })
+    expect(firstHandle.install).toHaveBeenCalledTimes(1)
+    expect(updater.relaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it("saves all blocked tabs and immediately installs via saveAllAndInstall", async () => {
+    let dirty = true
+    const reasons = [{ tabId: 4, displayName: "note.md", reason: "dirtyDocument" as const }]
+    const saveBlockedTabs = vi.fn(async () => { dirty = false })
+    const { deps, handle, updater } = makeEnv({
+      checkRestartReadiness: vi.fn(() => (dirty ? { ready: false, reasons } : { ready: true, reasons: [] })),
+      resolveSaveableBlockedTabs: () => [4],
+      saveBlockedTabs,
+    })
+    const coordinator = createUpdateCoordinator(deps)
+    const states: UpdateState[] = []
+    coordinator.subscribe(s => states.push(s))
+
+    await coordinator.check("manual")
+    const dl = coordinator.download()
+    handle.finish()
+    await dl
+    await coordinator.requestInstall()
+
+    expect(states[states.length - 1]).toEqual({
+      kind: "blocked",
+      update: { version: "0.2.0", notes: "Release notes", publishedAt: undefined },
+      reasons,
+      canSaveAll: true,
+    })
+
+    await coordinator.saveAllAndInstall()
+    expect(saveBlockedTabs).toHaveBeenCalledWith([4])
+    expect(handle.install).toHaveBeenCalledTimes(1)
+    expect(updater.relaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it("refreshes blocked list live and advances to downloaded once manually saved", async () => {
+    let blockers = [
+      { tabId: 1, displayName: "a.md", reason: "dirtyDocument" as const },
+      { tabId: 2, displayName: "b.md", reason: "dirtyDocument" as const },
+    ]
+    const { deps, handle } = makeEnv({
+      checkRestartReadiness: vi.fn(() => ({ ready: blockers.length === 0, reasons: blockers })),
+    })
+    const coordinator = createUpdateCoordinator(deps)
+    const states: UpdateState[] = []
+    coordinator.subscribe(s => states.push(s))
+
+    await coordinator.check("manual")
+    const dl = coordinator.download()
+    handle.finish()
+    await dl
+    await coordinator.requestInstall()
+    expect(states[states.length - 1]).toMatchObject({ kind: "blocked", reasons: blockers })
+
+    blockers = [{ tabId: 2, displayName: "b.md", reason: "dirtyDocument" as const }]
+    coordinator.refreshBlockedReadiness()
+    expect(states[states.length - 1]).toMatchObject({ kind: "blocked", reasons: blockers })
+
+    blockers = []
+    coordinator.refreshBlockedReadiness()
+    expect(states[states.length - 1]).toEqual({
+      kind: "downloaded",
+      update: { version: "0.2.0", notes: "Release notes", publishedAt: undefined },
+      resolvedAfterBlock: true,
+    })
   })
 
   it("hydrates lastCheckedAtMs from updater.getStatus and updates it on check", async () => {
@@ -288,7 +385,7 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     })
   })
 
-  it("transitions to installed (not install failure) when relaunch throws after install, and lets relaunch retry", async () => {
+  it("transitions to installed when relaunch throws after install, and lets relaunch retry", async () => {
     const { deps, handle, updater } = makeEnv()
     updater.relaunch
       .mockRejectedValueOnce(new Error("spawn failed"))
@@ -302,10 +399,9 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     const dl = coordinator.download()
     handle.finish()
     await dl
-    await coordinator.requestInstall()
     coordinator.hideBanner()
 
-    await coordinator.install()
+    await coordinator.requestInstall()
 
     expect(handle.install).toHaveBeenCalledTimes(1)
     expect(updater.relaunch).toHaveBeenCalledTimes(1)
@@ -316,7 +412,11 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
       update: { version: "0.2.0", notes: "Release notes", publishedAt: undefined },
     })
 
-    // First manual relaunch retry fails -> remains in installed state cleanly.
+    coordinator.hideBanner()
+    await coordinator.check("manual")
+    expect(updater.check).toHaveBeenCalledTimes(1)
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
+
     coordinator.hideBanner()
     await coordinator.relaunch()
     expect(updater.relaunch).toHaveBeenCalledTimes(2)
@@ -324,7 +424,6 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     expect(coordinator.getStatus().bannerHidden).toBe(false)
     expect(states[states.length - 1]?.kind).toBe("installed")
 
-    // Second manual relaunch retry succeeds.
     await coordinator.relaunch()
     expect(updater.relaunch).toHaveBeenCalledTimes(3)
     expect(coordinator.getStatus().busy).toBe(false)
@@ -341,12 +440,10 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
       .mockResolvedValueOnce(third)
     const coordinator = createUpdateCoordinator(deps)
 
-    // Dismiss from available releases the handle.
     await coordinator.check("manual")
     coordinator.dismiss()
     expect(first.close).toHaveBeenCalledTimes(1)
 
-    // Dismiss from downloaded releases the handle.
     await coordinator.check("manual")
     const dl2 = coordinator.download()
     second.finish()
@@ -354,7 +451,6 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     coordinator.dismiss()
     expect(second.close).toHaveBeenCalledTimes(1)
 
-    // Dismiss during an active download does NOT close the handle so download finishes cleanly.
     await coordinator.check("manual")
     const dl3 = coordinator.download()
     coordinator.dismiss()
@@ -363,48 +459,28 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     await dl3
   })
 
-  it("retries from download and readiness failures via published state transitions and ignores non-retryable install failures", async () => {
+  it("retries install failures without re-downloading", async () => {
     const handle = makeControllableHandle()
-    vi.mocked(handle.install).mockRejectedValueOnce(new Error("installer busy"))
-    const { deps, updater } = makeEnv()
-    vi.mocked(deps.prepareRestart)
-      .mockRejectedValueOnce(new Error("transient flush error"))
-      .mockResolvedValue({ kind: "ready" })
+    vi.mocked(handle.install)
+      .mockRejectedValueOnce(new Error("installer busy"))
+      .mockResolvedValueOnce(undefined)
+    const { deps, updater } = makeEnv({ classifyError: vi.fn().mockReturnValue("install") })
     updater.check.mockResolvedValueOnce(handle)
     const coordinator = createUpdateCoordinator(deps)
     const states: UpdateState[] = []
     coordinator.subscribe(s => states.push(s))
 
     await coordinator.check("manual")
-    const dl1 = coordinator.download()
-    handle.fail(new Error("reset"))
-    await dl1
-    expect(states[states.length - 1]).toMatchObject({ kind: "failed", stage: "download" })
-
-    const beforeDownloadRetry = states.length
-    const dl2 = coordinator.retry()
-    expect(states[beforeDownloadRetry]).toMatchObject({ kind: "downloading" })
+    const dl = coordinator.download()
     handle.finish()
-    await dl2
+    await dl
 
-    // Readiness fails once -> retry() re-enters readiness cleanly via published transitions.
     await coordinator.requestInstall()
-    expect(states[states.length - 1]).toMatchObject({ kind: "failed", stage: "readiness" })
-    const beforeReadinessRetry = states.length
+    expect(states[states.length - 1]).toMatchObject({ kind: "failed", stage: "install", retryable: true })
     await coordinator.retry()
-    expect(states.slice(beforeReadinessRetry)).toEqual([
-      {
-        kind: "readyToInstall",
-        update: { version: "0.2.0", notes: "Release notes", publishedAt: undefined },
-      },
-    ])
-
-    // Install failure routes users to Release page: retry() is an intentional no-op.
-    await coordinator.install()
-    expect(states[states.length - 1]).toMatchObject({ kind: "failed", stage: "install" })
-    const beforeInstallRetry = states.length
-    await coordinator.retry()
-    expect(states.length).toBe(beforeInstallRetry)
+    expect(handle.install).toHaveBeenCalledTimes(2)
+    expect(handle.download).toHaveBeenCalledTimes(1)
+    expect(updater.relaunch).toHaveBeenCalledTimes(1)
   })
 
   it("sets status.busy true while downloading and clears it afterwards", async () => {
@@ -453,9 +529,7 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     handle.finish()
     await dl
     await coordinator.requestInstall()
-    await coordinator.install()
 
-    // Mid-install edit blocked relaunch; update is already installed on disk.
     expect(updater.relaunch).not.toHaveBeenCalled()
     expect(states[states.length - 1]).toEqual({
       kind: "blocked",
@@ -464,15 +538,14 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
       afterInstall: true,
     })
 
-    // User saves and clicks Try again (requestInstall): runs gate + relaunch, never re-runs handle.install().
     await coordinator.requestInstall()
     expect(handle.install).toHaveBeenCalledTimes(1)
     expect(updater.relaunch).toHaveBeenCalledTimes(1)
     expect(order).toEqual([
-      "flush", "readiness", "prepare",
-      "flush", "readiness", "install",
+      "flush", "readiness", "prepare", "flush", "readiness",
+      "install",
       "flush", "readiness",
-      "flush", "readiness", "prepare", "relaunch",
+      "flush", "readiness", "prepare", "flush", "readiness", "relaunch",
     ])
   })
 
@@ -489,16 +562,13 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     handle.finish()
     await dl
     await coordinator.requestInstall()
-    await coordinator.install()
     expect(states[states.length - 1]?.kind).toBe("installed")
 
-    // Case 1: user edited a document while in `installed` -> relaunch() blocks instead of dropping edits.
     vi.mocked(deps.checkRestartReadiness).mockReturnValueOnce({ ready: false, reasons })
     await coordinator.relaunch()
     expect(updater.relaunch).toHaveBeenCalledTimes(1)
     expect(states[states.length - 1]).toMatchObject({ kind: "blocked", reasons, afterInstall: true })
 
-    // Case 2: user saved, Try again hits prepareRestart timeout -> aborts cleanly with retryable flushTimeout.
     vi.mocked(deps.prepareRestart).mockResolvedValueOnce({ kind: "timedOut" })
     await coordinator.requestInstall()
     expect(updater.relaunch).toHaveBeenCalledTimes(1)
@@ -510,7 +580,6 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
       afterInstall: true,
     })
 
-    // Case 3: Retry re-runs flush + readiness + prepareRestart and calls updater.relaunch() without re-installing.
     await coordinator.retry()
     expect(handle.install).toHaveBeenCalledTimes(1)
     expect(updater.relaunch).toHaveBeenCalledTimes(2)
@@ -518,7 +587,7 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
 
   it("keeps post-install readiness failures retryable in UI even when classifyError returns a non-retryable kind", async () => {
     const { deps, handle, updater } = makeEnv({
-      classifyError: vi.fn().mockReturnValue("install"),
+      classifyError: vi.fn().mockReturnValue("signature"),
     })
     vi.mocked(deps.prepareRestart)
       .mockResolvedValueOnce({ kind: "ready" })
@@ -533,13 +602,12 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     handle.finish()
     await dl
     await coordinator.requestInstall()
-    await coordinator.install()
 
     expect(updater.relaunch).not.toHaveBeenCalled()
     expect(states[states.length - 1]).toEqual({
       kind: "failed",
       stage: "readiness",
-      failure: "install",
+      failure: "signature",
       retryable: true,
       afterInstall: true,
     })
@@ -547,5 +615,161 @@ describe("UpdateCoordinator resumable download, hide/reveal, retry, and status",
     await coordinator.retry()
     expect(handle.install).toHaveBeenCalledTimes(1)
     expect(updater.relaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it("never resets post-install blocked or failed states on manual check and prevents duplicate install", async () => {
+    const reasons = [{ tabId: 5, displayName: "note.md", reason: "dirtyDocument" as const }]
+    const { deps, handle, updater } = makeEnv()
+    vi.mocked(deps.checkRestartReadiness)
+      .mockReturnValueOnce({ ready: true, reasons: [] })
+      .mockReturnValueOnce({ ready: true, reasons: [] })
+      .mockReturnValueOnce({ ready: false, reasons })
+      .mockReturnValue({ ready: true, reasons: [] })
+    const coordinator = createUpdateCoordinator(deps)
+    const states: UpdateState[] = []
+    coordinator.subscribe(s => states.push(s))
+
+    await coordinator.check("manual")
+    const dl = coordinator.download()
+    handle.finish()
+    await dl
+    await coordinator.requestInstall()
+
+    expect(states[states.length - 1]).toMatchObject({ kind: "blocked", afterInstall: true })
+    coordinator.hideBanner()
+    await coordinator.check("manual")
+
+    expect(updater.check).toHaveBeenCalledTimes(1)
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
+    expect(states[states.length - 1]).toEqual({
+      kind: "installed",
+      update: { version: "0.2.0", notes: "Release notes", publishedAt: undefined },
+    })
+
+    vi.mocked(deps.prepareRestart).mockResolvedValueOnce({ kind: "timedOut" })
+    await coordinator.relaunch()
+    expect(deps.reportManualFailure).toHaveBeenLastCalledWith("flushTimeout", true)
+    expect(states[states.length - 1]).toMatchObject({
+      kind: "failed",
+      stage: "readiness",
+      failure: "flushTimeout",
+      afterInstall: true,
+    })
+
+    coordinator.hideBanner()
+    await coordinator.check("manual")
+    expect(updater.check).toHaveBeenCalledTimes(1)
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
+  })
+
+  it("skips startup check when a manual check already ran or an active state exists", async () => {
+    const { deps, updater } = makeEnv()
+    const coordinator = createUpdateCoordinator(deps)
+
+    await coordinator.check("manual")
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
+
+    await coordinator.check("startup")
+    expect(updater.check).toHaveBeenCalledTimes(1)
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
+  })
+
+  it("allows manual re-check when downloaded banner is already visible to discover a newer release", async () => {
+    const v1 = makeControllableHandle({ version: "0.2.0", cachedBytes: 1024, alreadyDownloaded: true })
+    const v2 = makeControllableHandle({ version: "0.2.1", cachedBytes: 0, alreadyDownloaded: false })
+    const { deps, updater } = makeEnv()
+    updater.check.mockResolvedValueOnce(v1).mockResolvedValueOnce(v2)
+    const coordinator = createUpdateCoordinator(deps)
+    const states: UpdateState[] = []
+    coordinator.subscribe(s => states.push(s))
+
+    await coordinator.check("manual")
+    expect(states[states.length - 1]).toMatchObject({ kind: "downloaded", update: { version: "0.2.0" } })
+
+    coordinator.hideBanner()
+    await coordinator.check("manual")
+    expect(updater.check).toHaveBeenCalledTimes(1)
+    expect(coordinator.getStatus().bannerHidden).toBe(false)
+
+    await coordinator.check("manual")
+    expect(updater.check).toHaveBeenCalledTimes(2)
+    expect(states[states.length - 1]).toMatchObject({ kind: "available", update: { version: "0.2.1" } })
+  })
+
+  it("clears resolvedAfterBlock back to plain downloaded when a document becomes dirty again", async () => {
+    let dirty = true
+    const reasons = [{ tabId: 1, displayName: "a.md", reason: "dirtyDocument" as const }]
+    const { deps, handle } = makeEnv({
+      checkRestartReadiness: vi.fn(() => (dirty ? { ready: false, reasons } : { ready: true, reasons: [] })),
+    })
+    const coordinator = createUpdateCoordinator(deps)
+    const states: UpdateState[] = []
+    coordinator.subscribe(s => states.push(s))
+
+    await coordinator.check("manual")
+    const dl = coordinator.download()
+    handle.finish()
+    await dl
+    await coordinator.requestInstall()
+    expect(states[states.length - 1]?.kind).toBe("blocked")
+
+    dirty = false
+    coordinator.refreshBlockedReadiness()
+    expect(states[states.length - 1]).toMatchObject({ kind: "downloaded", resolvedAfterBlock: true })
+
+    dirty = true
+    coordinator.refreshBlockedReadiness()
+    expect(states[states.length - 1]).toEqual({
+      kind: "downloaded",
+      update: { version: "0.2.0", notes: "Release notes", publishedAt: undefined },
+    })
+  })
+
+  it("transitions to installed on Windows if handle.install resolves and ignores dismiss mid-install", async () => {
+    let resolveInstall!: () => void
+    const handle = makeControllableHandle()
+    vi.mocked(handle.install).mockImplementation(
+      () => new Promise<void>(res => { resolveInstall = res }),
+    )
+    const { deps, updater } = makeEnv({ isWindows: vi.fn().mockReturnValue(true) })
+    updater.check.mockResolvedValueOnce(handle)
+    const coordinator = createUpdateCoordinator(deps)
+    const states: UpdateState[] = []
+    coordinator.subscribe(s => states.push(s))
+
+    await coordinator.check("manual")
+    const dl = coordinator.download()
+    handle.finish()
+    await dl
+    const installing = coordinator.requestInstall()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    coordinator.dismiss()
+    expect(states[states.length - 1]?.kind).toBe("installing")
+
+    resolveInstall()
+    await installing
+    expect(updater.relaunch).not.toHaveBeenCalled()
+    expect(states[states.length - 1]).toEqual({
+      kind: "installed",
+      update: { version: "0.2.0", notes: "Release notes", publishedAt: undefined },
+    })
+  })
+
+  it("suppresses late download completion after disposal", async () => {
+    const { deps, handle } = makeEnv()
+    const coordinator = createUpdateCoordinator(deps)
+    const states: UpdateState[] = []
+    coordinator.subscribe(s => states.push(s))
+
+    await coordinator.check("manual")
+    const pending = coordinator.download()
+    const beforeDispose = states.length
+    coordinator.dispose()
+    handle.finish()
+    await pending
+
+    expect(states.length).toBe(beforeDispose)
   })
 })

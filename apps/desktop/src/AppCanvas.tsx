@@ -123,7 +123,7 @@ export function AppCanvas(props: {
           onCancelDownload={props.updateActions.cancelDownload}
           onRetry={props.updateActions.retry}
           onRequestInstall={props.updateActions.requestInstall}
-          onInstall={props.updateActions.install}
+          onSaveAllAndInstall={props.updateActions.saveAllAndInstall}
           onRelaunch={props.updateActions.relaunch}
           onFocusBlockedTab={props.onFocusBlockedTab}
         />

@@ -278,6 +278,7 @@ export default function App(props: AppProps) {
     setThemeSyncReady: () => setThemeSyncReady(true),
     applySpellcheck, applyAutoPair, applyTabSize,
     adoptRecovery,
+    saveTab: tabId => saveFileRef.current(tabId, "explicit"),
     isOpening: () => openingRef.current,
     resetDisposed: () => {
       documentIndex.reset()
@@ -478,8 +479,9 @@ export default function App(props: AppProps) {
         onRestartForLogging={() => {
           void restartToApplyLogging(services, () => settingsSaveRef.current)
         }}
+        updateState={updateState}
         updateStatus={updateStatus}
-        onCheckForUpdates={updateActions.check}
+        updateActions={updateActions}
         aboutOpen={aboutOpen}
         onCloseAbout={() => setAboutOpen(false)}
         lightboxTarget={lightbox.target}

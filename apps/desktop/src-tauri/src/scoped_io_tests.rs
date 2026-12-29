@@ -304,3 +304,98 @@ fn open_regular_file_nofollow_reads_regular_files_and_rejects_directories_and_sy
 
     fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn open_regular_file_write_nofollow_writes_appends_truncates_and_rejects_symlinks() {
+    use std::io::Write;
+
+    let dir = tmp("write-nofollow");
+    let target = dir.join("checkpoint.part");
+
+    #[cfg(windows)]
+    let assert_tag_query_allowed = |file: &std::fs::File| {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_TAG_INFO,
+        };
+        let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                FileAttributeTagInfo,
+                (&mut tag_info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+                std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        }
+        .expect("write handle must allow FileAttributeTagInfo queries");
+    };
+
+    let mut created = open_regular_file_write_nofollow(&target, false).unwrap();
+    #[cfg(windows)]
+    assert_tag_query_allowed(&created);
+    created.write_all(b"hello").unwrap();
+    drop(created);
+    assert_eq!(fs::read(&target).unwrap(), b"hello");
+
+    let mut appended = open_regular_file_write_nofollow(&target, true).unwrap();
+    #[cfg(windows)]
+    assert_tag_query_allowed(&appended);
+    appended.write_all(b"-world").unwrap();
+    drop(appended);
+    assert_eq!(fs::read(&target).unwrap(), b"hello-world");
+
+    let mut truncated = open_regular_file_write_nofollow(&target, false).unwrap();
+    #[cfg(windows)]
+    assert_tag_query_allowed(&truncated);
+    truncated.write_all(b"fresh").unwrap();
+    drop(truncated);
+    assert_eq!(fs::read(&target).unwrap(), b"fresh");
+
+    assert!(open_regular_file_write_nofollow(&dir, false).is_err());
+    assert!(open_regular_file_write_nofollow(&dir, true).is_err());
+
+    let link = dir.join("link.part");
+    let dangling_target = dir.join("does-not-exist.part");
+    let dangling = dir.join("dangling.part");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(open_regular_file_write_nofollow(&link, false).is_err());
+        assert!(open_regular_file_write_nofollow(&link, true).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"fresh");
+
+        std::os::unix::fs::symlink(&dangling_target, &dangling).unwrap();
+        assert!(open_regular_file_write_nofollow(&dangling, false).is_err());
+        assert!(!dangling_target.exists());
+    }
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_file(&target, &link).is_ok() {
+            assert_eq!(
+                open_regular_file_write_nofollow(&link, false)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                open_regular_file_write_nofollow(&link, true)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            assert_eq!(fs::read(&target).unwrap(), b"fresh");
+        }
+        if std::os::windows::fs::symlink_file(&dangling_target, &dangling).is_ok() {
+            assert_eq!(
+                open_regular_file_write_nofollow(&dangling, false)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            assert!(!dangling_target.exists());
+        }
+    }
+
+    fs::remove_dir_all(dir).ok();
+}

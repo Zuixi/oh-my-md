@@ -1,37 +1,20 @@
 import { useT, type Translator } from "./i18n"
-import { isWindows } from "./platform"
 import type { UpdateFailureKind, UpdateState } from "./updateCoordinator"
+import { availableDownloadLabel, updateFailureMessageKey } from "./updatePresentation"
+import { computeDownloadProgress } from "./updateProgress"
 import type { UpdateBlockReason } from "./updateRestartReadiness"
 
-/**
- * Non-modal state banner for the automatic-update flow (spec §11). Renders a
- * projection of `UpdateState`; the coordinator owns the state machine and the
- * raw handle, this component only maps state to plain text and actions.
- *
- * Release notes are remote plain text and are deliberately rendered as text
- * (React-evaluated), never through `dangerouslySetInnerHTML`.
- */
 export interface UpdateBannerProps {
   readonly state: UpdateState
-  /** `available` -> start/resume the explicit download (or open manual download). */
   readonly onDownload: () => void
-  /** Open the official immutable GitHub Release page. */
   readonly onViewRelease: () => void
-  /** Dismiss the banner back to idle. */
   readonly onDismiss: () => void
-  /** Collapse an active download/downloaded/installing banner into the StatusBar pill. */
   readonly onHide?: () => void
-  /** Cancel an active download while preserving partial bytes on disk. */
   readonly onCancelDownload?: () => void
-  /** Retry a retryable failure from its failed stage. */
   readonly onRetry?: () => void
-  /** `downloaded`/`blocked` -> flush, re-check readiness, then enter the final confirmation. */
   readonly onRequestInstall: () => void
-  /** `readyToInstall` final confirmation -> actually invoke the installer. */
-  readonly onInstall: () => void
-  /** `installed` -> retry relaunching the app after install succeeded. */
+  readonly onSaveAllAndInstall?: () => void
   readonly onRelaunch?: () => void
-  /** `blocked` -> activate a problem document. */
   readonly onFocusBlockedTab: (tabId: number) => void
 }
 
@@ -44,7 +27,6 @@ const BLOCK_REASON_LABEL: Record<UpdateBlockReason, string> = {
   activeSave: "update.block.activeSave",
 }
 
-/** Failures where the official Release page is a safe manual recovery path. */
 const RELEASE_LINK_FAILURES: ReadonlySet<UpdateFailureKind> = new Set([
   "signature",
   "install",
@@ -67,11 +49,6 @@ function formatEta(etaSeconds: number, t: Translator): string {
     return t("update.etaSeconds", { seconds: Math.max(1, Math.round(etaSeconds)) })
   }
   return t("update.etaMinutes", { minutes: Math.ceil(etaSeconds / 60) })
-}
-
-function clampPercent(downloaded: number, total: number): number {
-  if (total <= 0) return 0
-  return Math.min(100, Math.max(0, Math.round((downloaded / total) * 100)))
 }
 
 function downloadDetailText(
@@ -118,7 +95,7 @@ export function UpdateBanner({
   onCancelDownload,
   onRetry,
   onRequestInstall,
-  onInstall,
+  onSaveAllAndInstall,
   onRelaunch,
   onFocusBlockedTab,
 }: UpdateBannerProps) {
@@ -136,10 +113,11 @@ export function UpdateBanner({
         </div>
       )
     case "available": {
-      const canResume = state.installSupported && (state.update.cachedBytes ?? 0) > 0
-      const primaryLabel = state.installSupported
-        ? t(canResume ? "update.resumeDownload" : "update.download")
-        : t(isWindows() ? "update.downloadInstaller" : "update.downloadFromRelease")
+      const primaryLabel = availableDownloadLabel(
+        state.installSupported,
+        state.update.cachedBytes,
+        t,
+      )
       return (
         <div className="update-banner">
           <p className="update-banner-message" role="status">
@@ -168,9 +146,11 @@ export function UpdateBanner({
       )
     }
     case "downloading": {
-      const hasTotal = state.total !== undefined && state.total > 0
-      const percent = hasTotal ? clampPercent(state.downloaded, state.total!) : 0
-      const indeterminate = !hasTotal || state.phase === "connecting" || state.phase === "verifying"
+      const { percent, indeterminate } = computeDownloadProgress(
+        state.downloaded,
+        state.total,
+        state.phase,
+      )
       const label = t("update.downloading", { version: state.update.version })
       const detail = downloadDetailText(state, percent, t)
       return (
@@ -217,20 +197,26 @@ export function UpdateBanner({
       return (
         <div className="update-banner">
           <p className="update-banner-message" role="status">
-            {t("update.downloaded", { version: state.update.version })}
+            {t(state.resolvedAfterBlock ? "update.downloadedResolved" : "update.downloaded", {
+              version: state.update.version,
+            })}
           </p>
           <div className="update-banner-actions">
             <button type="button" className="update-banner-primary" onClick={onRequestInstall}>
               {t("update.requestInstall")}
             </button>
             <button type="button" className="update-banner-dismiss" onClick={handleHide}>
-              {t("update.later")}
+              {t("update.installLater")}
             </button>
           </div>
         </div>
       )
     case "blocked": {
       const first = state.reasons[0]
+      const showSaveAll = Boolean(state.canSaveAll && onSaveAllAndInstall)
+      const saveAllLabel = state.saving
+        ? t("update.savingAll")
+        : t(state.afterInstall ? "update.saveAllAndRestart" : "update.saveAllAndInstall")
       return (
         <div className="update-banner is-warning">
           <p className="update-banner-message" role="status">
@@ -255,43 +241,40 @@ export function UpdateBanner({
             ))}
           </ul>
           <div className="update-banner-actions">
-            <button type="button" className="update-banner-primary" onClick={onRequestInstall}>
-              {t("update.tryAgain")}
-            </button>
-            <button
-              type="button"
-              className="update-banner-view"
-              onClick={() => { if (first) onFocusBlockedTab(first.tabId) }}
-            >
-              {t("update.focusBlocked")}
-            </button>
+            {showSaveAll ? (
+              <button
+                type="button"
+                className="update-banner-primary"
+                aria-disabled={state.saving || undefined}
+                onClick={() => { if (!state.saving) onSaveAllAndInstall?.() }}
+              >
+                {saveAllLabel}
+              </button>
+            ) : (
+              <button type="button" className="update-banner-primary" onClick={onRequestInstall}>
+                {t(state.afterInstall ? "update.restartNow" : "update.tryAgain")}
+              </button>
+            )}
+            {first ? (
+              <button
+                type="button"
+                className="update-banner-view"
+                onClick={() => onFocusBlockedTab(first.tabId)}
+              >
+                {t("update.focusBlocked")}
+              </button>
+            ) : null}
             <button
               type="button"
               className="update-banner-dismiss"
-              onClick={state.afterInstall ? handleHide : onDismiss}
+              onClick={handleHide}
             >
-              {t(state.afterInstall ? "update.restartLater" : "update.later")}
+              {t(state.afterInstall ? "update.restartLater" : "update.installLater")}
             </button>
           </div>
         </div>
       )
     }
-    case "readyToInstall":
-      return (
-        <div className="update-banner">
-          <p className="update-banner-message" role="status">
-            {t("update.readyToInstall")}
-          </p>
-          <div className="update-banner-actions">
-            <button type="button" className="update-banner-primary" onClick={onInstall}>
-              {t("update.confirmInstall")}
-            </button>
-            <button type="button" className="update-banner-dismiss" onClick={onDismiss}>
-              {t("update.later")}
-            </button>
-          </div>
-        </div>
-      )
     case "installing":
       return (
         <div className="update-banner">
@@ -300,8 +283,6 @@ export function UpdateBanner({
             {t("update.installing", { version: state.update.version })}
           </p>
           <div className="update-banner-actions">
-            {/* The app quits/relaunches on success; on Windows install may not
-                resolve at all, so hiding is tolerated but never cancels. */}
             <button type="button" className="update-banner-dismiss" onClick={handleHide}>
               {t("update.hide")}
             </button>
@@ -327,9 +308,15 @@ export function UpdateBanner({
         </div>
       )
     case "failed": {
-      const messageKey = state.failure === "flushTimeout" && state.afterInstall
-        ? "update.failure.restartFlushTimeout"
-        : `update.failure.${state.failure}`
+      const messageKey = updateFailureMessageKey(state.failure, state.afterInstall)
+      const preserveReady = Boolean(
+        state.afterInstall || (state.stage === "readiness" && state.retryable),
+      )
+      const dismissLabel = state.afterInstall
+        ? t("update.restartLater")
+        : preserveReady
+          ? t("update.installLater")
+          : t("update.later")
       return (
         <div className="update-banner is-error">
           <p className="update-banner-message" role="status">
@@ -349,9 +336,9 @@ export function UpdateBanner({
             <button
               type="button"
               className="update-banner-dismiss"
-              onClick={state.afterInstall ? handleHide : onDismiss}
+              onClick={preserveReady ? handleHide : onDismiss}
             >
-              {t(state.afterInstall ? "update.restartLater" : "update.later")}
+              {dismissLabel}
             </button>
           </div>
         </div>

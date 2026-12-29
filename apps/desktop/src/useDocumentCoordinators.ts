@@ -308,7 +308,10 @@ export function useDocumentCoordinators(
       expandToPath: path => hostRef.current.expandToPathRef.current(path),
       reportStatus: message => hostRef.current.showTransientStatus(message),
       reportUserError: message => hostRef.current.reportUserError(message),
-      setOpening: open => { hostRef.current.openingRef.current = open },
+      setOpening: open => {
+        hostRef.current.openingRef.current = open
+        if (!open) hostRef.current.updateCoordinatorRef.current?.refreshBlockedReadiness()
+      },
       setOpeningLabel: label => hostRef.current.setOpeningLabel(label),
       setOpeningProgress: progress => hostRef.current.setOpeningProgress(progress),
       setQuickOpenState: state => hostRef.current.setQuickOpenState(state),
