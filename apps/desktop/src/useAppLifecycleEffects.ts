@@ -27,7 +27,12 @@ import type {
 import {
   classifyUpdateError, createUpdateCoordinator,
 } from "./updateCoordinator"
-import { updateRestartReadiness } from "./updateRestartReadiness"
+import {
+  canAutoSaveBlockedTab,
+  saveableBlockedTabIds,
+  updateRestartReadiness,
+} from "./updateRestartReadiness"
+import { updateFailureMessageKey } from "./updatePresentation"
 import {
   RELEASES_URL, STARTUP_UPDATE_CHECK_MS, releaseTagUrl, windowsSetupAssetUrl,
 } from "./constants"
@@ -42,6 +47,25 @@ import type { AutoPairOptions } from "@omd/engine"
 
 /** Session writes are debounced to one per quiet second. */
 export const SESSION_SAVE_DEBOUNCE_MS = 1000
+const SAVE_BLOCKED_TAB_TIMEOUT_MS = 15_000
+
+function withSaveTimeout(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error("save operation timed out"))
+    }, timeoutMs)
+    promise.then(
+      () => {
+        window.clearTimeout(timer)
+        resolve()
+      },
+      error => {
+        window.clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
 
 export interface UpdateActions {
   readonly check: () => void
@@ -52,7 +76,7 @@ export interface UpdateActions {
   readonly dismiss: () => void
   readonly retry: () => void
   readonly requestInstall: () => void
-  readonly install: () => void
+  readonly saveAllAndInstall: () => void
   readonly relaunch: () => void
 }
 
@@ -80,6 +104,7 @@ export interface AppLifecycleHost {
   readonly applyAutoPair: (next: AutoPairOptions) => void
   readonly applyTabSize?: (tabSize: number) => void
   readonly adoptRecovery: (draft: RecoveryDraft) => number | null
+  readonly saveTab?: (tabId: number) => Promise<void>
   readonly isOpening: () => boolean
   /** Re-arms controllers a previous StrictMode cleanup disposed. */
   readonly resetDisposed: () => void
@@ -213,7 +238,26 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
         saveStates: store.getSaveStateByTab(),
         normalization: store.getNormalizationByTab(),
         opening: host.isOpening(),
+        isDirty: store.isTabDirty,
       }),
+      resolveSaveableBlockedTabs: reasons => saveableBlockedTabIds(store.getWorkspace(), reasons),
+      saveBlockedTabs: host.saveTab
+        ? async tabIds => {
+            for (const tabId of tabIds) {
+              views.materializer.flush()
+              const tab = store.getWorkspace().tabs.find(item => item.id === tabId)
+              const eligible = canAutoSaveBlockedTab({
+                tab,
+                dirty: store.isTabDirty(tabId),
+                saveStates: store.getSaveStateByTab(),
+                normalization: store.getNormalizationByTab(),
+                readOnly: Boolean(host.registry.getView(tabId)?.state.readOnly),
+              })
+              if (!eligible) break
+              await withSaveTimeout(host.saveTab!(tabId), SAVE_BLOCKED_TAB_TIMEOUT_MS)
+            }
+          }
+        : undefined,
       prepareRestart: async () => {
         const prepare = services.prepareUpdateRestart
         if (!prepare) throw new Error("update restart is not supported here")
@@ -224,8 +268,10 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
         const url = isWindows() ? windowsSetupAssetUrl(version) : releaseTagUrl(version)
         await services.openExternal?.(url)
       },
-      reportManualFailure: failure => {
-        if (host.mountedRef.current) services.reportError(localeT(`update.failure.${failure}`))
+      reportManualFailure: (failure, afterInstall) => {
+        if (host.mountedRef.current) {
+          services.reportError(localeT(updateFailureMessageKey(failure, afterInstall)))
+        }
       },
       logFailure: host.logUpdateFailure,
       notifyLatest: () => { services.notifySuccess?.(localeT("update.current")) },
@@ -235,6 +281,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
     host.updateCoordinatorRef.current = coordinator
     const unsubscribe = coordinator.subscribe(host.setUpdateState)
     const unsubscribeStatus = coordinator.subscribeStatus(host.setUpdateStatus)
+    const unsubscribeStore = store.subscribeState(() => coordinator.refreshBlockedReadiness())
     if (isMainWindow()) {
       const settingsLoaded = settingsLoadedRef.current!.promise
       updateCheckTimerRef.current = window.setTimeout(() => {
@@ -254,6 +301,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
       }
       unsubscribe()
       unsubscribeStatus()
+      unsubscribeStore()
       coordinator.dispose()
       if (host.updateCoordinatorRef.current === coordinator) host.updateCoordinatorRef.current = null
     }
@@ -333,7 +381,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
     dismiss: () => { updateCoordinatorRef.current?.dismiss() },
     retry: () => { void updateCoordinatorRef.current?.retry() },
     requestInstall: () => { void updateCoordinatorRef.current?.requestInstall() },
-    install: () => { void updateCoordinatorRef.current?.install() },
+    saveAllAndInstall: () => { void updateCoordinatorRef.current?.saveAllAndInstall() },
     relaunch: () => { void updateCoordinatorRef.current?.relaunch() },
   }), [services, updateCoordinatorRef, mountedRef])
 }

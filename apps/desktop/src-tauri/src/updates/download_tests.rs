@@ -5,9 +5,8 @@ use std::time::Duration;
 
 use reqwest::Client;
 
-use super::super::cache::{
-    run_with_network_retries, update_redirect_policy, CancelToken, NETWORK_RETRY_MAX_ATTEMPTS,
-};
+use super::super::cache::{run_with_network_retries, CancelToken, NETWORK_RETRY_MAX_ATTEMPTS};
+use super::super::transport::update_redirect_policy;
 use super::*;
 
 const TEST_MAX_BYTES: u64 = 1024;

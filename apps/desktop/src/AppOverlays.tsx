@@ -9,7 +9,8 @@ import type { LogStateView } from "./logging"
 import { OpeningOverlay } from "./OpeningOverlay"
 import { QuickOpenModal } from "./QuickOpenModal"
 import type { UserSettings } from "./settings"
-import type { UpdateUiStatus } from "./updateCoordinator"
+import type { UpdateState, UpdateUiStatus } from "./updateCoordinator"
+import type { UpdateActions } from "./useAppLifecycleEffects"
 import type { SnapshotHistory } from "./useSnapshotHistory"
 
 const AboutDialog = lazy(() =>
@@ -48,8 +49,9 @@ export function AppOverlays(props: {
   readonly onSaveSettings: (next: UserSettings) => void
   readonly onCloseSettings: () => void
   readonly onRestartForLogging: () => void
+  readonly updateState: UpdateState
   readonly updateStatus: UpdateUiStatus
-  readonly onCheckForUpdates: () => void
+  readonly updateActions: UpdateActions
   readonly aboutOpen: boolean
   readonly onCloseAbout: () => void
   readonly lightboxTarget: MediaInspectTarget | null
@@ -103,8 +105,9 @@ export function AppOverlays(props: {
             openUrl={url => { void props.services.openExternal?.(url) }}
             onRestartToApplyLogging={props.onRestartForLogging}
             getAppVersion={props.services.appVersion}
+            updateState={props.updateState}
             updateStatus={props.updateStatus}
-            onCheckForUpdates={props.onCheckForUpdates}
+            updateActions={props.updateActions}
           />
         </LazyDialogBoundary>
       ) : null}

@@ -1,37 +1,31 @@
-//! Rust-owned automatic updater: capability policy, resumable signature-keyed
-//! downloads, minisign verification, and two-stage install coordination.
-//!
-//! Downloading/verifying and installing are deliberately separate commands so
-//! the editor can flush open documents before replacing binaries and never
-//! restarts unexpectedly while a download finishes.
-
 mod cache;
 mod download;
 mod policy;
 mod state;
+mod transport;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::Manager;
 use tauri_plugin_updater::Update;
 
-use cache::{
-    build_updater, cache_path_for, download_client, existing_checkpoint_bytes,
-    handle_verify_failure, run_cancellable, run_with_network_retries, run_with_timeout,
-    update_cache_dir, verify_file, ProgressThrottle, VerifyError, CANCELLED_ERROR,
-    MAX_UPDATE_BYTES, NETWORK_RETRY_BACKOFF, NETWORK_RETRY_MAX_ATTEMPTS, UPDATER_CHECK_TIMEOUT,
-    UPDATER_DOWNLOAD_TIMEOUT, VERIFY_RETRY_MAX_ATTEMPTS,
-};
 #[cfg(test)]
+use cache::{cache_key, cancellable, should_retry_after_verify_failure, CancelToken};
 use cache::{
-    cache_key, cancellable, check_redirect, cleanup_stale_cache_files, ensure_crypto_provider,
-    parse_endpoints, should_retry_after_verify_failure, CancelToken,
+    cache_path_for, cleanup_all_cache_files, cleanup_stale_cache_files, existing_checkpoint_bytes,
+    handle_verify_failure, probe_ready, promote_to_ready, read_verified_bytes_blocking,
+    ready_path_for, run_with_network_retries, run_with_timeout, update_cache_dir, update_cache_key,
+    verify_file, ProgressThrottle, ReadyProbe, VerifyError, CANCELLED_ERROR, MAX_UPDATE_BYTES,
+    NETWORK_RETRY_BACKOFF, NETWORK_RETRY_MAX_ATTEMPTS, UPDATER_CHECK_TIMEOUT,
+    UPDATER_DOWNLOAD_TIMEOUT, UPDATER_VERIFY_TIMEOUT, VERIFY_RETRY_MAX_ATTEMPTS,
 };
 pub(crate) use policy::{PrepareUpdateRestartResult, UpdateCapability};
 pub(crate) use state::UpdateManager;
-use state::{ActiveDownloadGuard, CheckingGuard, InstallingGuard, VerifiedUpdate};
+use state::{ActiveDownloadGuard, CheckingGuard, InstallingGuard, RecordVerified, VerifiedUpdate};
+use transport::{build_updater, download_client};
+#[cfg(test)]
+use transport::{check_redirect, ensure_crypto_provider, parse_endpoints};
 
-/// Wire payload for `update_status`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateProcessStatus {
@@ -40,7 +34,6 @@ pub(crate) struct UpdateProcessStatus {
     pub(crate) last_checked_at_ms: Option<u64>,
 }
 
-/// Wire payload returned by `update_check` when a newer version is available.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateCheckInfo {
@@ -51,9 +44,9 @@ pub(crate) struct UpdateCheckInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) published_at: Option<String>,
     pub(crate) cached_bytes: u64,
+    pub(crate) already_downloaded: bool,
 }
 
-/// Progress stream emitted by `update_download` over a Tauri IPC `Channel`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum UpdateDownloadEvent {
@@ -96,6 +89,37 @@ fn now_epoch_ms() -> u64 {
         .as_millis() as u64
 }
 
+async fn probe_local_update_state(
+    app: &tauri::AppHandle,
+    manager: &UpdateManager,
+    update: &Update,
+) -> (RecordVerified<VerifiedUpdate>, u64) {
+    let Ok(dir) = update_cache_dir(app) else {
+        return (RecordVerified::Clear, 0);
+    };
+    let cache_lock = manager.cache_lock();
+    let _cache_guard = cache_lock.lock().await;
+    let probe =
+        match tokio::time::timeout(UPDATER_VERIFY_TIMEOUT, probe_ready(&dir, update, None)).await {
+            Ok(probe) => probe,
+            Err(_) => {
+                log::warn!("timed out verifying cached update artifact during check");
+                ReadyProbe::IoError("timed out verifying cached update artifact".to_string())
+            }
+        };
+    match probe {
+        ReadyProbe::Verified(verified) => {
+            let len = verified.len;
+            (RecordVerified::Verified(*verified), len)
+        }
+        ReadyProbe::IoError(_) => (RecordVerified::PreserveMatching, 0),
+        ReadyProbe::Absent | ReadyProbe::Cancelled => {
+            let cached_bytes = existing_checkpoint_bytes(&cache_path_for(&dir, update)).await;
+            (RecordVerified::Clear, cached_bytes)
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) fn update_capability(_app: tauri::AppHandle) -> UpdateCapability {
     policy::resolve_update_capability()
@@ -121,6 +145,7 @@ pub(crate) async fn update_check(
 ) -> Result<Option<UpdateCheckInfo>, String> {
     policy::enforce_check_capability(&policy::resolve_update_capability())
         .map_err(|error| error.to_string())?;
+    let install_supported = policy::resolve_update_capability().install;
     let label = window.label().to_owned();
     let manager = app.state::<UpdateManager>();
     let gate = manager.check_gate(&label);
@@ -136,14 +161,12 @@ pub(crate) async fn update_check(
     let checked_at = now_epoch_ms();
 
     let Some(update) = checked else {
-        let should_clean = {
-            let mut state = manager.lock_state();
-            state.record_no_update(&label, checked_at);
-            state.can_clean_all_cache()
-        };
-        if should_clean {
+        manager.lock_state().record_no_update(&label, checked_at);
+        let cache_lock = manager.cache_lock();
+        let _cache_guard = cache_lock.lock().await;
+        if manager.lock_state().can_clean_all_cache() {
             if let Ok(dir) = update_cache_dir(&app) {
-                if let Err(error) = cache::cleanup_all_cache_files(&dir).await {
+                if let Err(error) = cleanup_all_cache_files(&dir).await {
                     log::warn!("failed to clean leftover update cache files: {error}");
                 }
             }
@@ -151,19 +174,21 @@ pub(crate) async fn update_check(
         return Ok(None);
     };
 
-    let cached_bytes = match update_cache_dir(&app) {
-        Ok(dir) => existing_checkpoint_bytes(&cache_path_for(&dir, &update)).await,
-        Err(_) => 0,
+    let (verified_state, cached_bytes) = if install_supported {
+        probe_local_update_state(&app, &manager, &update).await
+    } else {
+        (RecordVerified::Clear, 0)
     };
     let published_at = published_at_string(&update);
     let current_version = update.current_version.clone();
     let version = update.version.clone();
     let notes = update.body.clone().unwrap_or_default();
 
-    let generation = manager.lock_state().record_update(
+    let (generation, already_downloaded) = manager.lock_state().record_update(
         &label,
         checked_at,
         update,
+        verified_state,
         VerifiedUpdate::matches_identity,
     );
 
@@ -174,6 +199,7 @@ pub(crate) async fn update_check(
         notes,
         published_at,
         cached_bytes,
+        already_downloaded,
     }))
 }
 
@@ -188,66 +214,56 @@ pub(crate) async fn update_download(
         .map_err(|error| error.to_string())?;
     let label = window.label().to_owned();
     let manager = app.state::<UpdateManager>();
-    let (pending, checked_generation, token, already_verified) = manager
-        .lock_state()
-        .begin_download(&label, generation, VerifiedUpdate::matches_identity)?;
+    let (pending, checked_generation, token) =
+        manager.lock_state().begin_download(&label, generation)?;
     let _active_guard = ActiveDownloadGuard(&manager);
 
     run_with_timeout(UPDATER_DOWNLOAD_TIMEOUT, &token, async {
-        if let Some(verified) = already_verified {
-            let intact = tokio::fs::metadata(&verified.path)
-                .await
-                .ok()
-                .is_some_and(|meta| meta.is_file() && meta.len() == verified.len);
-            if intact {
-                let _ = on_event.send(UpdateDownloadEvent::Connecting {
-                    downloaded: verified.len,
-                });
-                let _ = on_event.send(UpdateDownloadEvent::Verifying {
-                    downloaded: verified.len,
-                    total: Some(verified.len),
-                });
-                let Some(verify_result) = run_cancellable(
-                    &token,
-                    verify_file(verified.update.clone(), verified.path.clone()),
-                )
-                .await
-                else {
-                    return Err(CANCELLED_ERROR.to_string());
-                };
-                match verify_result {
-                    Ok(len) if len == verified.len => {
-                        let _ = on_event.send(UpdateDownloadEvent::Finished {
-                            downloaded: len,
-                            total: Some(len),
-                        });
-                        return Ok(());
-                    }
-                    Ok(_) | Err(VerifyError::Signature(_)) => {
-                        let _ = tokio::fs::remove_file(&verified.path).await;
-                        manager
-                            .lock_state()
-                            .clear_stale_verified(&label, checked_generation);
-                    }
-                    Err(VerifyError::Io(message)) => return Err(message),
-                }
-            } else {
-                manager
-                    .lock_state()
-                    .clear_stale_verified(&label, checked_generation);
-            }
-        }
-
         let cache_dir = update_cache_dir(&app)?;
-        tokio::fs::create_dir_all(&cache_dir)
-            .await
-            .map_err(|error| format!("failed to create update cache directory: {error}"))?;
         let path = cache_path_for(&cache_dir, &pending);
-        if let Err(error) = cache::cleanup_stale_cache_files(&path).await {
-            log::warn!("failed to clean stale update cache files: {error}");
-        }
+        let ready_path = ready_path_for(&cache_dir, &pending);
+        let cache_lock = manager.cache_lock();
 
-        let initial_cached = existing_checkpoint_bytes(&path).await;
+        let initial_cached = {
+            let _cache_guard = cache_lock.lock().await;
+            tokio::fs::create_dir_all(&cache_dir)
+                .await
+                .map_err(|error| format!("failed to create update cache directory: {error}"))?;
+            let keep_keys = manager
+                .lock_state()
+                .active_cache_keys(update_cache_key, |item| update_cache_key(&item.update));
+            if let Err(error) = cleanup_stale_cache_files(&cache_dir, &keep_keys).await {
+                log::warn!("failed to clean stale update cache files: {error}");
+            }
+            if let Ok(meta) = tokio::fs::symlink_metadata(&ready_path).await {
+                if meta.is_file() && meta.len() > 0 && meta.len() <= MAX_UPDATE_BYTES {
+                    let _ = on_event.send(UpdateDownloadEvent::Verifying {
+                        downloaded: meta.len(),
+                        total: Some(meta.len()),
+                    });
+                }
+            }
+            match probe_ready(&cache_dir, &pending, Some(token.clone())).await {
+                ReadyProbe::Verified(verified) => {
+                    if token.is_cancelled() {
+                        return Err(CANCELLED_ERROR.to_string());
+                    }
+                    let len = verified.len;
+                    manager
+                        .lock_state()
+                        .finish_download(&label, checked_generation, *verified)?;
+                    let _ = on_event.send(UpdateDownloadEvent::Finished {
+                        downloaded: len,
+                        total: Some(len),
+                    });
+                    return Ok(());
+                }
+                ReadyProbe::Cancelled => return Err(CANCELLED_ERROR.to_string()),
+                ReadyProbe::IoError(message) => return Err(message),
+                ReadyProbe::Absent => existing_checkpoint_bytes(&path).await,
+            }
+        };
+
         let _ = on_event.send(UpdateDownloadEvent::Connecting {
             downloaded: initial_cached,
         });
@@ -284,32 +300,32 @@ pub(crate) async fn update_download(
                 total: outcome.total,
             });
 
-            let Some(verify_result) =
-                run_cancellable(&token, verify_file(pending.clone(), path.clone())).await
-            else {
-                return Err(CANCELLED_ERROR.to_string());
-            };
-            if token.is_cancelled() {
-                return Err(CANCELLED_ERROR.to_string());
-            }
-
-            match verify_result {
+            match verify_file(pending.clone(), path.clone(), Some(token.clone())).await {
                 Ok(len) => {
+                    if token.is_cancelled() {
+                        return Err(CANCELLED_ERROR.to_string());
+                    }
+                    let _cache_guard = cache_lock.lock().await;
+                    if token.is_cancelled() {
+                        return Err(CANCELLED_ERROR.to_string());
+                    }
+                    promote_to_ready(&path, &ready_path).await?;
                     manager.lock_state().finish_download(
                         &label,
                         checked_generation,
                         VerifiedUpdate {
                             update: pending,
-                            path,
+                            path: ready_path,
                             len,
                         },
                     )?;
                     let _ = on_event.send(UpdateDownloadEvent::Finished {
-                        downloaded: outcome.downloaded,
-                        total: outcome.total,
+                        downloaded: len,
+                        total: Some(len),
                     });
                     return Ok(());
                 }
+                Err(VerifyError::Cancelled) => return Err(CANCELLED_ERROR.to_string()),
                 Err(error) => {
                     if handle_verify_failure(&path, error, &outcome, attempt).await? {
                         continue;
@@ -344,11 +360,8 @@ pub(crate) async fn update_install(
     let VerifiedUpdate { update, path, .. } = verified;
     let install_path = path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = std::fs::read(&install_path)
-            .map_err(|error| format!("failed to read verified update file: {error}"))?;
-        update
-            .verify(&bytes)
-            .map_err(|error| format!("update signature verification failed: {error}"))?;
+        let bytes = read_verified_bytes_blocking(&update, &install_path, None)
+            .map_err(VerifyError::into_message)?;
         update
             .install(bytes)
             .map_err(|error| format!("update install failed: {error}"))
@@ -356,10 +369,12 @@ pub(crate) async fn update_install(
     .await
     .map_err(|error| format!("update install task failed: {error}"))??;
 
+    let cache_lock = manager.cache_lock();
+    let _cache_guard = cache_lock.lock().await;
     let _ = tokio::fs::remove_file(&path).await;
     manager
         .lock_state()
-        .complete_install(&label, install_generation);
+        .complete_install(&label, install_generation, &path, |item| &item.path);
     Ok(())
 }
 

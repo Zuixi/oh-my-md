@@ -27,7 +27,8 @@ import {
   type LoggingStatusKind,
 } from "./SettingsDiagnosticsSection"
 import { SettingsUpdatesSection } from "./SettingsUpdatesSection"
-import type { UpdateUiStatus } from "./updateCoordinator"
+import type { UpdateState, UpdateUiStatus } from "./updateCoordinator"
+import type { UpdateActions } from "./useAppLifecycleEffects"
 
 export { loggingStatusKind, type LoggingStatusKind }
 
@@ -95,18 +96,17 @@ export interface SettingsModalProps {
   openUrl?: (url: string) => void
   /** Restart to apply a logging preference that only takes effect at startup. */
   onRestartToApplyLogging?: () => void
-  /** Reads the running application version string for the Updates section. */
   getAppVersion?: () => Promise<string>
-  /** Live process/UI status of the update coordinator (checking / lastCheckedAtMs). */
+  updateState?: UpdateState
   updateStatus?: UpdateUiStatus
-  /** Trigger a manual update check from Settings. */
+  updateActions?: UpdateActions
   onCheckForUpdates?: () => void
 }
 
 export function SettingsModal(props: SettingsModalProps) {
   const {
     isOpen, settings, onSave, onClose, listSystemFonts, logState, openUrl,
-    onRestartToApplyLogging, getAppVersion, updateStatus, onCheckForUpdates,
+    onRestartToApplyLogging, getAppVersion, updateState, updateStatus, updateActions, onCheckForUpdates,
   } = props
   const t = useT()
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>("general")
@@ -281,8 +281,11 @@ export function SettingsModal(props: SettingsModalProps) {
                 settings={settings}
                 onUpdate={update}
                 getAppVersion={getAppVersion}
+                updateState={updateState}
                 updateStatus={updateStatus}
+                updateActions={updateActions}
                 onCheckForUpdates={onCheckForUpdates}
+                onCloseModal={onClose}
               />
             </div>
           ) : null}

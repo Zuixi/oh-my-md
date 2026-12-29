@@ -1,41 +1,31 @@
-//! Signature-keyed update cache, cancellation boundary, progress throttling,
-//! and HTTP/updater client setup.
-
+use std::collections::HashSet;
 use std::future::Future;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::Manager;
 use tauri_plugin_updater::Update;
 
 use super::download::{self, DownloadError, Outcome};
+use super::state::VerifiedUpdate;
 use super::UpdateDownloadEvent;
 
-/// Hard ceiling on a single downloaded update artifact (512 MiB).
 pub(super) const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
-/// Bounds TCP + TLS connection setup so a dead endpoint fails fast without
-/// exhausting the overall check budget.
-pub(super) const UPDATER_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// Bounds stalled socket reads during metadata checks and chunked downloads.
-pub(super) const UPDATER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const UPDATER_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
-/// Bounds the entire `update_download` operation (retries + verification) so a
-/// stalled or trickling endpoint cannot hold the process-wide download slot
-/// indefinitely; partial bytes remain resumable on disk.
+pub(super) const UPDATER_VERIFY_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const UPDATER_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub(super) const UPDATE_CACHE_DIR_NAME: &str = "updates";
 pub(super) const VERIFY_RETRY_MAX_ATTEMPTS: usize = 3;
 pub(super) const NETWORK_RETRY_MAX_ATTEMPTS: usize = 2;
 pub(super) const NETWORK_RETRY_BACKOFF: Duration = Duration::from_secs(1);
-pub(crate) const MAX_UPDATE_REDIRECTS: usize = 10;
 pub(crate) const CANCELLED_ERROR: &str = "update download cancelled";
 const PROGRESS_UNKNOWN_TOTAL_STEP_BYTES: u64 = 256 * 1024;
-const UPDATER_USER_AGENT: &str = concat!("oh-my-md/", env!("CARGO_PKG_VERSION"));
+const VERIFY_READ_CHUNK_BYTES: usize = 64 * 1024;
+const VERIFY_INITIAL_CAP_BYTES: usize = 8 * 1024 * 1024;
 
-/// Lightweight race-free cancellation token shared across download and verify
-/// stages without pulling in extra crates.
 #[derive(Clone, Default)]
 pub(crate) struct CancelToken {
     inner: Arc<(AtomicBool, tokio::sync::Notify)>,
@@ -59,8 +49,6 @@ impl CancelToken {
         loop {
             let notified = self.inner.1.notified();
             tokio::pin!(notified);
-            // Register the waiter before checking the flag so a concurrent
-            // `cancel()` cannot slip between the check and `.await`.
             notified.as_mut().enable();
             if self.is_cancelled() {
                 return;
@@ -70,8 +58,6 @@ impl CancelToken {
     }
 }
 
-/// Throttles download progress events to at most one per 1% step (or per
-/// 256 KiB when `total` is unknown), always emitting the first update.
 #[derive(Default)]
 pub(crate) struct ProgressThrottle {
     last_step: Option<u64>,
@@ -103,97 +89,6 @@ impl ProgressThrottle {
     }
 }
 
-/// Installs `rustls`'s `ring` crypto provider (shared with
-/// `tauri-plugin-updater`) before building any `reqwest::Client` under
-/// `rustls-no-provider`, avoiding a second TLS/crypto backend.
-pub(crate) fn ensure_crypto_provider() {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
-}
-
-/// Validates one HTTP redirect hop: enforces the hop limit and forbids any
-/// HTTPS-to-non-HTTPS downgrade while keeping local HTTP test redirects valid.
-pub(crate) fn check_redirect(previous: &[url::Url], next: &url::Url) -> Result<(), &'static str> {
-    if previous.len() >= MAX_UPDATE_REDIRECTS {
-        return Err("too many redirects");
-    }
-    if previous.iter().any(|url| url.scheme() == "https") && next.scheme() != "https" {
-        return Err("refusing insecure redirect from https");
-    }
-    Ok(())
-}
-
-/// Custom redirect policy shared by both metadata checks and artifact downloads.
-pub(crate) fn update_redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        match check_redirect(attempt.previous(), attempt.url()) {
-            Ok(()) => attempt.follow(),
-            Err(reason) => attempt.error(reason),
-        }
-    })
-}
-
-pub(super) fn download_client() -> Result<reqwest::Client, String> {
-    ensure_crypto_provider();
-    reqwest::Client::builder()
-        .user_agent(UPDATER_USER_AGENT)
-        .connect_timeout(UPDATER_CONNECT_TIMEOUT)
-        .read_timeout(UPDATER_READ_TIMEOUT)
-        .redirect(update_redirect_policy())
-        .build()
-        .map_err(|error| format!("failed to build update HTTP client: {error}"))
-}
-
-pub(crate) fn parse_endpoints(raw: &[serde_json::Value]) -> Result<Vec<url::Url>, String> {
-    let mut endpoints = Vec::with_capacity(raw.len());
-    for entry in raw {
-        let text = entry
-            .as_str()
-            .ok_or_else(|| "updater endpoint must be a string".to_string())?;
-        let parsed = url::Url::parse(text)
-            .map_err(|error| format!("invalid updater endpoint {text}: {error}"))?;
-        endpoints.push(parsed);
-    }
-    if endpoints.is_empty() {
-        return Err("updater endpoints are not configured".to_string());
-    }
-    Ok(endpoints)
-}
-
-fn configured_endpoints(app: &tauri::AppHandle) -> Result<Vec<url::Url>, String> {
-    let raw = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|value| value.get("endpoints"))
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "updater endpoints are not configured".to_string())?;
-    parse_endpoints(raw)
-}
-
-pub(super) fn build_updater(
-    app: &tauri::AppHandle,
-) -> Result<tauri_plugin_updater::Updater, String> {
-    use tauri_plugin_updater::UpdaterExt;
-    ensure_crypto_provider();
-    let endpoints = configured_endpoints(app)?;
-    app.updater_builder()
-        .configure_client(|builder| {
-            builder
-                .user_agent(UPDATER_USER_AGENT)
-                .connect_timeout(UPDATER_CONNECT_TIMEOUT)
-                .read_timeout(UPDATER_READ_TIMEOUT)
-                .redirect(update_redirect_policy())
-        })
-        .endpoints(endpoints)
-        .map_err(|error| format!("invalid updater endpoints: {error}"))?
-        .build()
-        .map_err(|error| format!("failed to build updater: {error}"))
-}
-
 pub(super) fn update_cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_cache_dir()
@@ -201,30 +96,97 @@ pub(super) fn update_cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String
         .map_err(|error| format!("failed to resolve update cache directory: {error}"))
 }
 
-/// Stable cache identity keyed by signed artifact metadata rather than URL, so
-/// future mirror endpoints resume the same `.part` checkpoint seamlessly.
 pub(crate) fn cache_key(version: &str, target: &str, signature: &str) -> String {
     let hash = blake3::hash(format!("{version}\0{target}\0{signature}").as_bytes()).to_hex();
     format!("{version}-{target}-{hash}")
 }
 
+pub(super) fn update_cache_key(update: &Update) -> String {
+    cache_key(&update.version, &update.target, &update.signature)
+}
+
 pub(super) fn cache_path_for(cache_dir: &Path, update: &Update) -> PathBuf {
-    let key = cache_key(&update.version, &update.target, &update.signature);
-    cache_dir.join(format!("{key}.part"))
+    cache_dir.join(format!("{}.part", update_cache_key(update)))
+}
+
+pub(super) fn ready_path_for(cache_dir: &Path, update: &Update) -> PathBuf {
+    cache_dir.join(format!("{}.ready", update_cache_key(update)))
+}
+
+fn ready_backup_path(ready_path: &Path) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = ready_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("update.ready");
+    ready_path.with_file_name(format!(".{}-{}.{name}.old", std::process::id(), nanos))
+}
+
+fn replace_file_atomic(source: &Path, target: &Path) -> Result<(), String> {
+    match std::fs::rename(source, target) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            if !cfg!(windows) {
+                return Err(format!("failed to finalize verified update file: {first}"));
+            }
+            if std::fs::symlink_metadata(target)
+                .map(|meta| meta.is_dir())
+                .unwrap_or(false)
+            {
+                return Err(format!("failed to finalize verified update file: {first}"));
+            }
+            let backup = ready_backup_path(target);
+            if let Err(backup_err) = std::fs::rename(target, &backup) {
+                return Err(format!(
+                    "failed to finalize verified update file: {first} (backup rename failed: {backup_err})"
+                ));
+            }
+            match std::fs::rename(source, target) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&backup);
+                    Ok(())
+                }
+                Err(retry) => {
+                    let _ = std::fs::rename(&backup, target);
+                    Err(format!("failed to finalize verified update file: {retry}"))
+                }
+            }
+        }
+    }
+}
+
+pub(crate) async fn promote_to_ready(part_path: &Path, ready_path: &Path) -> Result<(), String> {
+    let src = part_path.to_path_buf();
+    let dst = ready_path.to_path_buf();
+    let backup = download::beside(part_path, "backup");
+    tauri::async_runtime::spawn_blocking(move || {
+        replace_file_atomic(&src, &dst)?;
+        let _ = std::fs::remove_file(&backup);
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("update promotion task failed: {error}"))?
 }
 
 pub(super) async fn existing_checkpoint_bytes(path: &Path) -> u64 {
-    if let Ok(meta) = tokio::fs::metadata(path).await {
-        return meta.len();
+    if let Ok(meta) = tokio::fs::symlink_metadata(path).await {
+        if meta.is_file() && meta.len() <= MAX_UPDATE_BYTES {
+            return meta.len();
+        }
     }
     let backup = download::beside(path, "backup");
-    tokio::fs::metadata(backup)
+    tokio::fs::symlink_metadata(backup)
         .await
+        .ok()
+        .filter(|meta| meta.is_file() && meta.len() <= MAX_UPDATE_BYTES)
         .map(|meta| meta.len())
         .unwrap_or(0)
 }
 
-async fn cleanup_cache_dir(directory: &Path, keep: &[&std::ffi::OsStr]) -> Result<(), String> {
+async fn cleanup_cache_dir(directory: &Path, keep: &HashSet<String>) -> Result<(), String> {
     let mut entries = match tokio::fs::read_dir(directory).await {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -245,44 +207,39 @@ async fn cleanup_cache_dir(directory: &Path, keep: &[&std::ffi::OsStr]) -> Resul
             continue;
         }
         let name = entry.file_name();
-        if keep.contains(&name.as_os_str()) {
+        let text = name.to_string_lossy();
+        if keep.contains(text.as_ref()) {
             continue;
         }
-        let text = name.to_string_lossy();
-        if text.ends_with(".part") || text.ends_with(".full") || text.ends_with(".backup") {
+        if text.ends_with(".part")
+            || text.ends_with(".ready")
+            || text.ends_with(".full")
+            || text.ends_with(".backup")
+            || text.ends_with(".old")
+        {
             let _ = tokio::fs::remove_file(entry.path()).await;
         }
     }
     Ok(())
 }
 
-/// Keeps the active artifact's `.part` and `.part.backup` files while removing
-/// stale checkpoints and temporary files from other releases.
-pub(crate) async fn cleanup_stale_cache_files(path: &Path) -> Result<(), String> {
-    let Some(directory) = path.parent() else {
-        return Ok(());
-    };
-    let backup = download::beside(path, "backup");
-    let mut keep = Vec::with_capacity(2);
-    if let Some(name) = path.file_name() {
-        keep.push(name);
-    }
-    if let Some(name) = backup.file_name() {
-        keep.push(name);
+pub(crate) async fn cleanup_stale_cache_files(
+    directory: &Path,
+    keep_keys: &[String],
+) -> Result<(), String> {
+    let mut keep = HashSet::with_capacity(keep_keys.len() * 3);
+    for key in keep_keys {
+        keep.insert(format!("{key}.part"));
+        keep.insert(format!("{key}.part.backup"));
+        keep.insert(format!("{key}.ready"));
     }
     cleanup_cache_dir(directory, &keep).await
 }
 
-/// Removes all updater checkpoint files (`.part`, `.full`, `.backup`) from
-/// `directory` when no update is pending or active, reclaiming leftover files
-/// left behind on Windows where NSIS exits the old process before post-install
-/// cleanup runs.
 pub(crate) async fn cleanup_all_cache_files(directory: &Path) -> Result<(), String> {
-    cleanup_cache_dir(directory, &[]).await
+    cleanup_cache_dir(directory, &HashSet::new()).await
 }
 
-/// Resolves `future` unless `token` is cancelled first, returning `None` on
-/// cancellation so typed errors do not need a synthetic cancelled variant.
 pub(crate) async fn run_cancellable<T>(
     token: &CancelToken,
     future: impl Future<Output = T>,
@@ -297,7 +254,6 @@ pub(crate) async fn run_cancellable<T>(
     }
 }
 
-/// Runs one fallible async stage until it finishes or the token is cancelled.
 #[cfg(test)]
 pub(crate) async fn cancellable<T>(
     token: &CancelToken,
@@ -309,8 +265,6 @@ pub(crate) async fn cancellable<T>(
     }
 }
 
-/// Runs one async download stage within `timeout`, preserving explicit
-/// cancellation when both race.
 pub(crate) async fn run_with_timeout<T>(
     timeout: Duration,
     token: &CancelToken,
@@ -328,8 +282,6 @@ pub(crate) async fn run_with_timeout<T>(
     }
 }
 
-/// Retries transient download errors up to `max_retries` times with cancellable
-/// backoff, stopping immediately on fatal errors or cancellation.
 pub(crate) async fn run_with_network_retries<T, F, Fut>(
     token: &CancelToken,
     max_retries: usize,
@@ -371,10 +323,9 @@ where
     Err("update download failed".to_string())
 }
 
-/// Distinguishes local IO read failures (keep `.part` intact) from cryptographic
-/// signature failures (remove corrupt `.part`, optionally retrying from scratch).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum VerifyError {
+    Cancelled,
     Io(String),
     Signature(String),
 }
@@ -382,15 +333,24 @@ pub(super) enum VerifyError {
 impl VerifyError {
     pub(super) fn message(&self) -> &str {
         match self {
+            Self::Cancelled => CANCELLED_ERROR,
             Self::Io(message) | Self::Signature(message) => message,
         }
     }
 
     pub(super) fn into_message(self) -> String {
         match self {
+            Self::Cancelled => CANCELLED_ERROR.to_string(),
             Self::Io(message) | Self::Signature(message) => message,
         }
     }
+}
+
+pub(super) enum ReadyProbe {
+    Verified(Box<VerifiedUpdate>),
+    Absent,
+    IoError(String),
+    Cancelled,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -406,7 +366,7 @@ pub(super) fn classify_verify_failure(
     attempt: usize,
 ) -> VerifyFailureAction {
     match error {
-        VerifyError::Io(_) => VerifyFailureAction::PreserveAndFail,
+        VerifyError::Cancelled | VerifyError::Io(_) => VerifyFailureAction::PreserveAndFail,
         VerifyError::Signature(_) => {
             if should_retry_after_verify_failure(outcome, attempt) {
                 VerifyFailureAction::RemoveAndRetry
@@ -417,10 +377,6 @@ pub(super) fn classify_verify_failure(
     }
 }
 
-/// Applies the post-verification failure policy to `path`.
-///
-/// Returns `Ok(true)` when `.part` was deleted and the caller should retry a
-/// fresh download, or `Err(message)` when verification is terminal.
 pub(super) async fn handle_verify_failure(
     path: &Path,
     error: VerifyError,
@@ -445,19 +401,134 @@ pub(super) async fn handle_verify_failure(
     }
 }
 
-/// Verifies the minisign signature of `path` and drops the in-memory buffer
-/// immediately, returning only the verified byte length.
-pub(super) async fn verify_file(update: Update, path: PathBuf) -> Result<u64, VerifyError> {
+pub(super) fn read_bounded_regular_file(
+    path: &Path,
+    max_bytes: u64,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<u8>, VerifyError> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(VerifyError::Cancelled);
+    }
+    let (mut file, meta) = crate::scoped_io::open_regular_file_nofollow(path)
+        .map_err(|error| VerifyError::Io(format!("failed to open update file: {error}")))?;
+    let declared = meta.len();
+    if declared == 0 {
+        return Err(VerifyError::Signature("update file is empty".to_string()));
+    }
+    if declared > max_bytes {
+        return Err(VerifyError::Signature(format!(
+            "update file ({declared} bytes) exceeds maximum allowed size ({max_bytes} bytes)"
+        )));
+    }
+    let initial_cap = usize::try_from(declared)
+        .unwrap_or(VERIFY_INITIAL_CAP_BYTES)
+        .min(VERIFY_INITIAL_CAP_BYTES);
+    let mut bytes = Vec::new();
+    bytes.try_reserve(initial_cap).map_err(|error| {
+        VerifyError::Io(format!(
+            "failed to allocate memory for update file: {error}"
+        ))
+    })?;
+
+    let mut chunk = [0u8; VERIFY_READ_CHUNK_BYTES];
+    loop {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(VerifyError::Cancelled);
+        }
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let next_len = (bytes.len() as u64).saturating_add(n as u64);
+                if next_len > max_bytes {
+                    return Err(VerifyError::Signature(format!(
+                        "update file exceeds maximum allowed size ({max_bytes} bytes)"
+                    )));
+                }
+                bytes.try_reserve(n).map_err(|error| {
+                    VerifyError::Io(format!(
+                        "failed to allocate memory for update file: {error}"
+                    ))
+                })?;
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(VerifyError::Io(format!(
+                    "failed to read update file: {error}"
+                )));
+            }
+        }
+    }
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(VerifyError::Cancelled);
+    }
+    Ok(bytes)
+}
+
+pub(super) fn read_verified_bytes_blocking(
+    update: &Update,
+    path: &Path,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<u8>, VerifyError> {
+    let bytes = read_bounded_regular_file(path, MAX_UPDATE_BYTES, cancel)?;
+    update.verify(&bytes).map_err(|error| {
+        VerifyError::Signature(format!("update signature verification failed: {error}"))
+    })?;
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(VerifyError::Cancelled);
+    }
+    Ok(bytes)
+}
+
+pub(super) async fn verify_file(
+    update: Update,
+    path: PathBuf,
+    cancel: Option<CancelToken>,
+) -> Result<u64, VerifyError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = std::fs::read(&path)
-            .map_err(|error| VerifyError::Io(format!("failed to read update file: {error}")))?;
-        update.verify(&bytes).map_err(|error| {
-            VerifyError::Signature(format!("update signature verification failed: {error}"))
-        })?;
+        let bytes = read_verified_bytes_blocking(&update, &path, cancel.as_ref())?;
         Ok(bytes.len() as u64)
     })
     .await
     .map_err(|error| VerifyError::Io(format!("update verification task failed: {error}")))?
+}
+
+pub(super) async fn probe_ready(
+    cache_dir: &Path,
+    update: &Update,
+    cancel: Option<CancelToken>,
+) -> ReadyProbe {
+    let ready_path = ready_path_for(cache_dir, update);
+    let meta = match tokio::fs::symlink_metadata(&ready_path).await {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ReadyProbe::Absent,
+        Err(error) => {
+            log::warn!("failed to inspect ready update file: {error}");
+            return ReadyProbe::IoError(format!("failed to inspect ready update file: {error}"));
+        }
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_UPDATE_BYTES {
+        if meta.is_file() {
+            let _ = tokio::fs::remove_file(&ready_path).await;
+        }
+        return ReadyProbe::Absent;
+    }
+    match verify_file(update.clone(), ready_path.clone(), cancel).await {
+        Ok(len) => ReadyProbe::Verified(Box::new(VerifiedUpdate {
+            update: update.clone(),
+            path: ready_path,
+            len,
+        })),
+        Err(VerifyError::Cancelled) => ReadyProbe::Cancelled,
+        Err(VerifyError::Signature(_)) => {
+            let _ = tokio::fs::remove_file(&ready_path).await;
+            ReadyProbe::Absent
+        }
+        Err(VerifyError::Io(message)) => {
+            log::warn!("failed to verify ready update file: {message}");
+            ReadyProbe::IoError(message)
+        }
+    }
 }
 
 pub(crate) fn should_retry_after_verify_failure(outcome: &Outcome, attempt: usize) -> bool {

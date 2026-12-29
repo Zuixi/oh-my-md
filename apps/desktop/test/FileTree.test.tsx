@@ -155,7 +155,7 @@ const stubUpdateActions: UpdateActions = {
   dismiss: () => {},
   retry: () => {},
   requestInstall: () => {},
-  install: () => {},
+  saveAllAndInstall: () => {},
   relaunch: () => {},
 }
 

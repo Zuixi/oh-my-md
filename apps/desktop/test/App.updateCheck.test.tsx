@@ -86,7 +86,6 @@ function openPaletteAndRun(query: string) {
   fireEvent.keyDown(screen.getByPlaceholderText("Run a command…"), { key: "Enter" })
 }
 
-/** Drives manual check -> available -> explicit download -> downloaded. */
 async function reachDownloaded(
   harness: ReturnType<typeof makeAppHarness>,
   props?: { docMaterializeMs?: number },
@@ -108,7 +107,7 @@ function updateBannerList(): Element | null {
 }
 
 describe("App update integration", () => {
-  it("runs one startup check eight seconds after mount and not before", async () => {
+  it("runs one startup check eight seconds after mount, surfaces StatusBar pill quietly, and expands on click", async () => {
     const harness = makeAppHarness()
     harness.services.updateCapability = vi.fn(async () => ({ check: true, install: true }))
     const handle = harness.updates.nextAvailable({ version: "0.9.9" })
@@ -118,18 +117,39 @@ describe("App update integration", () => {
 
     await act(async () => { await vi.advanceTimersByTimeAsync(STARTUP_UPDATE_CHECK_MS - 1) })
     expect(document.querySelector(".update-banner")).toBeNull()
+    expect(document.querySelector(".statusbar-update-pill")).toBeNull()
     expect(harness.updates.lastHandle()).toBeNull()
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-    // The check resolves entirely through microtasks once the timer fires.
     for (let i = 0; i < 5; i += 1) {
       await act(async () => { await Promise.resolve() })
     }
     expect(harness.updates.lastHandle()).toBe(handle)
+    expect(document.querySelector(".update-banner")).toBeNull()
+    const pill = document.querySelector(".statusbar-update-pill")
+    expect(pill?.textContent).toContain("0.9.9")
+
+    fireEvent.click(pill!)
     expect(document.querySelector(".update-banner-message")?.textContent).toContain("0.9.9")
   })
 
-  it("logs a startup check failure through the log hook with no user UI (spec §10/§14)", async () => {
+  it("reuses an already-downloaded local package directly without downloading again", async () => {
+    const harness = makeAppHarness()
+    harness.services.updateCapability = vi.fn(async () => ({ check: true, install: true }))
+    const handle = harness.updates.nextAvailable({ version: "0.9.9", cachedBytes: 1024, alreadyDownloaded: true })
+
+    harness.renderApp()
+    openPaletteAndRun("check")
+
+    await waitFor(() => screen.getByRole("button", { name: "Restart and install" }))
+    expect(handle.download).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
+    await waitFor(() => expect(handle.install).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(harness.updates.relaunch()).toHaveBeenCalledTimes(1))
+  })
+
+  it("logs a startup check failure through the log hook with no user UI", async () => {
     const harness = makeAppHarness()
     harness.services.updateCapability = vi.fn(async () => ({ check: true, install: true }))
     harness.updates.nextCheckError(new Error("Failed to fetch release JSON"))
@@ -291,9 +311,9 @@ describe("App update integration", () => {
       .toContain("Could not open the Release page")
   })
 
-  it("blocks restart while a document is dirty", async () => {
+  it("blocks on dirty named files, offers Save all and install, and installs immediately after saving", async () => {
     const harness = makeAppHarness()
-    await reachDownloaded(harness)
+    const handle = await reachDownloaded(harness)
     await harness.openFileTab("/notes/a.md", "saved")
     edit(harness, 1, "unsaved words")
 
@@ -302,6 +322,79 @@ describe("App update integration", () => {
     await waitFor(() => expect(updateBannerList()?.textContent).toContain("a.md"))
     expect(updateBannerList()?.textContent).toContain("Unsaved changes")
     expect(harness.services.prepareUpdateRestart).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole("button", { name: "Save all and install" }))
+    await waitFor(() => expect(handle.install).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(harness.updates.relaunch()).toHaveBeenCalledTimes(1))
+    expect(harness.disk("/notes/a.md").contents()).toBe("unsaved words")
+  })
+
+  it("auto-updates blocked banner to ready-to-install as soon as the user saves manually", async () => {
+    const harness = makeAppHarness()
+    const handle = await reachDownloaded(harness)
+    await harness.openFileTab("/notes/a.md", "saved")
+    edit(harness, 1, "unsaved words")
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
+    await waitFor(() => expect(updateBannerList()?.textContent).toContain("a.md"))
+
+    await harness.saveActive()
+
+    await waitFor(() =>
+      expect(document.querySelector(".update-banner-message")?.textContent)
+        .toContain("All documents are saved"))
+
+    edit(harness, 1, "edited again after save")
+    await waitFor(() =>
+      expect(document.querySelector(".update-banner-message")?.textContent)
+        .not.toContain("All documents are saved"))
+
+    await harness.saveActive()
+    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
+    await waitFor(() => expect(handle.install).toHaveBeenCalledTimes(1))
+  })
+
+  it("does not silently accept pending normalization when Save all and install runs across tabs", async () => {
+    const harness = makeAppHarness()
+    const handle = await reachDownloaded(harness)
+    await harness.openFileTab("/notes/a.md", "saved-a")
+    await harness.openInNewTab("/notes/b.md", "1. a\n3. b")
+    edit(harness, 1, "edited-a")
+    edit(harness, 2, "1. a\n2. b")
+
+    const gate = harness.pauseNextSave()
+    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
+    await waitFor(() => screen.getByRole("button", { name: "Save all and install" }))
+
+    fireEvent.click(screen.getByRole("button", { name: "Save all and install" }))
+    await act(async () => { await Promise.resolve() })
+    harness.emitPending(2, normalizationId(2))
+    gate.resolve()
+
+    await waitFor(() => expect(updateBannerList()?.textContent).toContain("Ordered-list review pending"))
+    expect(handle.install).not.toHaveBeenCalled()
+    expect(harness.disk("/notes/b.md").contents()).toBe("1. a\n3. b")
+  })
+
+  it("preserves downloaded state in StatusBar when clicking Install later from blocked", async () => {
+    const harness = makeAppHarness()
+    const handle = await reachDownloaded(harness)
+    await harness.openFileTab("/notes/a.md", "saved")
+    edit(harness, 1, "unsaved words")
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
+    await waitFor(() => expect(updateBannerList()?.textContent).toContain("a.md"))
+
+    fireEvent.click(screen.getByRole("button", { name: "Install later" }))
+    await waitFor(() => expect(document.querySelector(".update-banner")).toBeNull())
+    expect(handle.close).not.toHaveBeenCalled()
+    const pill = document.querySelector(".statusbar-update-pill")
+    expect(pill).toBeTruthy()
+
+    await harness.saveActive()
+    fireEvent.click(pill!)
+    await waitFor(() => screen.getByRole("button", { name: "Restart and install" }))
+    expect(handle.download).toHaveBeenCalledTimes(1)
   })
 
   it("blocks restart while a tab is in a save conflict", async () => {
@@ -317,6 +410,7 @@ describe("App update integration", () => {
 
     await waitFor(() => expect(updateBannerList()?.textContent).toContain("a.md"))
     expect(updateBannerList()?.textContent).toContain("Save conflict")
+    expect(screen.queryByRole("button", { name: "Save all and install" })).toBeNull()
   })
 
   it("blocks restart after a failed save", async () => {
@@ -362,10 +456,13 @@ describe("App update integration", () => {
     expect(updateBannerList()?.textContent).toContain("Ordered-list review pending")
   })
 
-  it("blocks restart while a file is opening", async () => {
+  it("blocks restart while a file is opening and clears automatically when the open finishes", async () => {
     const harness = makeAppHarness()
     await reachDownloaded(harness)
-    vi.mocked(harness.services.readDocument).mockReturnValueOnce(new Promise(() => {}))
+    let rejectRead!: (error: Error) => void
+    vi.mocked(harness.services.readDocument).mockReturnValueOnce(
+      new Promise((_, reject) => { rejectRead = reject }),
+    )
     vi.mocked(harness.services.pickOpenPath).mockResolvedValueOnce("/notes/a.md")
     fireEvent.keyDown(window, { key: "o", metaKey: true })
     await act(async () => { await Promise.resolve() })
@@ -373,12 +470,15 @@ describe("App update integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
 
     await waitFor(() => expect(updateBannerList()?.textContent).toContain("Opening the file"))
+
+    rejectRead(new Error("cancelled"))
+    await waitFor(() =>
+      expect(document.querySelector(".update-banner-message")?.textContent)
+        .toContain("All documents are saved"))
   })
 
   it("flushes the materializer so the last edit is visible before readiness", async () => {
     const harness = makeAppHarness()
-    // A trailing window far longer than the test duration guarantees the edit
-    // stays pending until the coordinator's flushPendingEdits materializes it.
     await reachDownloaded(harness, { docMaterializeMs: 60_000 })
     await harness.openFileTab("/notes/a.md", "saved")
     edit(harness, 1, "last words before install")
@@ -416,47 +516,17 @@ describe("App update integration", () => {
         .toContain("did not finish saving session state"))
     expect(handle.install).not.toHaveBeenCalled()
     expect(harness.updates.relaunch()).not.toHaveBeenCalled()
-    // The application itself is untouched: the editor shell is still mounted.
     expectPathShown("unnamed")
   })
 
-  it("requires a separate final confirmation before calling the installer", async () => {
+  it("installs and relaunches in one click when all documents are clean", async () => {
     const harness = makeAppHarness()
     const handle = await reachDownloaded(harness)
 
     fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
 
-    await waitFor(() =>
-      expect(document.querySelector(".update-banner-message")?.textContent)
-        .toContain("close and restart"))
-    expect(handle.install).not.toHaveBeenCalled()
-    expect(harness.updates.relaunch()).not.toHaveBeenCalled()
-
-    fireEvent.click(screen.getByRole("button", { name: "Confirm restart & install" }))
-    await waitFor(() => expect(handle.install).toHaveBeenCalled())
-    await waitFor(() => expect(harness.updates.relaunch()).toHaveBeenCalled())
-  })
-
-  it("blocks install when a document is edited after the final confirmation", async () => {
-    const harness = makeAppHarness()
-    const handle = await reachDownloaded(harness)
-
-    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
-    await waitFor(() =>
-      expect(document.querySelector(".update-banner-message")?.textContent)
-        .toContain("close and restart"))
-    expect(handle.install).not.toHaveBeenCalled()
-
-    // An edit made after the final confirmation must block the actual install.
-    await harness.openFileTab("/notes/a.md", "saved")
-    edit(harness, 1, "edited after confirmation")
-
-    fireEvent.click(screen.getByRole("button", { name: "Confirm restart & install" }))
-
-    await waitFor(() => expect(updateBannerList()?.textContent).toContain("a.md"))
-    expect(updateBannerList()?.textContent).toContain("Unsaved changes")
-    expect(handle.install).not.toHaveBeenCalled()
-    expect(harness.updates.relaunch()).not.toHaveBeenCalled()
+    await waitFor(() => expect(handle.install).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(harness.updates.relaunch()).toHaveBeenCalledTimes(1))
   })
 
   it("hiding during a download collapses into a StatusBar pill, stays hidden across progress, and reappears on completion", async () => {
@@ -474,17 +544,14 @@ describe("App update integration", () => {
     await waitFor(() => expect(document.querySelector(".update-banner")).toBeNull())
     expect(document.querySelector(".statusbar-update-pill")).toBeTruthy()
 
-    // Subsequent progress updates the StatusBar pill without re-popping the banner.
     handle.emitDownload({ kind: "snapshot", downloaded: 500, total: 1000, resumed: false })
     await waitFor(() =>
       expect(document.querySelector(".statusbar-update-pill")?.textContent).toContain("50%"))
     expect(document.querySelector(".update-banner")).toBeNull()
 
-    // Clicking the StatusBar pill reveals the banner again.
     fireEvent.click(document.querySelector(".statusbar-update-pill")!)
     await waitFor(() => expect(document.querySelector(".update-banner")).toBeTruthy())
 
-    // Hide again and finish: terminal downloaded state auto-reveals the banner.
     fireEvent.click(screen.getByRole("button", { name: "Hide" }))
     await waitFor(() => expect(document.querySelector(".update-banner")).toBeNull())
     handle.finishDownload()
@@ -543,14 +610,12 @@ describe("App update integration", () => {
     vi.useFakeTimers()
     harness.renderApp()
 
-    // Timer fires while getSettings() is still pending -> must NOT check yet.
     await act(async () => { await vi.advanceTimersByTimeAsync(STARTUP_UPDATE_CHECK_MS + 100) })
     for (let i = 0; i < 5; i += 1) {
       await act(async () => { await Promise.resolve() })
     }
     expect(harness.updates.adapter().check).not.toHaveBeenCalled()
 
-    // Now settings load with autoCheckUpdates: false -> still must NOT check.
     resolveSettings({ ...DEFAULT_SETTINGS, autoCheckUpdates: false })
     for (let i = 0; i < 8; i += 1) {
       await act(async () => { await Promise.resolve() })
@@ -567,8 +632,6 @@ describe("App update integration", () => {
       .mockResolvedValueOnce(undefined)
 
     fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
-    await waitFor(() => screen.getByRole("button", { name: "Confirm restart & install" }))
-    fireEvent.click(screen.getByRole("button", { name: "Confirm restart & install" }))
 
     await waitFor(() =>
       expect(document.querySelector(".update-banner-message")?.textContent)
@@ -576,7 +639,6 @@ describe("App update integration", () => {
     expect(handle.install).toHaveBeenCalledTimes(1)
     expect(harness.services.reportError).not.toHaveBeenCalled()
 
-    // Clicking Restart later collapses into a StatusBar pill, clicking the pill reveals it again.
     fireEvent.click(screen.getByRole("button", { name: "Restart later" }))
     await waitFor(() => expect(document.querySelector(".update-banner")).toBeNull())
     const pill = document.querySelector(".statusbar-update-pill")
@@ -609,9 +671,6 @@ describe("App update integration", () => {
   })
 
   it("keeps a live coordinator when StrictMode double-invokes mount effects", async () => {
-    // main.tsx mounts <App/> inside <React.StrictMode>; in dev the mount effect
-    // runs, cleans up, and runs again. The coordinator must be rebuilt (not a
-    // disposed instance) and the startup timer must still be scheduled.
     const harness = makeAppHarness()
     harness.services.updateCapability = vi.fn(async () => ({ check: true, install: true }))
     const handle = harness.updates.nextAvailable()
@@ -631,9 +690,7 @@ describe("App update integration", () => {
     }
 
     expect(harness.updates.lastHandle()).toBe(handle)
-    expect(document.querySelector(".update-banner-message")?.textContent).toContain("is available")
-    // A second StrictMode mount cycle must not leave two live subscriptions: a
-    // later manual check still reaches exactly one adapter check.
+    expect(document.querySelector(".statusbar-update-pill")).toBeTruthy()
     const before = harness.updates.adapter().check.mock.calls.length
     openPaletteAndRun("check")
     await act(async () => { await Promise.resolve() })

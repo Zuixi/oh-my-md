@@ -45,8 +45,8 @@ describe("createTauriUpdateAdapter", () => {
     expect(invokeMock).toHaveBeenCalledWith("update_check")
   })
 
-  it("projects Rust UpdateCheckInfo metadata and cachedBytes onto AdapterUpdate", async () => {
-    invokeMock.mockResolvedValueOnce(fakeCheckInfo({ cachedBytes: 4096 }))
+  it("projects Rust UpdateCheckInfo metadata, cachedBytes, and alreadyDownloaded onto AdapterUpdate", async () => {
+    invokeMock.mockResolvedValueOnce(fakeCheckInfo({ cachedBytes: 4096, alreadyDownloaded: true }))
 
     const update = await createTauriUpdateAdapter().check()
 
@@ -56,6 +56,7 @@ describe("createTauriUpdateAdapter", () => {
     expect(update!.notes).toBe("Bug fixes and reliability improvements.")
     expect(update!.publishedAt).toBe("2026-09-10T10:00:00Z")
     expect(update!.cachedBytes).toBe(4096)
+    expect(update!.alreadyDownloaded).toBe(true)
   })
 
   it("defaults notes to an empty string when omitted", async () => {

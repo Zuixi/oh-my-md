@@ -54,6 +54,7 @@ export interface FakeUpdateHandle {
   readonly notes: string
   readonly publishedAt?: string
   readonly cachedBytes?: number
+  readonly alreadyDownloaded?: boolean
   readonly download: Mock<(onEvent: (event: AdapterDownloadEvent) => void) => Promise<void>>
   readonly cancelDownload: Mock<() => Promise<void>>
   readonly install: Mock<() => Promise<void>>
@@ -64,7 +65,7 @@ export interface FakeUpdateHandle {
 }
 
 export function makeFakeUpdateHandle(
-  overrides: Partial<Pick<FakeUpdateHandle, "currentVersion" | "version" | "notes" | "publishedAt" | "cachedBytes">> = {},
+  overrides: Partial<Pick<FakeUpdateHandle, "currentVersion" | "version" | "notes" | "publishedAt" | "cachedBytes" | "alreadyDownloaded">> = {},
 ): FakeUpdateHandle {
   let onEvent: ((event: AdapterDownloadEvent) => void) | null = null
   let resolveDownload: (() => void) | null = null
@@ -75,6 +76,7 @@ export function makeFakeUpdateHandle(
     notes: overrides.notes ?? "Bug fixes and polish.",
     publishedAt: overrides.publishedAt,
     cachedBytes: overrides.cachedBytes,
+    alreadyDownloaded: overrides.alreadyDownloaded,
     download: vi.fn(async eventCallback => {
       onEvent = eventCallback
       await new Promise<void>((resolve, reject) => {
@@ -147,7 +149,7 @@ export interface AppHarness {
   pauseNextSave: () => { promise: Promise<void>; resolve: (value: void) => void; reject: (reason?: unknown) => void }
   /** Narrow automatic-update fakes (spec Task 5): a controllable check plan. */
   updates: {
-    nextAvailable: (overrides?: Partial<Pick<FakeUpdateHandle, "currentVersion" | "version" | "notes" | "publishedAt" | "cachedBytes">>) => FakeUpdateHandle
+    nextAvailable: (overrides?: Partial<Pick<FakeUpdateHandle, "currentVersion" | "version" | "notes" | "publishedAt" | "cachedBytes" | "alreadyDownloaded">>) => FakeUpdateHandle
     nextNoUpdate: () => void
     nextCheckError: (error: Error) => void
     lastHandle: () => FakeUpdateHandle | null

@@ -30,9 +30,10 @@ fn update_process_status_and_check_info_serialize_camel_case() {
             notes: "Bug fixes".into(),
             published_at: None,
             cached_bytes: 0,
+            already_downloaded: false,
         })
         .unwrap(),
-        r#"{"generation":1,"currentVersion":"0.1.8","version":"0.1.9","notes":"Bug fixes","cachedBytes":0}"#
+        r#"{"generation":1,"currentVersion":"0.1.8","version":"0.1.9","notes":"Bug fixes","cachedBytes":0,"alreadyDownloaded":false}"#
     );
     assert_eq!(
         serde_json::to_string(&UpdateCheckInfo {
@@ -42,9 +43,10 @@ fn update_process_status_and_check_info_serialize_camel_case() {
             notes: "Release".into(),
             published_at: Some("2026-12-07T00:00:00Z".into()),
             cached_bytes: 4096,
+            already_downloaded: true,
         })
         .unwrap(),
-        r#"{"generation":2,"currentVersion":"0.1.8","version":"0.1.9","notes":"Release","publishedAt":"2026-12-07T00:00:00Z","cachedBytes":4096}"#
+        r#"{"generation":2,"currentVersion":"0.1.8","version":"0.1.9","notes":"Release","publishedAt":"2026-12-07T00:00:00Z","cachedBytes":4096,"alreadyDownloaded":true}"#
     );
 }
 
@@ -116,33 +118,106 @@ fn cache_identity_follows_version_target_and_signature_not_url() {
 }
 
 #[tokio::test]
-async fn cleanup_stale_cache_files_keeps_current_checkpoint_and_backup() {
+async fn cleanup_stale_cache_files_preserves_all_active_window_keys_and_cleans_obsolete() {
     let dir = tempfile::tempdir().unwrap();
-    let current = dir.path().join("current.part");
     for name in [
-        "current.part",
-        "current.part.backup",
-        "current.part.full",
+        "win-a.part",
+        "win-a.part.backup",
+        "win-a.part.full",
+        "win-a.ready",
+        "win-b.ready",
         "old.part",
         "old.part.backup",
+        "old.ready",
+        ".1-2.old.ready.old",
     ] {
         tokio::fs::write(dir.path().join(name), b"x").await.unwrap();
     }
-    for keep in ["unrelated.json", "unrelated.ready"] {
-        tokio::fs::write(dir.path().join(keep), b"{}")
-            .await
-            .unwrap();
-    }
+    tokio::fs::write(dir.path().join("unrelated.json"), b"{}")
+        .await
+        .unwrap();
 
-    cleanup_stale_cache_files(&current).await.unwrap();
+    cleanup_stale_cache_files(dir.path(), &["win-a".to_string(), "win-b".to_string()])
+        .await
+        .unwrap();
 
-    assert!(current.exists());
-    assert!(dir.path().join("current.part.backup").exists());
-    assert!(dir.path().join("unrelated.json").exists());
-    assert!(dir.path().join("unrelated.ready").exists());
-    for name in ["current.part.full", "old.part", "old.part.backup"] {
-        assert!(!dir.path().join(name).exists(), "{name} should be removed");
+    for kept in [
+        "win-a.part",
+        "win-a.part.backup",
+        "win-a.ready",
+        "win-b.ready",
+        "unrelated.json",
+    ] {
+        assert!(dir.path().join(kept).exists(), "{kept} should be kept");
     }
+    for removed in [
+        "win-a.part.full",
+        "old.part",
+        "old.part.backup",
+        "old.ready",
+        ".1-2.old.ready.old",
+    ] {
+        assert!(
+            !dir.path().join(removed).exists(),
+            "{removed} should be removed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn promote_to_ready_replaces_existing_ready_and_clears_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("release.part");
+    let backup = dir.path().join("release.part.backup");
+    let ready = dir.path().join("release.ready");
+    tokio::fs::write(&part, b"verified-bytes").await.unwrap();
+    tokio::fs::write(&backup, b"old-backup").await.unwrap();
+    tokio::fs::write(&ready, b"stale-ready").await.unwrap();
+
+    cache::promote_to_ready(&part, &ready).await.unwrap();
+
+    assert!(!part.exists());
+    assert!(!backup.exists());
+    assert_eq!(tokio::fs::read(&ready).await.unwrap(), b"verified-bytes");
+}
+
+#[test]
+fn read_bounded_regular_file_enforces_cap_cancellation_and_regular_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let ok_path = dir.path().join("ok.bin");
+    std::fs::write(&ok_path, b"hello").unwrap();
+    assert_eq!(
+        cache::read_bounded_regular_file(&ok_path, 10, None).unwrap(),
+        b"hello"
+    );
+
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    assert_eq!(
+        cache::read_bounded_regular_file(&ok_path, 10, Some(&cancelled)),
+        Err(VerifyError::Cancelled)
+    );
+
+    let empty_path = dir.path().join("empty.bin");
+    std::fs::write(&empty_path, b"").unwrap();
+    assert!(matches!(
+        cache::read_bounded_regular_file(&empty_path, 10, None),
+        Err(VerifyError::Signature(_))
+    ));
+
+    let big_path = dir.path().join("big.bin");
+    std::fs::write(&big_path, b"01234567890").unwrap();
+    assert!(matches!(
+        cache::read_bounded_regular_file(&big_path, 10, None),
+        Err(VerifyError::Signature(_))
+    ));
+
+    let subdir = dir.path().join("folder");
+    std::fs::create_dir(&subdir).unwrap();
+    assert!(matches!(
+        cache::read_bounded_regular_file(&subdir, 10, None),
+        Err(VerifyError::Io(_))
+    ));
 }
 
 #[tokio::test]
@@ -277,7 +352,6 @@ fn redirect_policy_forbids_https_downgrade_and_caps_hops() {
     let https = |host: &str| url::Url::parse(&format!("https://{host}/pkg")).unwrap();
     let http = |host: &str| url::Url::parse(&format!("http://{host}/pkg")).unwrap();
 
-    // HTTPS -> HTTP and HTTPS -> FTP are refused.
     assert_eq!(
         check_redirect(&[https("a.example")], &http("b.example")),
         Err("refusing insecure redirect from https")
@@ -294,7 +368,6 @@ fn redirect_policy_forbids_https_downgrade_and_caps_hops() {
         Err("refusing insecure redirect from https")
     );
 
-    // Local HTTP -> HTTP and HTTPS -> HTTPS up to 9 previous hops are allowed.
     assert_eq!(
         check_redirect(&[http("127.0.0.1")], &http("127.0.0.1")),
         Ok(())
@@ -302,7 +375,6 @@ fn redirect_policy_forbids_https_downgrade_and_caps_hops() {
     let nine_hops: Vec<_> = (0..9).map(|i| https(&format!("h{i}.example"))).collect();
     assert_eq!(check_redirect(&nine_hops, &https("final.example")), Ok(()));
 
-    // 10 previous hops exceeds the cap.
     let ten_hops: Vec<_> = (0..10).map(|i| https(&format!("h{i}.example"))).collect();
     assert_eq!(
         check_redirect(&ten_hops, &https("too-far.example")),
@@ -324,7 +396,6 @@ async fn verify_io_error_preserves_part_while_signature_error_removes_it() {
         downloaded: 10,
     };
 
-    // IO read failure must keep `.part` intact on disk.
     let io_path = dir.path().join("io.part");
     tokio::fs::write(&io_path, b"0123456789").await.unwrap();
     let err =
@@ -334,7 +405,6 @@ async fn verify_io_error_preserves_part_while_signature_error_removes_it() {
     assert_eq!(err, "disk locked");
     assert!(io_path.exists(), "IO error must never delete .part");
 
-    // Signature failure on resumed attempt 0 deletes `.part` and signals retry.
     let sig_retry_path = dir.path().join("sig-retry.part");
     tokio::fs::write(&sig_retry_path, b"corrupt").await.unwrap();
     let should_retry = cache::handle_verify_failure(
@@ -348,7 +418,6 @@ async fn verify_io_error_preserves_part_while_signature_error_removes_it() {
     assert!(should_retry);
     assert!(!sig_retry_path.exists());
 
-    // Signature failure on fresh known-length download deletes `.part` and fails.
     let sig_fail_path = dir.path().join("sig-fail.part");
     tokio::fs::write(&sig_fail_path, b"corrupt").await.unwrap();
     let err = cache::handle_verify_failure(
@@ -364,23 +433,34 @@ async fn verify_io_error_preserves_part_while_signature_error_removes_it() {
 }
 
 #[tokio::test]
-async fn cleanup_all_cache_files_removes_leftover_checkpoints_and_tolerates_missing_dir() {
+async fn cleanup_all_cache_files_removes_leftover_checkpoints_ready_and_old_files() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("does-not-exist");
     cache::cleanup_all_cache_files(&missing).await.unwrap();
 
     let leftover_part = dir.path().join("0.1.9-windows-x86_64-abc.part");
+    let leftover_ready = dir.path().join("0.1.9-windows-x86_64-abc.ready");
     let leftover_full = dir.path().join("0.1.9-windows-x86_64-abc.part.full");
     let leftover_backup = dir.path().join("0.1.9-windows-x86_64-abc.part.backup");
+    let leftover_old = dir.path().join(".1-2.0.1.9.ready.old");
     let unrelated = dir.path().join("notes.txt");
-    for file in [&leftover_part, &leftover_full, &leftover_backup, &unrelated] {
+    for file in [
+        &leftover_part,
+        &leftover_ready,
+        &leftover_full,
+        &leftover_backup,
+        &leftover_old,
+        &unrelated,
+    ] {
         tokio::fs::write(file, b"data").await.unwrap();
     }
 
     cache::cleanup_all_cache_files(dir.path()).await.unwrap();
     assert!(!leftover_part.exists());
+    assert!(!leftover_ready.exists());
     assert!(!leftover_full.exists());
     assert!(!leftover_backup.exists());
+    assert!(!leftover_old.exists());
     assert!(unrelated.exists());
 }
 

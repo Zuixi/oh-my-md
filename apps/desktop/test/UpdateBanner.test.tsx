@@ -34,7 +34,7 @@ function baseProps(overrides: Partial<UpdateBannerProps> = {}): UpdateBannerProp
     onCancelDownload: vi.fn(),
     onRetry: vi.fn(),
     onRequestInstall: vi.fn(),
-    onInstall: vi.fn(),
+    onSaveAllAndInstall: vi.fn(),
     onRelaunch: vi.fn(),
     onFocusBlockedTab: vi.fn(),
     ...overrides,
@@ -213,18 +213,24 @@ describe("UpdateBanner", () => {
     expect(document.querySelector(".update-banner-progress")?.textContent).toContain("Verifying update signature")
   })
 
-  it("renders downloaded with Restart and install and Later wired to onHide", () => {
+  it("renders downloaded with Restart and install and Install later wired to onHide", () => {
     const props = renderBanner({ kind: "downloaded", update: UPDATE })
     const status = screen.getByRole("status")
     expect(status.textContent).toContain("0.1.1")
     expect(status.textContent).toContain("ready to install")
     fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
     expect(props.onRequestInstall).toHaveBeenCalled()
-    fireEvent.click(screen.getByRole("button", { name: "Later" }))
+    fireEvent.click(screen.getByRole("button", { name: "Install later" }))
     expect(props.onHide).toHaveBeenCalled()
+    expect(props.onDismiss).not.toHaveBeenCalled()
   })
 
-  it("lists every blocked document as clickable and offers Try again alongside focus", () => {
+  it("renders resolved-after-block copy when all blockers were saved", () => {
+    renderBanner({ kind: "downloaded", update: UPDATE, resolvedAfterBlock: true })
+    expect(screen.getByRole("status").textContent).toContain("All documents are saved")
+  })
+
+  it("lists every blocked document as clickable and hides instead of dismissing on Install later", () => {
     const reasons: readonly UpdateBlockedTab[] = [
       { tabId: 1, displayName: "draft.md", reason: "dirtyDocument" },
       { tabId: 2, displayName: "notes.md", reason: "pendingNormalization" },
@@ -242,18 +248,33 @@ describe("UpdateBanner", () => {
     expect(props.onRequestInstall).toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "View first problem document" }))
     expect(props.onFocusBlockedTab).toHaveBeenCalledWith(1)
-    fireEvent.click(screen.getByRole("button", { name: "Later" }))
-    expect(props.onDismiss).toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Install later" }))
+    expect(props.onHide).toHaveBeenCalledTimes(1)
+    expect(props.onDismiss).not.toHaveBeenCalled()
   })
 
-  it("shows a distinct final confirmation button wired to onInstall", () => {
-    const props = renderBanner({ kind: "readyToInstall", update: UPDATE })
-    const status = screen.getByRole("status")
-    expect(status.textContent).toContain("close and restart")
-    expect(status.textContent).toContain("documents are saved")
-    fireEvent.click(screen.getByRole("button", { name: "Confirm restart & install" }))
-    expect(props.onInstall).toHaveBeenCalled()
-    expect(props.onRequestInstall).not.toHaveBeenCalled()
+  it("renders Save all and install when blockers are saveable named files", () => {
+    const props = renderBanner({
+      kind: "blocked",
+      update: UPDATE,
+      reasons: [{ tabId: 1, displayName: "draft.md", reason: "dirtyDocument" }],
+      canSaveAll: true,
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save all and install" }))
+    expect(props.onSaveAllAndInstall).toHaveBeenCalledTimes(1)
+    cleanup()
+
+    const savingProps = renderBanner({
+      kind: "blocked",
+      update: UPDATE,
+      reasons: [{ tabId: 1, displayName: "draft.md", reason: "dirtyDocument" }],
+      canSaveAll: true,
+      saving: true,
+    })
+    const savingButton = screen.getByRole("button", { name: "Saving…" })
+    expect(savingButton.getAttribute("aria-disabled")).toBe("true")
+    fireEvent.click(savingButton)
+    expect(savingProps.onSaveAllAndInstall).not.toHaveBeenCalled()
   })
 
   it("renders the installing state with a spinner and Hide action", () => {
@@ -280,9 +301,12 @@ describe("UpdateBanner", () => {
       kind: "blocked",
       update: UPDATE,
       reasons: [{ tabId: 1, displayName: "draft.md", reason: "dirtyDocument" }],
+      canSaveAll: true,
       afterInstall: true,
     })
     expect(screen.getByRole("status").textContent).toContain("is installed")
+    fireEvent.click(screen.getByRole("button", { name: "Save all and restart" }))
+    expect(blockedProps.onSaveAllAndInstall).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole("button", { name: "Restart later" }))
     expect(blockedProps.onHide).toHaveBeenCalledTimes(1)
     expect(blockedProps.onDismiss).not.toHaveBeenCalled()
@@ -320,18 +344,32 @@ describe("UpdateBanner", () => {
     expect(props.onDismiss).toHaveBeenCalled()
   })
 
-  it("shows the session-flush timeout message with no install, Retry, or Open Release actions", () => {
-    renderBanner({
+  it("keeps downloaded update intact on readiness flushTimeout by wiring Install later to onHide", () => {
+    const props = renderBanner({
       kind: "failed",
       stage: "readiness",
       failure: "flushTimeout",
-      retryable: false,
+      retryable: true,
     })
     const status = screen.getByRole("status")
     expect(status.textContent).toContain("did not finish saving session state")
-    expect(screen.queryByRole("button", { name: "Restart and install" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Open Release" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(props.onRetry).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Install later" }))
+    expect(props.onHide).toHaveBeenCalledTimes(1)
+    expect(props.onDismiss).not.toHaveBeenCalled()
+  })
+
+  it("allows dismissing a non-retryable pre-install readiness failure instead of looping", () => {
+    const props = renderBanner({
+      kind: "failed",
+      stage: "readiness",
+      failure: "unknown",
+      retryable: false,
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Later" }))
+    expect(props.onDismiss).toHaveBeenCalledTimes(1)
+    expect(props.onHide).not.toHaveBeenCalled()
   })
 
   it("offers the official Release link for signature and install failures", () => {

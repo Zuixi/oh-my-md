@@ -62,13 +62,15 @@ pub(crate) async fn fetch(
     mut progress: impl FnMut(u64, Option<u64>, bool),
 ) -> Result<Outcome, DownloadError> {
     let backup = beside(path, "backup");
-    if !path.exists() && backup.exists() {
+    let path_exists = tokio::fs::try_exists(path).await.unwrap_or(false);
+    let backup_exists = tokio::fs::try_exists(&backup).await.unwrap_or(false);
+    if !path_exists && backup_exists {
         tokio::fs::rename(&backup, path).await.map_err(|error| {
             DownloadError::Fatal(format!(
                 "failed to restore update checkpoint backup: {error}"
             ))
         })?;
-    } else if path.exists() {
+    } else if path_exists {
         let _ = tokio::fs::remove_file(&backup).await;
     }
 
@@ -285,7 +287,7 @@ async fn replace_with_full(
         ensure_complete(downloaded, total)?;
         drop(file);
         let _ = tokio::fs::remove_file(&backup).await;
-        let had_old = path.exists();
+        let had_old = tokio::fs::try_exists(path).await.unwrap_or(false);
         if had_old {
             tokio::fs::rename(path, &backup).await.map_err(|error| {
                 DownloadError::Fatal(format!("failed to back up previous checkpoint: {error}"))

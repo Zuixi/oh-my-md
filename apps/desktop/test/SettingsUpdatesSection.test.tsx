@@ -3,6 +3,23 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { SettingsModal } from "../src/SettingsModal"
 import { DEFAULT_SETTINGS } from "../src/settings"
 import { initLocale } from "../src/i18n"
+import type { UpdateActions } from "../src/useAppLifecycleEffects"
+
+function makeActions(overrides: Partial<UpdateActions> = {}): UpdateActions {
+  return {
+    check: vi.fn(),
+    download: vi.fn(),
+    cancelDownload: vi.fn(),
+    hideBanner: vi.fn(),
+    revealBanner: vi.fn(),
+    dismiss: vi.fn(),
+    retry: vi.fn(),
+    requestInstall: vi.fn(),
+    saveAllAndInstall: vi.fn(),
+    relaunch: vi.fn(),
+    ...overrides,
+  }
+}
 
 describe("Settings > Updates section", () => {
   afterEach(() => initLocale("en"))
@@ -54,7 +71,7 @@ describe("Settings > Updates section", () => {
     expect(screen.queryByText("Never")).toBeNull()
   })
 
-  it("disables Check now when another update operation is busy (e.g. downloading)", () => {
+  it("disables Check now when another update operation is busy without updateState", () => {
     render(
       <SettingsModal
         isOpen={true}
@@ -68,5 +85,158 @@ describe("Settings > Updates section", () => {
 
     const button = screen.getByRole("button", { name: "Check now" }) as HTMLButtonElement
     expect(button.disabled).toBe(true)
+  })
+
+  it("reflects downloaded state with Restart and install and closes Settings on click", () => {
+    const onClose = vi.fn()
+    const actions = makeActions()
+    render(
+      <SettingsModal
+        isOpen={true}
+        settings={DEFAULT_SETTINGS}
+        onSave={vi.fn()}
+        onClose={onClose}
+        updateState={{ kind: "downloaded", update: { version: "0.2.0", notes: "" } }}
+        updateStatus={{ bannerHidden: true, checking: false, busy: false, lastCheckedAtMs: 1_700_000_000_000 }}
+        updateActions={actions}
+      />,
+    )
+
+    expect(screen.getByText(/0\.2\.0 is downloaded and ready to install/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Restart and install" }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(actions.revealBanner).toHaveBeenCalledTimes(1)
+    expect(actions.requestInstall).toHaveBeenCalledTimes(1)
+    expect(actions.check).not.toHaveBeenCalled()
+  })
+
+  it("reflects downloading progress with Cancel button", () => {
+    const actions = makeActions()
+    render(
+      <SettingsModal
+        isOpen={true}
+        settings={DEFAULT_SETTINGS}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+        updateState={{
+          kind: "downloading",
+          update: { version: "0.2.0", notes: "" },
+          downloaded: 400,
+          total: 1000,
+          phase: "downloading",
+        }}
+        updateStatus={{ bannerHidden: true, checking: false, busy: true, lastCheckedAtMs: 1_700_000_000_000 }}
+        updateActions={actions}
+      />,
+    )
+
+    expect(screen.getByText(/Downloading v0\.2\.0 \(40%\)/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(actions.cancelDownload).toHaveBeenCalledTimes(1)
+  })
+
+  it("reflects installed state with Restart now", () => {
+    const onClose = vi.fn()
+    const actions = makeActions()
+    render(
+      <SettingsModal
+        isOpen={true}
+        settings={DEFAULT_SETTINGS}
+        onSave={vi.fn()}
+        onClose={onClose}
+        updateState={{ kind: "installed", update: { version: "0.2.0", notes: "" } }}
+        updateStatus={{ bannerHidden: true, checking: false, busy: false, lastCheckedAtMs: 1_700_000_000_000 }}
+        updateActions={actions}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart now" }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(actions.relaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it("reflects retryable failures with Retry and never resets post-install failures to Check now", () => {
+    const onClose = vi.fn()
+    const actions = makeActions()
+    const { rerender } = render(
+      <SettingsModal
+        isOpen={true}
+        settings={DEFAULT_SETTINGS}
+        onSave={vi.fn()}
+        onClose={onClose}
+        updateState={{ kind: "failed", stage: "download", failure: "network", retryable: true }}
+        updateStatus={{ bannerHidden: false, checking: false, busy: false, lastCheckedAtMs: 1_700_000_000_000 }}
+        updateActions={actions}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(actions.retry).toHaveBeenCalledTimes(1)
+    expect(actions.check).not.toHaveBeenCalled()
+
+    rerender(
+      <SettingsModal
+        isOpen={true}
+        settings={DEFAULT_SETTINGS}
+        onSave={vi.fn()}
+        onClose={onClose}
+        updateState={{
+          kind: "failed",
+          stage: "readiness",
+          failure: "flushTimeout",
+          retryable: false,
+          afterInstall: true,
+        }}
+        updateStatus={{ bannerHidden: true, checking: false, busy: false, lastCheckedAtMs: 1_700_000_000_000 }}
+        updateActions={actions}
+      />,
+    )
+
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "View details" }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(actions.revealBanner).toHaveBeenCalled()
+  })
+
+  it("reflects post-install blocked and verifying downloading states accurately", () => {
+    const actions = makeActions()
+    const { rerender } = render(
+      <SettingsModal
+        isOpen={true}
+        settings={DEFAULT_SETTINGS}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+        updateState={{
+          kind: "blocked",
+          update: { version: "0.2.0", notes: "" },
+          reasons: [{ tabId: 1, displayName: "a.md", reason: "dirtyDocument" }],
+          afterInstall: true,
+        }}
+        updateStatus={{ bannerHidden: true, checking: false, busy: false, lastCheckedAtMs: 1_700_000_000_000 }}
+        updateActions={actions}
+      />,
+    )
+
+    expect(screen.getByText(/finish restarting for v0\.2\.0/)).toBeTruthy()
+
+    rerender(
+      <SettingsModal
+        isOpen={true}
+        settings={DEFAULT_SETTINGS}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+        updateState={{
+          kind: "downloading",
+          update: { version: "0.2.0", notes: "" },
+          downloaded: 1000,
+          total: 1000,
+          phase: "verifying",
+        }}
+        updateStatus={{ bannerHidden: true, checking: false, busy: true, lastCheckedAtMs: 1_700_000_000_000 }}
+        updateActions={actions}
+      />,
+    )
+
+    expect(screen.getByText(/Verifying update signature/)).toBeTruthy()
   })
 })

@@ -1,13 +1,5 @@
-//! Per-window generation-tagged updater state and process-wide concurrency locks.
-//!
-//! Each editor window owns its own checked (`pending`) and verified (`downloaded`)
-//! update slots so checking, discarding, or closing one window cannot interfere
-//! with another window's active update flow. Download and install execution
-//! remain single-flight across the process to protect shared cache files and
-//! binary replacement.
-
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tauri_plugin_updater::Update;
@@ -18,10 +10,6 @@ use super::UpdateProcessStatus;
 pub(super) const STALE_HANDLE_ERROR: &str = "stale update handle; please check for updates again";
 const BUSY_ERROR: &str = "an update download or install is already in progress";
 
-/// Lightweight handle to one signature-verified package on disk.
-///
-/// Keeps only metadata and path in RAM; `update_install` re-reads and
-/// re-verifies `path` immediately before installing to close the TOCTOU gap.
 #[derive(Clone)]
 pub(super) struct VerifiedUpdate {
     pub(super) update: Update,
@@ -37,10 +25,12 @@ impl VerifiedUpdate {
     }
 }
 
-/// Generation-tagged slots for one window's active checked and verified updates.
-///
-/// Each completed `update_check` in a window increments its `generation` so a
-/// superseded handle cannot download, install, or wipe a newer check's state.
+pub(super) enum RecordVerified<D> {
+    Verified(D),
+    Clear,
+    PreserveMatching,
+}
+
 pub(super) struct UpdateSlots<P = Update, D = VerifiedUpdate> {
     pub(super) generation: u64,
     pub(super) checking: bool,
@@ -75,6 +65,7 @@ impl<P, D> UpdateSlots<P, D> {
         if !self.matches_generation(generation) {
             return;
         }
+        self.advance_generation();
         self.pending = None;
         self.downloaded = None;
     }
@@ -145,28 +136,39 @@ impl<P: Clone, D: Clone> UpdateState<P, D> {
         label: &str,
         checked_at: u64,
         update: P,
+        verified: RecordVerified<D>,
         same_identity: impl FnOnce(&D, &P) -> bool,
-    ) -> u64 {
+    ) -> (u64, bool) {
         let slots = self.slots_by_window.entry(label.to_owned()).or_default();
         slots.last_checked_at_ms = Some(checked_at);
         let generation = slots.advance_generation();
-        if !slots
-            .downloaded
-            .as_ref()
-            .is_some_and(|existing| same_identity(existing, &update))
-        {
-            slots.downloaded = None;
+        match verified {
+            RecordVerified::Verified(item) => {
+                slots.downloaded = Some(item);
+            }
+            RecordVerified::Clear => {
+                slots.downloaded = None;
+            }
+            RecordVerified::PreserveMatching => {
+                if !slots
+                    .downloaded
+                    .as_ref()
+                    .is_some_and(|existing| same_identity(existing, &update))
+                {
+                    slots.downloaded = None;
+                }
+            }
         }
+        let already_downloaded = slots.downloaded.is_some();
         slots.pending = Some(update);
-        generation
+        (generation, already_downloaded)
     }
 
     pub(super) fn begin_download(
         &mut self,
         label: &str,
         expected_generation: Option<u64>,
-        same_identity: impl FnOnce(&D, &P) -> bool,
-    ) -> Result<(P, u64, CancelToken, Option<D>), String> {
+    ) -> Result<(P, u64, CancelToken), String> {
         if self.active_download.is_some() || self.installing {
             return Err(BUSY_ERROR.to_string());
         }
@@ -184,15 +186,10 @@ impl<P: Clone, D: Clone> UpdateState<P, D> {
             .pending
             .clone()
             .ok_or_else(|| "no pending update to download".to_string())?;
-        let already_verified = slots
-            .downloaded
-            .as_ref()
-            .filter(|existing| same_identity(existing, &pending))
-            .cloned();
         let generation = slots.generation;
         let token = CancelToken::new();
         self.active_download = Some((label.to_owned(), token.clone()));
-        Ok((pending, generation, token, already_verified))
+        Ok((pending, generation, token))
     }
 
     pub(super) fn finish_download(
@@ -204,19 +201,28 @@ impl<P: Clone, D: Clone> UpdateState<P, D> {
         let Some(slots) = self.slots_by_window.get_mut(label) else {
             return Err(STALE_HANDLE_ERROR.to_string());
         };
-        if slots.generation != expected_generation {
+        if slots.generation != expected_generation || slots.pending.is_none() {
             return Err(STALE_HANDLE_ERROR.to_string());
         }
         slots.downloaded = Some(verified);
         Ok(())
     }
 
-    pub(super) fn clear_stale_verified(&mut self, label: &str, expected_generation: u64) {
-        if let Some(slots) = self.slots_by_window.get_mut(label) {
-            if slots.generation == expected_generation {
-                slots.downloaded = None;
+    pub(super) fn active_cache_keys(
+        &self,
+        pending_key: impl Fn(&P) -> String,
+        downloaded_key: impl Fn(&D) -> String,
+    ) -> Vec<String> {
+        let mut keys = HashSet::new();
+        for slots in self.slots_by_window.values() {
+            if let Some(pending) = slots.pending.as_ref() {
+                keys.insert(pending_key(pending));
+            }
+            if let Some(downloaded) = slots.downloaded.as_ref() {
+                keys.insert(downloaded_key(downloaded));
             }
         }
+        keys.into_iter().collect()
     }
 
     pub(super) fn cancel_download(&mut self, label: &str) {
@@ -254,11 +260,29 @@ impl<P: Clone, D: Clone> UpdateState<P, D> {
         Ok((verified, generation))
     }
 
-    pub(super) fn complete_install(&mut self, label: &str, expected_generation: u64) {
+    pub(super) fn complete_install(
+        &mut self,
+        label: &str,
+        expected_generation: u64,
+        removed_path: &Path,
+        path_of: impl Fn(&D) -> &Path,
+    ) {
         if let Some(slots) = self.slots_by_window.get_mut(label) {
             if slots.generation == expected_generation {
                 slots.downloaded = None;
                 slots.pending = None;
+            }
+        }
+        for (other, slots) in self.slots_by_window.iter_mut() {
+            if other == label {
+                continue;
+            }
+            if slots
+                .downloaded
+                .as_ref()
+                .is_some_and(|item| path_of(item) == removed_path)
+            {
+                slots.downloaded = None;
             }
         }
     }
@@ -285,15 +309,19 @@ impl<P: Clone, D: Clone> UpdateState<P, D> {
     }
 }
 
-/// Process-wide updater state managed by Tauri.
 #[derive(Default)]
 pub(crate) struct UpdateManager {
     state: Mutex<UpdateState>,
+    cache_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl UpdateManager {
     pub(super) fn lock_state(&self) -> std::sync::MutexGuard<'_, UpdateState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn cache_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.cache_lock)
     }
 
     pub(super) fn check_gate(&self, label: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -312,7 +340,6 @@ impl UpdateManager {
         self.lock_state().discard(label, generation);
     }
 
-    /// Releases per-window update slots and cancels any download owned by `label`.
     pub(crate) fn forget_window(&self, label: &str) {
         self.lock_state().forget_window(label);
     }

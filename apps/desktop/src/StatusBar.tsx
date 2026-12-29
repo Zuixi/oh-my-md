@@ -3,11 +3,11 @@ import { useT, type Translator } from "./i18n"
 import { useEditorStatus, type EditorStatusStore } from "./editorStatusStore"
 import { shortcutFor } from "./shortcuts"
 import type { UpdateState } from "./updateCoordinator"
+import { projectStatusBarPill } from "./updatePresentation"
 import { baseName, comparablePath, pathWithinDir, relativeToDir } from "./workspace"
 
 export type SaveStatus = "idle" | "saving" | "save failed" | "conflict"
 
-/** `idle` renders nothing (the caller filters it), so it has no label key. */
 type VisibleSaveStatus = Exclude<SaveStatus, "idle">
 
 function saveStatusDisplay(status: VisibleSaveStatus, t: (key: string) => string): string {
@@ -20,8 +20,6 @@ function saveStatusDisplay(status: VisibleSaveStatus, t: (key: string) => string
 
 function buildBreadcrumb(workspace: string | null | undefined, filePath: string | null | undefined): string[] {
   if (!filePath) return []
-  // relativeToDir yields forward-slash segments only on Windows; a POSIX file
-  // name may contain a literal backslash, which must not become a segment.
   if (workspace && pathWithinDir(filePath, workspace)) {
     return relativeToDir(filePath, workspace).split("/")
   }
@@ -34,82 +32,28 @@ function renderUpdatePill(
   onReveal: (() => void) | undefined,
   t: Translator,
 ) {
-  if (!bannerHidden || !updateState || !onReveal) return null
-  if (updateState.kind === "downloading") {
-    const hasTotal = updateState.total !== undefined && updateState.total > 0
-    const indeterminate = !hasTotal || updateState.phase === "connecting" || updateState.phase === "verifying"
-    const percent = hasTotal
-      ? Math.min(100, Math.max(0, Math.round((updateState.downloaded / updateState.total!) * 100)))
-      : 0
-    return (
-      <button
-        type="button"
-        className="statusbar-update-pill"
-        onClick={onReveal}
-        title={t("statusbar.update.showDetails")}
-      >
-        {indeterminate ? (
-          <span className="statusbar-update-spinner" aria-hidden="true" />
-        ) : (
-          <span className="statusbar-update-mini-track" aria-hidden="true">
-            <span className="statusbar-update-mini-fill" style={{ width: `${percent}%` }} />
-          </span>
-        )}
-        <span>
-          {indeterminate
-            ? t("statusbar.update.downloading")
-            : t("statusbar.update.downloadingPercent", { percent })}
-        </span>
-      </button>
-    )
-  }
-  if (updateState.kind === "downloaded") {
-    return (
-      <button
-        type="button"
-        className="statusbar-update-pill is-ready"
-        onClick={onReveal}
-        title={t("statusbar.update.showDetails")}
-      >
-        <span className="statusbar-update-dot" aria-hidden="true" />
-        <span>{t("statusbar.update.ready", { version: updateState.update.version })}</span>
-      </button>
-    )
-  }
-  if (updateState.kind === "installing") {
-    return (
-      <button
-        type="button"
-        className="statusbar-update-pill"
-        onClick={onReveal}
-        title={t("statusbar.update.showDetails")}
-      >
+  if (!onReveal) return null
+  const pill = projectStatusBarPill(updateState, bannerHidden, t)
+  if (!pill) return null
+  return (
+    <button
+      type="button"
+      className={pill.accent ? "statusbar-update-pill is-ready" : "statusbar-update-pill"}
+      onClick={onReveal}
+      title={t("statusbar.update.showDetails")}
+    >
+      {pill.indicator === "spinner" ? (
         <span className="statusbar-update-spinner" aria-hidden="true" />
-        <span>{t("statusbar.update.installing")}</span>
-      </button>
-    )
-  }
-  if (
-    updateState.kind === "installed"
-    || (updateState.kind === "blocked" && updateState.afterInstall)
-    || (updateState.kind === "failed" && updateState.afterInstall)
-  ) {
-    const label = updateState.kind === "failed"
-      ? t("update.restartNow")
-      : t("statusbar.update.installed", { version: updateState.update.version })
-    return (
-      <button
-        type="button"
-        className="statusbar-update-pill is-ready"
-        onClick={onReveal}
-        title={t("statusbar.update.showDetails")}
-      >
+      ) : pill.indicator === "progress" ? (
+        <span className="statusbar-update-mini-track" aria-hidden="true">
+          <span className="statusbar-update-mini-fill" style={{ width: `${pill.percent ?? 0}%` }} />
+        </span>
+      ) : (
         <span className="statusbar-update-dot" aria-hidden="true" />
-        <span>{label}</span>
-      </button>
-    )
-  }
-  return null
+      )}
+      <span>{pill.label}</span>
+    </button>
+  )
 }
 
 function CursorModeIndicator(props: { statusStore: EditorStatusStore }) {
@@ -124,7 +68,6 @@ function CursorModeIndicator(props: { statusStore: EditorStatusStore }) {
 
 export function StatusBar(props: {
   statusStore: EditorStatusStore
-  /** null = stats are suppressed (safe mode) or pending initial index. */
   stats: { words: number; chars: number } | null
   statsPending?: boolean
   normalizationReviewRequired: boolean
