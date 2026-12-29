@@ -1,7 +1,7 @@
 import "../src/styles.css"
 import { undo } from "@codemirror/commands"
-import { createEditor } from "../src/Editor"
-import { setLivePreview } from "@omd/engine"
+import { createEditor, setEditorMarkdownSyntax } from "../src/Editor"
+import { setLivePreview, type MarkdownSyntaxOptions } from "@omd/engine"
 import { activeTableInputControllerCountForTest } from "@omd/engine/src/decorations/widgets/table"
 import type { Text } from "@codemirror/state"
 import { buildSearchFixture, type SearchFixture } from "../bench/searchFixtures"
@@ -104,6 +104,7 @@ declare global {
     __docChangeCount: number
     __docText: () => string
     __setLivePreview: (on: boolean) => void
+    __setMarkdownSyntax: (options: MarkdownSyntaxOptions) => void
     __startSearchSpike?: (revision: number) => SearchSpikeHandle
     __searchSpike?: SearchSpikeHandle
     __searchSpikeFixtures?: SearchSpikeFixtures
@@ -120,6 +121,11 @@ const autoPair = {
   markdownSyntax: params.get("apMarkdown") !== "0",
 }
 
+const markdownSyntax: MarkdownSyntaxOptions = {
+  subscript: params.get("syntaxSub") === "1",
+  superscript: params.get("syntaxSup") === "1",
+}
+
 const host = document.createElement("div")
 host.className = "editor-host"
 document.body.replaceChildren(host)
@@ -128,6 +134,7 @@ window.__harnessErrors = []
 window.__docChangeCount = 0
 window.__docText = () => window.__view.state.doc.toString()
 window.__setLivePreview = on => { window.__view.dispatch(setLivePreview(on)) }
+window.__setMarkdownSyntax = options => { setEditorMarkdownSyntax(window.__view, options) }
 window.__view = createEditor(host, {
   doc: params.get("doc") ?? "",
   tabId: 1,
@@ -135,6 +142,7 @@ window.__view = createEditor(host, {
   getDocPath: () => null,
   getDocumentId: () => 1,
   autoPair,
+  markdownSyntax,
   onDocumentUpdate: update => {
     if (update.docChanged) window.__docChangeCount++
   },

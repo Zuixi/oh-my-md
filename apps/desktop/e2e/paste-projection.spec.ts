@@ -23,7 +23,7 @@ const IMG_B = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcS
 const TABLE = [
   "| code pipe | plain pipe | refs | marks |",
   "| --- | --- | --- | --- |",
-  "| `a \\| b` | a \\| b | [link][ref-link] | H~2~O x^2^ |",
+  "| `a \\| b` | a \\| b | [link][ref-link] | H<sub>2</sub>O x<sup>2</sup> |",
   "| ![table image][ref-img] | plain | `x` | a<br>b |",
 ].join("\n")
 

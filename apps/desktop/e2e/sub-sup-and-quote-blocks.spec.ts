@@ -1,6 +1,9 @@
 import { expect, test, type Page } from "@playwright/test"
 
-const SUB_SUP_DOC = "Formula H~2~O and power 2^10^ here.\n\nnext line"
+const REPRO_TILDE_RANGE =
+  "**合计：基础方案约 4~6 人日；含弱网缓存优化约 4~7 人日（1人约 1 周，多人并行可压缩）。**"
+const HTML_SUB_SUP_DOC = `Formula H<sub>2</sub>O and power 2<sup>10</sup> here.\n\n${REPRO_TILDE_RANGE}\n\nnext line`
+const SHORTHAND_SUB_SUP_DOC = `Formula H~2~O and power 2^10^ here.\n\n${REPRO_TILDE_RANGE}\n\nnext line`
 
 const QUOTE_BLOCKS_DOC = [
   "> | a | b |",
@@ -20,18 +23,14 @@ const QUOTE_BLOCKS_DOC = [
   "tail",
 ].join("\n")
 
-const open = (page: Page, doc: string) =>
-  page.goto(`/e2e/harness.html?doc=${encodeURIComponent(doc)}`)
+const open = (page: Page, doc: string, query = "") =>
+  page.goto(`/e2e/harness.html?doc=${encodeURIComponent(doc)}${query}`)
 
-test("renders subscript and superscript with shifted baselines and smaller font", async ({ page }) => {
-  await open(page, SUB_SUP_DOC)
-  await page.evaluate(() => {
-    const end = window.__view.state.doc.length
-    window.__view.dispatch({ selection: { anchor: end } })
-  })
-
+async function assertSubSupGeometry(page: Page): Promise<void> {
   const sub = page.locator(".omd-sub")
   const sup = page.locator(".omd-sup")
+  await expect(sub).toHaveCount(1)
+  await expect(sup).toHaveCount(1)
   await expect(sub).toHaveText("2")
   await expect(sup).toHaveText("10")
 
@@ -58,6 +57,27 @@ test("renders subscript and superscript with shifted baselines and smaller font"
   expect(metrics.subFont).toBeLessThan(metrics.lineFont)
   expect(metrics.supFont).toBeLessThan(metrics.lineFont)
   expect(metrics.subTop).toBeGreaterThan(metrics.supTop)
+}
+
+test("renders subscript and superscript with shifted baselines and smaller font", async ({ page }) => {
+  await open(page, HTML_SUB_SUP_DOC)
+  await page.evaluate(() => {
+    const end = window.__view.state.doc.length
+    window.__view.dispatch({ selection: { anchor: end } })
+  })
+
+  await assertSubSupGeometry(page)
+  await expect(page.locator(".omd-strong")).toContainText("4~6 人日；含弱网缓存优化约 4~7 人日")
+  expect(await page.evaluate(() => window.__harnessErrors)).toEqual([])
+
+  await open(page, SHORTHAND_SUB_SUP_DOC, "&syntaxSub=1&syntaxSup=1")
+  await page.evaluate(() => {
+    const end = window.__view.state.doc.length
+    window.__view.dispatch({ selection: { anchor: end } })
+  })
+
+  await assertSubSupGeometry(page)
+  await expect(page.locator(".omd-strong")).toContainText("4~6 人日；含弱网缓存优化约 4~7 人日")
   expect(await page.evaluate(() => window.__harnessErrors)).toEqual([])
 })
 
