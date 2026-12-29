@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor, type RenderResult } from "@tes
 import { createElement, StrictMode } from "react"
 import { expect, vi, type Mock } from "vitest"
 import type { EditorView } from "@codemirror/view"
-import type { Text } from "@codemirror/state"
+import { isolateHistory } from "@codemirror/commands"
+import { Transaction, type Text, type TransactionSpec } from "@codemirror/state"
 import {
   getPendingOrderedListNormalization,
   type NormalizationId,
@@ -27,7 +28,6 @@ import {
 import { DEFAULT_SETTINGS } from "../src/settings"
 
 const NO_WATCH_MS = 0
-/** Watch interval armed only for the duration of one faked external poll. */
 const WATCH_POLL_MS = 5
 
 function deferred<T>() {
@@ -45,9 +45,6 @@ export type EditorMock = {
   reset: Mock<(view: EditorView, options: CreateEditorOptions) => void>
 }
 
-/** Test-driving handle for the fake updater. `download` captures the adapter
- * event callback and parks until the test drives `emitDownload`/`finishDownload`
- * (or rejects), mirroring how the coordinator consumes `onEvent`. */
 export interface FakeUpdateHandle {
   readonly currentVersion: string
   readonly version: string
@@ -96,8 +93,6 @@ export function makeFakeUpdateHandle(
   return handle
 }
 
-/** Emit keeps accepting `doc` for harness bookkeeping (fake view state), but the
- * payload forwarded to App never carries it (Spec 05a pull-based materialization). */
 export type FakeEditorEmit = Omit<EditorDocumentUpdate, "tabId" | "documentId"> & { doc: string }
 
 export interface FakeEditorHandle {
@@ -113,7 +108,6 @@ export type HarnessServices = DesktopServices & Required<
     | "writeRecovery"
     | "confirmClose"
     | "confirmDelete"
-    | "confirmExternalChange"
     | "revealInFinder"
     | "clearRecovery"
     | "createMarkdown"
@@ -147,7 +141,6 @@ export interface AppHarness {
   nextSaveResult: (result: SaveDocumentResult) => void
   failNextSave: (error: DocumentCommandError) => void
   pauseNextSave: () => { promise: Promise<void>; resolve: (value: void) => void; reject: (reason?: unknown) => void }
-  /** Narrow automatic-update fakes (spec Task 5): a controllable check plan. */
   updates: {
     nextAvailable: (overrides?: Partial<Pick<FakeUpdateHandle, "currentVersion" | "version" | "notes" | "publishedAt" | "cachedBytes" | "alreadyDownloaded">>) => FakeUpdateHandle
     nextNoUpdate: () => void
@@ -164,7 +157,6 @@ export function normalizationId(value: number): NormalizationId {
 
 export { versionFor }
 
-/** The TopBar breadcrumb shows the basename in .topbar-file; dirty adds a dot labeled "Unsaved". */
 export function expectPathShown(path: string, opts: { dirty?: boolean } = {}): void {
   const name = path === "unnamed" ? "unnamed" : path.replace(/\\/g, "/").split("/").pop()!
   expect(screen.getByText(name, { selector: ".topbar-file" })).toBeTruthy()
@@ -203,25 +195,32 @@ function notifyHost(
   })
 }
 
+function isRemote(spec: TransactionSpec): boolean {
+  return [spec.annotations ?? []].flat().some(annotation => annotation.type === Transaction.remote)
+}
+
+function isIsolatedHistory(spec: TransactionSpec): boolean {
+  return [spec.annotations ?? []].flat().some(annotation => annotation.type === isolateHistory)
+}
+
+function applyChangeList(contents: string, changes: TransactionSpec["changes"]): string {
+  const list = (Array.isArray(changes) ? changes : changes ? [changes] : []) as { from: number; to?: number; insert?: string }[]
+  return [...list]
+    .sort((a, b) => b.from - a.from)
+    .reduce((text, change) => text.slice(0, change.from) + (change.insert ?? "") + text.slice(change.to ?? change.from), contents)
+}
+
 function createHandleRecord(
   tabId: number,
   initial: CreateEditorOptions,
   onDestroy: (tabId: number) => void,
 ): HandleRecord {
-  // Task 10：流式大档打开会把 CodeMirror Text 直接作为 doc 传入 —— 镜像字符串
-  // 走 toString 物化一次（等同生产的 docsRef 口径），假 state.doc 则原样保留
-  // Text（其自身就有 toString/lines，与 fakeDoc 同形）。
   const docToString = (doc: string | Text): string => (typeof doc === "string" ? doc : doc.toString())
   const toStateDoc = (doc: string | Text): { toString(): string; readonly lines: number } =>
     typeof doc === "string" ? fakeDoc(doc) : doc
   let contents = docToString(initial.doc)
   let options = initial
   let pending: OrderedListNormalizationNotice | null = null
-  // `state.doc` mirrors CM's Text semantics: an immutable object frozen at the
-  // content it was created with. Doc-changing updates swap the reference
-  // (Text.replace always builds a new node); selection-only updates keep it.
-  // `lines` mirrors CM's state.doc.lines: applyDocumentScalePolicy reads it to
-  // classify document scale without splitting the full text.
   const fakeDoc = (value: string) => ({
     toString: () => value,
     get lines() {
@@ -230,15 +229,23 @@ function createHandleRecord(
   })
   const state = {
     doc: toStateDoc(initial.doc),
-    // CM state 恒有 selection；缺了它，走 selection 的路径（如 pickAndInsertImage）
-    // 只能以 TypeError 暴露，测试失败不可归因。
     selection: { main: { from: 0, to: 0 } },
   }
   const swapDoc = (value: string | Text) => { state.doc = toStateDoc(value) }
   pendingByState.set(state, () => pending)
   const view = {
     state,
-    dispatch: vi.fn(),
+    dispatch: vi.fn((...specs: TransactionSpec[]) => {
+      if (specs.length === 0 || !specs.some(isRemote)) return
+      const clearPending = specs.some(isIsolatedHistory)
+      for (const spec of specs) {
+        if (spec.changes) contents = applyChangeList(contents, spec.changes)
+        if ("effects" in spec && spec.effects) pending = null
+      }
+      if (clearPending) pending = null
+      swapDoc(contents)
+      act(() => notifyHost(options, { docChanged: true, pendingNormalization: pending }))
+    }),
     focus: vi.fn(),
     destroy: vi.fn(() => onDestroy(tabId)),
   } as unknown as EditorView
@@ -248,7 +255,6 @@ function createHandleRecord(
     getOptions: () => options,
     setContents: value => {
       contents = value
-      // 全文档替换（等同 resetEditorDocument/setState）：Text 身份随之更换。
       swapDoc(value)
     },
     emit: update => {
@@ -332,9 +338,7 @@ interface HarnessContext {
   docMaterializeMs: number
   logUpdateFailure: ((failure: UpdateFailureKind) => void) | null
   flushHandler: (() => void | Promise<void>) | null
-  /** Single-slot plan for the fake updater's next check (default: no update). */
   nextUpdateCheck: { kind: "none" } | { kind: "handle"; handle: FakeUpdateHandle } | { kind: "error"; error: Error }
-  /** The last handle returned by the fake updater's check, for install/close assertions. */
   lastUpdateHandle: FakeUpdateHandle | null
   updateAdapter: FakeUpdater
 }
@@ -375,8 +379,6 @@ async function invokeSaveDocument(
   return context.fakeDisk.saveDocument(path, contents, expected)
 }
 
-/** Narrow desktop-owned update fakes: a controllable `check()` plan plus no-op
- * relaunch. The adapter/coordinator wiring lives in App; this only feeds it. */
 function createFakeUpdateAdapter(context: HarnessContext): FakeUpdater {
   return {
     check: vi.fn(async (): Promise<AdapterUpdate | null> => {
@@ -428,7 +430,6 @@ function harnessServices(context: HarnessContext): HarnessServices {
     confirmDiscard: vi.fn(() => true),
     confirmClose: vi.fn(() => true),
     confirmDelete: vi.fn(() => true),
-    confirmExternalChange: vi.fn(() => true),
     getSettings: vi.fn(async () => DEFAULT_SETTINGS),
     saveSettings: vi.fn(async () => true),
     listSystemFonts: vi.fn(async () => ["Arial", "Menlo"]),
@@ -444,12 +445,8 @@ function harnessServices(context: HarnessContext): HarnessServices {
     revealInFinder: vi.fn(async () => undefined),
     clearRecovery: vi.fn(async () => undefined),
     setWindowTheme: vi.fn(async () => undefined),
-    // Automatic-update host contracts (spec §13/§12). Defaults fail closed so
-    // unrelated App tests never start updater work; update tests override.
     updateCapability: vi.fn(async () => ({ check: false, install: false })),
     prepareUpdateRestart: vi.fn<() => Promise<PrepareUpdateRestartResult>>(async () => ({ kind: "ready" })),
-    // Logging is off by default, so the Settings panel must be drivable: the
-    // restart-to-apply path only renders while a change is pending.
     getLogState: vi.fn(async () => ({ degraded: false, dir: "", destination: { kind: "off" as const } })),
     restartApp: vi.fn(async () => undefined),
     confirmRestartForLogging: vi.fn(() => true),
@@ -602,8 +599,6 @@ export function createAppHarness(editor: EditorMock): AppHarness {
     rendered: null,
     autosaveMs: 0,
     watchMs: NO_WATCH_MS,
-    // 默认同步物化：既有套件保持 emit→docsRef 即时可见的旧语义；
-    // 时序专项测试（App.docMaterialize/App.stats）按需传 250。
     docMaterializeMs: 0,
     logUpdateFailure: null,
     flushHandler: null,
@@ -612,8 +607,6 @@ export function createAppHarness(editor: EditorMock): AppHarness {
     updateAdapter: null as unknown as FakeUpdater,
   }
   context.services = harnessServices(context)
-  // The adapter reads the context's single-slot check plan, so it is built
-  // only after `context` is addressable.
   context.updateAdapter = createFakeUpdateAdapter(context)
   installEditorMock(context)
   installEnginePendingLookup()

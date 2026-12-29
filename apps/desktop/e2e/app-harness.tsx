@@ -1,7 +1,3 @@
-// Full-App e2e harness: mounts the real desktop <App> in a plain browser page
-// with an in-memory DesktopServices double. No Tauri IPC, no happy-dom stand-in:
-// a real Chromium user journey (open → edit → save, conflict diff, snapshot
-// restore, media lightbox, ARIA invariants) runs against the shipped shell.
 import { createRoot } from "react-dom/client"
 import App from "../src/App"
 import type {
@@ -44,11 +40,8 @@ const SNAPSHOT_FILE = "1700000000001.md"
 const SNAPSHOT_MTIME_MS = 1700000000001
 const SNAPSHOT_BYTES = 2048
 const SNAPSHOT_TEXT = "# Roadmap\n\nRestored snapshot milestone.\n"
-// 60s keeps autosave out of the way; every spec saves explicitly.
 const AUTOSAVE_MS = 60_000
-// 0 disables the fallback disk poll; native events are not available here.
 const WATCH_MS = 0
-// 0 materializes synchronously so a save never reads a stale buffer.
 const DOC_MATERIALIZE_MS = 0
 
 interface SavedEntry {
@@ -70,6 +63,7 @@ export interface RecordedLinkPrompt {
 export interface AppTestHandle {
   readDisk(path: string): string | null
   setDiskExternal(path: string, contents: string): void
+  notifyWorkspaceChange(): void
   savedHistory(): readonly SavedEntry[]
   runMenuCommand(id: string): void
   errors(): readonly string[]
@@ -90,14 +84,9 @@ const params = new URLSearchParams(location.search)
 const isWindowsNestedScenario = params.get("scenario") === "windows-nested"
 const isColumnWidthScenario = params.get("scenario") === "column-width"
 setLocale("en")
-// `?theme=dark` must seed the persisted setting, not just the document attribute:
-// the shell resolves `theme: "system"` back to light, which would silently drop
-// dark mode before the first paint.
 const initialTheme: UserSettings["theme"] = params.get("theme") === "dark" ? "dark" : "light"
 document.documentElement.dataset.theme = initialTheme
 
-// Provide Tauri's `convertFileSrc` bridge in plain browser E2E runs so `omdasset`
-// token URLs route through an HTTP endpoint Playwright `page.route` can intercept.
 const tauriWindow = window as unknown as {
   __TAURI_INTERNALS__?: {
     convertFileSrc: (filePath: string, protocol?: string) => string
@@ -205,13 +194,10 @@ const snapshotsByPath = new Map<string, SeededSnapshot[]>([
     contents: SNAPSHOT_TEXT,
   }]],
 ])
-// Mutable in-memory host state: the app reads and writes it like the Tauri shard.
 const memory: { session: SavedSessionState | null; settings: UserSettings } = {
   session: null,
   settings: { ...DEFAULT_SETTINGS, theme: initialTheme },
 }
-// Effects register these once; the test handle drives them deterministically, so
-// a menu item behaves the same on macOS and Linux (no accelerator guessing).
 const listeners: { menu: ((id: string) => void) | null; workspace: ((paths: string[]) => void) | null } = {
   menu: null,
   workspace: null,
@@ -250,18 +236,16 @@ function searchNotes(root: string, query: string, caseSensitive = false): Search
 const services: DesktopServices = {
   getSessionState: async () => (isWindowsNestedScenario
     ? {
-        folder: WIN_WORKSPACE,
-        openPaths: [WIN_CHAPTER_VERBATIM],
-        activePath: WIN_CHAPTER_VERBATIM,
-      }
+      folder: WIN_WORKSPACE,
+      openPaths: [WIN_CHAPTER_VERBATIM],
+      activePath: WIN_CHAPTER_VERBATIM,
+    }
     : {
-        folder: WORKSPACE,
-        openPaths: [WELCOME_PATH],
-        activePath: WELCOME_PATH,
-      }),
+      folder: WORKSPACE,
+      openPaths: [WELCOME_PATH],
+      activePath: WELCOME_PATH,
+    }),
   saveSessionState: async state => { memory.session = state },
-  // No `sidebarVisible` field exists: the shell reads its open/closed flag from
-  // localStorage (default open), so DEFAULT_SETTINGS is the whole contract.
   getSettings: async () => ({ ...memory.settings }),
   saveSettings: async next => {
     memory.settings = next
@@ -359,7 +343,6 @@ const services: DesktopServices = {
   pickSavePath: async () => (isWindowsNestedScenario ? WIN_SAVE_PATH : COPY_PATH),
   confirmDiscard: () => true,
   confirmClose: () => true,
-  confirmExternalChange: () => false,
   appVersion: async () => "0.1.5",
   appBuildDate: async () => "2026-11-24",
   openExternal: async () => undefined,
@@ -409,6 +392,7 @@ const services: DesktopServices = {
 window.__omdAppTest = {
   readDisk: path => disk.disk(path).contents(),
   setDiskExternal: (path, contents) => { disk.disk(path).set(contents) },
+  notifyWorkspaceChange: () => { listeners.workspace?.() },
   savedHistory: () => savedHistory,
   runMenuCommand: id => { listeners.menu?.(id) },
   errors: () => errors,

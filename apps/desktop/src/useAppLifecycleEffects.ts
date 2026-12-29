@@ -1,11 +1,3 @@
-/**
- * App-lifecycle effects: the one-shot startup sequence, the automatic-update
- * coordinator, the debounced session shard write, and the quit-time flush.
- *
- * They share one trait — each is a once-per-mount subscription whose callbacks
- * must read current state rather than capture it — so they live together here
- * and receive the shell's accessors once.
- */
 import { useEffect, useMemo, useRef } from "react"
 import { loadInitialSettings, restoreDrafts, restoreSavedSession, type AppSessionInitHost } from "./appSessionInit"
 import { dirtyRecoveryKeysFor, installSessionFlush } from "./appSessionFlush"
@@ -46,7 +38,6 @@ import type { AppTheme } from "./theme"
 import type { UserSettings } from "./settings"
 import type { AutoPairOptions, MarkdownSyntaxOptions } from "@omd/engine"
 
-/** Session writes are debounced to one per quiet second. */
 export const SESSION_SAVE_DEBOUNCE_MS = 1000
 const SAVE_BLOCKED_TAB_TIMEOUT_MS = 15_000
 
@@ -107,11 +98,10 @@ export interface AppLifecycleHost {
   readonly applyEditorSettings?: (update: EditorSettingsUpdate) => void
   readonly applyTabSize?: (tabSize: number) => void
   readonly adoptRecovery: (draft: RecoveryDraft) => number | null
+  readonly markRestartConflict?: AppSessionInitHost["markRestartConflict"]
   readonly saveTab?: (tabId: number) => Promise<void>
   readonly isOpening: () => boolean
-  /** Re-arms controllers a previous StrictMode cleanup disposed. */
   readonly resetDisposed: () => void
-  /** Tears down everything else this mount owns (autosave, outline, open). */
   readonly dispose: () => void
 }
 
@@ -126,8 +116,6 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
   }
   const localeInitRef = useRef(false)
   const sessionSaveTimerRef = useRef<number | null>(null)
-  // The debounced save may still be in Rust; quit waits for it so it cannot
-  // land after the final shard write and resurrect a closed window's shard.
   const sessionSaveInFlightRef = useRef<Promise<void> | null>(null)
   const updateCheckTimerRef = useRef<number | null>(null)
 
@@ -163,6 +151,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
           resetTabDocument: (session, contents) => views.resetTabDocument(session, contents),
           ensureDraftTarget: host.tabs.loadDraftTarget,
           adoptRecovery: host.adoptRecovery,
+          markRestartConflict: host.markRestartConflict,
           syncDoc: views.syncDoc,
           ensureTabAssetToken: (tabId, path) => views.ensureTabAssetToken(tabId, path),
           onSettingsLoadFailed: () => { settingsLoadedOk = false },
@@ -194,7 +183,6 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
         const prefetchedSessionPromise = pendingOpenPromise.then(files =>
           files.length === 0 ? (services.getSessionState?.() ?? null) : null,
         )
-        // Guard against unhandled rejection while Promise.all still awaits settings.
         void prefetchedSessionPromise.catch(() => undefined)
         const [initial, pendingOpen] = await Promise.all([
           loadSettings(),
@@ -205,18 +193,12 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
           localeInitRef.current = true
           initLocale(initial.locale, locale => { void services.setMenuLocale?.(locale) })
         }
-        // A launch request supersedes the shard, so nothing is claimed and any
-        // leftover Hot Exit drafts fall through to the crash-recovery prompt.
         let claimedRecoveryKeys: ReadonlySet<string> = new Set()
         if (pendingOpen.length > 0) {
           for (const path of pendingOpen) await host.openExternalRef.current(path)
         } else {
-          // Session shards are per-window (get_session_state resolves the
-          // calling webview), so EVERY window consults its own shard here.
           claimedRecoveryKeys = await restoreSavedSession(sessionInit, prefetchedSessionPromise)
         }
-        // Draft recovery is app-global and main-gated: every unclaimed record is
-        // offered after the shard/open requests have settled.
         if (isMainWindow()) await restoreDrafts(sessionInit, claimedRecoveryKeys)
       })()
     }
@@ -228,9 +210,6 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
     }
   }, [])
 
-  // Automatic updates (spec §10): one coordinator per mounted app, one startup
-  // check. Creating it in the effect also survives StrictMode's double-invoke:
-  // each pass builds a fresh coordinator instead of reusing a disposed one.
   useEffect(() => {
     const coordinator = createUpdateCoordinator({
       updater: host.updateAdapter,
@@ -315,9 +294,6 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
   const tabs = store.getWorkspace().tabs
   useEffect(() => {
     views.ensureViews()
-    // `ensureViews` materializes every newly mounted tab (new tab, open path,
-    // restore). Activation is not the only way the live set grows, so the
-    // budget has to be enforced here as well as in `activateTab`.
     host.tabs.evictOverBudget()
   }, [tabs])
 
@@ -332,9 +308,6 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
       const state = extractSessionState(current, dirtyKeys.size > 0 ? dirtyKeys : undefined)
       const save = services.saveSessionState?.(state) ?? Promise.resolve()
       sessionSaveInFlightRef.current = save
-      // Local catch: a failed save is absorbed here so the in-flight promise
-      // cannot become an unhandled rejection (the flush side has its own guard),
-      // but it is still logged once rather than disappearing.
       void save.catch(error => {
         getGlobalLogger().warn(
           "session",
@@ -347,8 +320,6 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
     }
   }, [folder, tabs, activeId, services])
 
-  // Quit-time flush: materialize, write every dirty recovery, then the shard
-  // and ack. Rust's CloseRequested/ExitRequested depend on that order.
   useEffect(() => installSessionFlush({
     services,
     getWorkspace: () => store.getWorkspace(),
@@ -373,8 +344,6 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
       const coordinator = updateCoordinatorRef.current
       if (!coordinator) return
       void coordinator.download().catch(error => {
-        // A check-only download routes to the Release page before any download;
-        // that rejection is not published through update state.
         if (mountedRef.current) {
           services.reportError(errorMessage(localeT("update.releaseOpenFailed"), error))
         }

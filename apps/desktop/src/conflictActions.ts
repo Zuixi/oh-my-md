@@ -11,6 +11,7 @@ import type { ConflictActionId } from "./documentSaveCoordinator"
 import type { DiskDivergence, DocumentSaveState } from "./documentSaveState"
 import type { DesktopServices } from "./desktopServices"
 import type { SaveMode } from "./documentSaveRunner"
+import type { ReconcileIntent, ReconcileOutcome } from "./externalSync"
 import type { SaveTrigger } from "./normalizationCoordinator"
 import { sessionPath, sessionVersion, type EditorSession } from "./session"
 
@@ -21,7 +22,6 @@ export function diskSnapshotFromDivergence(
 ): ExistingDiskSnapshot | null {
   switch (divergence.kind) {
     case "contentConflict":
-    case "externalChanged":
     case "createdAtMissingTarget":
       return divergence.disk
     default:
@@ -46,6 +46,7 @@ export interface ConflictActionDeps {
   ) => Promise<void>
   readonly saveCopy: (tabId: number) => Promise<void>
   readonly resetFromSnapshot: (tabId: number, snapshot: ExistingDiskSnapshot) => boolean | void
+  readonly reconcile: (tabId: number, disk: ExistingDiskSnapshot, intent: ReconcileIntent) => ReconcileOutcome
   readonly setDivergence: (
     tabId: number,
     divergence: Exclude<DiskDivergence, { kind: "none" }>,
@@ -54,7 +55,6 @@ export interface ConflictActionDeps {
   readonly clearSaveFailed: (tabId: number) => void
   readonly openDiff: (tabId: number) => void
   readonly closeTab: (tabId: number) => void
-  readonly reportStatus: (message: string) => void
   readonly clearRecoveryForTab: (tabId: number) => void
 }
 
@@ -90,7 +90,6 @@ export function makeConflictActions(
       if (!session) return
       const path = sessionPath(session)
       if (!path) return
-      if (deps.isDirty(tabId) && !deps.services.confirmDiscard()) return
 
       const snapshot = await readExistingSnapshot(deps.services, path)
       if (!sameDocument(deps, tabId, session)) return
@@ -102,10 +101,9 @@ export function makeConflictActions(
         })
         return
       }
-      if (deps.resetFromSnapshot(tabId, snapshot) === false) return
-      logConflictAction(deps, tabId, "reloadDisk", "applied")
-      deps.clearDivergence(tabId)
-      deps.clearRecoveryForTab(tabId)
+      const priorKind = deps.getSaveState(tabId).divergence.kind
+      if (deps.reconcile(tabId, snapshot, "takeDisk") !== "applied") return
+      logConflictAction(deps, tabId, "reloadDisk", "applied", priorKind)
     },
 
     async overwriteDisk(tabId) {
@@ -132,12 +130,6 @@ export function makeConflictActions(
             localSnapshot: deps.getContents(tabId),
             disk: live,
           })
-        } else if (divergence.kind === "externalChanged") {
-          deps.setDivergence(tabId, {
-            kind: "contentConflict",
-            localSnapshot: deps.getContents(tabId),
-            disk: live,
-          })
         }
       }
 
@@ -145,17 +137,6 @@ export function makeConflictActions(
       return deps.saveFile(tabId, "explicit", {
         kind: "overwrite",
         expected: { kind: "existing", version: expectedVersion },
-      })
-    },
-
-    keepCurrent(tabId) {
-      const divergence = deps.getSaveState(tabId).divergence
-      if (divergence.kind !== "externalChanged") return
-      logConflictAction(deps, tabId, "keepCurrent", "applied")
-      deps.setDivergence(tabId, {
-        kind: "contentConflict",
-        localSnapshot: deps.getContents(tabId),
-        disk: divergence.disk,
       })
     },
 
@@ -222,10 +203,12 @@ function logConflictAction(
   tabId: number,
   action: ConflictActionId,
   phase: "requested" | "confirmed" | "applied",
+  kindOverride?: DiskDivergence["kind"],
 ): void {
   const tab = deps.getSession(tabId)
   if (!tab) return
-  getGlobalLogger().info("conflict", `action=${action} phase=${phase} tab=${tabId} document=${tab.documentId} kind=${deps.getSaveState(tabId).divergence.kind} ${pathField(sessionPath(tab) ?? "")}`)
+  const kind = kindOverride ?? deps.getSaveState(tabId).divergence.kind
+  getGlobalLogger().info("conflict", `action=${action} phase=${phase} tab=${tabId} document=${tab.documentId} kind=${kind} ${pathField(sessionPath(tab) ?? "")}`)
 }
 
 export type SaveFailedCallback = (

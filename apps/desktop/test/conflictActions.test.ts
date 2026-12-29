@@ -3,7 +3,6 @@ import {
   canOpenDiff,
   diskSnapshotFromDivergence,
   makeConflictActions,
-  SAVE_COPY_SAME_PATH_MESSAGE,
   type ConflictActionDeps,
 } from "../src/conflictActions"
 import { initialSaveState } from "../src/documentSaveState"
@@ -48,12 +47,12 @@ function makeDeps(overrides: Partial<ConflictActionDeps> = {}): ConflictActionDe
     saveFile: vi.fn(async () => undefined),
     saveCopy: vi.fn(async () => undefined),
     resetFromSnapshot: vi.fn(),
+    reconcile: vi.fn(() => "applied" as const),
     setDivergence: vi.fn(),
     clearDivergence: vi.fn(),
     clearSaveFailed: vi.fn(),
     openDiff: vi.fn(),
     closeTab: vi.fn(),
-    reportStatus: vi.fn(),
     clearRecoveryForTab: vi.fn(),
     ...overrides,
   }
@@ -68,7 +67,6 @@ describe("diskSnapshotFromDivergence", () => {
     }
     expect(diskSnapshotFromDivergence({ kind: "contentConflict", localSnapshot: "mine", disk }))
       .toEqual(disk)
-    expect(diskSnapshotFromDivergence({ kind: "externalChanged", disk })).toEqual(disk)
     expect(diskSnapshotFromDivergence({ kind: "pathChanged", localSnapshot: "mine" })).toBeNull()
     expect(canOpenDiff({ kind: "pathChanged", localSnapshot: "mine" })).toBe(false)
   })
@@ -83,61 +81,29 @@ describe("makeConflictActions", () => {
     expect(deps.saveFile).not.toHaveBeenCalled()
   })
 
-  it("keepCurrent promotes externalChanged to contentConflict", () => {
-    const disk = {
-      requestedPath: "/notes/a.md",
-      contents: "theirs",
-      version: versionFor("/notes/a.md", "theirs"),
-    }
-    const setDivergence = vi.fn()
-    const deps = makeDeps({
-      isDirty: () => false,
-      getContents: () => "saved",
-      getSaveState: () => ({
-        ...initialSaveState(),
-        divergence: { kind: "externalChanged", disk },
-      }),
-      setDivergence,
-    })
-    makeConflictActions(deps).keepCurrent(1)
-    expect(setDivergence).toHaveBeenCalledWith(1, {
-      kind: "contentConflict",
-      localSnapshot: "saved",
-      disk,
-    })
-  })
-
-  it("reloadDisk asks before discarding dirty edits", async () => {
-    const logger = useSpyLogger()
-    const confirmDiscard = vi.fn(() => false)
-    const deps = makeDeps({
-      services: {
-        ...makeDeps().services,
-        confirmDiscard,
-        readDocument: vi.fn(),
-      },
-    })
+  it("reloadDisk takes the disk text through reconcile without a confirm dialog", async () => {
+    const deps = makeDeps()
     await makeConflictActions(deps).reloadDisk(1)
-    expect(confirmDiscard).toHaveBeenCalled()
+    expect(deps.services.confirmDiscard).not.toHaveBeenCalled()
+    expect(deps.reconcile).toHaveBeenCalledWith(1, expect.objectContaining({ contents: "theirs" }), "takeDisk")
     expect(deps.resetFromSnapshot).not.toHaveBeenCalled()
-    expect(logger.info).not.toHaveBeenCalled()
   })
 
-  it("records confirmed reload after the disk read, without logging document text", async () => {
+  it("records confirmed reload with the prior divergence kind, without logging document text", async () => {
     const logger = useSpyLogger()
     const deps = makeDeps()
     await makeConflictActions(deps).reloadDisk(1)
     expect(logger.info).toHaveBeenCalledWith("conflict", expect.stringContaining("action=reloadDisk phase=applied"))
+    expect(logger.info).toHaveBeenCalledWith("conflict", expect.stringContaining("kind=contentConflict"))
     expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain("theirs")
     expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain("mine")
   })
 
-  it("does not claim a reload succeeded when the reset is rejected", async () => {
+  it("does not claim a reload succeeded when reconcile did not apply it", async () => {
     const logger = useSpyLogger()
-    const deps = makeDeps({ resetFromSnapshot: vi.fn(() => false) })
+    const deps = makeDeps({ reconcile: vi.fn(() => "deferred" as const) })
     await makeConflictActions(deps).reloadDisk(1)
     expect(logger.info).not.toHaveBeenCalled()
-    expect(deps.clearRecoveryForTab).not.toHaveBeenCalled()
   })
 
   it("ignores a disk response for a document replaced while the action was pending", async () => {
@@ -152,7 +118,7 @@ describe("makeConflictActions", () => {
       }) },
     })
     await makeConflictActions(deps).reloadDisk(1)
-    expect(deps.resetFromSnapshot).not.toHaveBeenCalled()
+    expect(deps.reconcile).not.toHaveBeenCalled()
     expect(logger.info).not.toHaveBeenCalled()
   })
 
@@ -185,15 +151,10 @@ describe("makeConflictActions", () => {
     expect(deps.saveFile).toHaveBeenCalledWith(1, "explicit")
   })
 
-  it("reports when save copy targets the original resolved path", async () => {
-    const reportStatus = vi.fn()
-    const deps = makeDeps({
-      reportStatus,
-      saveCopy: vi.fn(async () => {
-        reportStatus(SAVE_COPY_SAME_PATH_MESSAGE)
-      }),
-    })
+  it("saveCopy delegates to the injected saveCopy callback", async () => {
+    const saveCopy = vi.fn(async () => undefined)
+    const deps = makeDeps({ saveCopy })
     await makeConflictActions(deps).saveCopy(1)
-    expect(reportStatus).toHaveBeenCalledWith(SAVE_COPY_SAME_PATH_MESSAGE)
+    expect(saveCopy).toHaveBeenCalledWith(1)
   })
 })

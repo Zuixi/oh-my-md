@@ -27,6 +27,7 @@ function fixture() {
     getContents: () => "baseline",
     getSaveStates: () => states,
     setSaveStates: next => { states = next },
+    reconcile: () => undefined,
     readDocumentVersion, readDocument, logReadFailed, logReadRecovered,
   }, unreadable)
   const poll = buildPoll()

@@ -13,7 +13,7 @@ import {
 } from "./fileTreeState"
 import { fileNamesAreCaseInsensitive } from "./platform"
 import { clearRecoveryRecord } from "./recoveryCleanup"
-import type { RecoveryWriter } from "./recoveryWriter"
+import { recoveryDraftFor, type RecoveryWriter } from "./recoveryWriter"
 import {
   isDuplicateNameError, suggestEntryName, type EntryKind,
 } from "./entryName"
@@ -57,9 +57,6 @@ export interface FileTreeHost {
   setPendingFocus(): void
   openPath(path: string, inNewTab?: boolean): Promise<void>
   readonly refreshTabImages?: (tabId: number) => void
-  /** 跨渲染可变协调状态（App refs）：错误签名去重、轮询 in-flight、
-   * 在途列举目录。工厂每渲染重建，这些状态必须住在宿主 refs 里，
-   * 否则重渲染即重置，去重与并发防护全部失效。 */
   readonly treeErrorSignatures: Map<string, string>
   readonly treePollInFlight: { current: boolean }
   readonly pendingListDirs: Set<string>
@@ -79,7 +76,6 @@ export interface FileTreeActions {
   readonly deleteTreeEntry: (entry: TreeEntry) => Promise<void>
 }
 
-/** Bounded concurrency for tree directory refreshes and ancestor reveals. */
 const TREE_LIST_CONCURRENCY = 5
 
 async function mapConcurrent<T, R>(
@@ -101,7 +97,6 @@ async function mapConcurrent<T, R>(
   return results
 }
 
-/** Shallow directory listing equality; a mismatch means disk changed. */
 function sameEntries(
   a: readonly TreeEntry[] | undefined,
   b: readonly TreeEntry[],
@@ -118,9 +113,6 @@ function sameEntries(
 export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
   const { services } = host
 
-  /** 列举错误签名经 host refs 保存（路径 → 上次已上报的错误文案）。
-   * 通知语义：状态变化才打扰——同一路径的相同错误只报一次，
-   * 列举成功清除签名，新错误形态仍会上报。 */
   const treeErrorSignatures = host.treeErrorSignatures
   const treePollInFlight = host.treePollInFlight
   const pendingListDirs = host.pendingListDirs
@@ -150,8 +142,6 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
     }
   }
 
-  /** Suggests a collision-free inline-create name; a listing failure falls
-   * back to the base name rather than blocking the draft. */
   async function suggestName(kind: CreateKind, dir: string): Promise<string> {
     const entryKind: EntryKind = kind === "create-file" ? "file" : "folder"
     if (!services.listDir) return suggestEntryName(entryKind, [])
@@ -186,7 +176,6 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
         if (!listing) continue
         if (listing.path !== folder && !next.expanded.has(listing.path)) continue
         clearTreeError(listing.path)
-        // Skip re-rendering the whole tree when a directory is unchanged.
         if (sameEntries(next.childrenByPath[listing.path], listing.entries)) continue
         next = setChildren(next, listing.path, listing.entries)
         changed = true
@@ -205,8 +194,6 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
     pendingListDirs.add(path)
     try {
       const entries = await services.listDir(path)
-      // The user may have collapsed the directory while the listing was in
-      // flight; caching it would only produce a useless model update.
       if (!host.getTreeModel().expanded.has(path)) return
       clearTreeError(path)
       host.commitTree(setChildren(host.getTreeModel(), path, entries))
@@ -217,16 +204,11 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
     }
   }
 
-  /** Expands every ancestor of `path` down from the workspace root so the
-   * opened file is reachable in the tree. Best-effort: a listing failure must
-   * not block an open that already succeeded. */
   async function expandToPath(path: string): Promise<void> {
     const folder = host.getWorkspace().folder
     if (!folder || !services.listDir) return
     const dirs: string[] = []
     let current = parentDir(path)
-    // Separator/prefix-agnostic: the folder can be a native `C:\…` root while
-    // an opened link arrives forward-slashed, or vice versa.
     while (current && !samePath(current, folder) && pathWithinDir(current, folder)) {
       dirs.unshift(current)
       const above = parentDir(current)
@@ -249,7 +231,6 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
       try {
         return { dir, entries: await listDir(dir) }
       } catch {
-        // reveal is best-effort
         return null
       } finally {
         pendingListDirs.delete(dir)
@@ -266,7 +247,6 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
     if (changed) host.commitTree(next)
   }
 
-  /** Duplicate targets keep the draft with an inline error; IO failures toast. */
   function treeCreateError(error: unknown, name: string, fallback: string): TreeEditError {
     return isDuplicateNameError(error)
       ? new TreeEditError("duplicate", host.t("filetree.create.exists", { name }))
@@ -310,7 +290,7 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
     const contents = host.getContents(tabId)
     if (sessionDirty(tab, contents)) {
       const written = await host.recoveryWriter.persistNow(
-        { tabId, key, path: sessionPath(tab), contents },
+        recoveryDraftFor(tab, contents),
         { write: services.writeRecovery, reportError: host.reportUserError },
       )
       if (!written) return
@@ -397,7 +377,6 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
 
   async function renameTreeEntry(entry: TreeEntry, name: string): Promise<string> {
     if (!services.renamePath) throw new Error(host.t("error.renameFailed"))
-    // Same-name submissions are a no-op on disk but still complete the edit.
     if (name === entry.name) return entry.path
     const dir = parentDir(entry.path)
     if (!dir) throw new Error(host.t("error.renameFailed"))
@@ -409,7 +388,6 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
       throw new Error(errorMessage(host.t("error.renameFailed"), error))
     }
     if (!host.isMounted()) return nextPath
-    // 原生操作已成功：目录刷新失败不能再被当作重命名失败供用户重试。
     try {
       if (host.getWorkspace().folder === folder) {
         host.commitTree(renameTreePath(host.getTreeModel(), entry.path, nextPath))
@@ -426,7 +404,6 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
 
   async function deleteTreeEntry(entry: TreeEntry) {
     if (!services.deletePath) return
-    // 脏检查前物化：250ms 窗口内的编辑必须被看见，否则跳过确认删文件丢内容（Spec 05a）。
     host.flushMaterializer()
     const openTab = !entry.is_dir ? findTabByPath(host.getWorkspace(), entry.path) : undefined
     if (
@@ -441,9 +418,6 @@ export function createFileTreeActions(host: FileTreeHost): FileTreeActions {
     if (!confirmDelete(entry.path)) return
     try {
       await services.deletePath(entry.path)
-      // 删除的 await 期间在途 openPath 可能把该文件的 tab 加进来：仅在有在途打开
-      // 时登记作废（无条件登记会吞掉同名重建文件的首个打开），并在删除完成后重新
-      // 查找要关的 tab（confirm 前的快照 openTab 已过期，只保留给脏检查用）。
       if (host.isOpenInFlight(entry.path)) host.invalidateOpen(entry.path)
       host.commitTree(removeTreePath(host.getTreeModel(), entry.path))
       const tabToClose = !entry.is_dir ? findTabByPath(host.getWorkspace(), entry.path) : undefined

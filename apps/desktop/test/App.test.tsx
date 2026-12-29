@@ -74,9 +74,6 @@ function makeAppHarness() {
   return createAppHarness(editor)
 }
 
-// happy-dom's default agent advertises X11, which platform detection reads as
-// linux. Tests that exercise macOS-only behavior (native export commands) must
-// pin the macOS agent explicitly.
 const MACOS_WKWEBVIEW_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
 const DEFAULT_USER_AGENT = window.navigator.userAgent
@@ -95,8 +92,6 @@ function edit(harness: ReturnType<typeof makeAppHarness>, tabId: number, doc: st
   harness.editorForTab(tabId).emit({ doc, docChanged: true, pendingNormalization: null })
 }
 
-/** Lets the recovery write settle: it is an 800ms trailing debounce, and the next
- * edit's draft would otherwise replace the pending one before it fires. */
 async function editAndSettle(
   harness: ReturnType<typeof makeAppHarness>,
   tabId: number,
@@ -249,8 +244,6 @@ describe("App normalization wiring", () => {
     expect(screen.getByRole("button", { name: "Save normalization" })).toBeTruthy()
     read.resolve({ path: null, contents: "restored draft" })
     await act(async () => { await read.promise })
-    // The active tab is no longer pristine, so the draft must NOT hijack it:
-    // it mounts in a new tab, leaving the pending projection bound to tab 1.
     expect(screen.queryByRole("button", { name: "Save normalization" })).toBeNull()
     harness.activateTab(1)
     expect(screen.getByRole("button", { name: "Save normalization" })).toBeTruthy()
@@ -292,7 +285,6 @@ describe("App normalization wiring", () => {
 
     await harness.requestOpen("/notes/new.md", "1. a\n3. b")
 
-    // Scoped to the top bar breadcrumb: an untitled tab button carries the same text.
     expectPathShown("unnamed")
     harness.editorForTab(1).emit({
       doc: "still editable",
@@ -354,6 +346,7 @@ describe("App normalization autosave and accept/reject", () => {
         expect.any(String),
         "/notes/a.md",
         "1. a\n2. b",
+        expect.any(String),
       )
     } finally {
       vi.useRealTimers()
@@ -530,8 +523,6 @@ describe("App document session", () => {
 
   it("reports a failing recovery write once per tab and keeps editing", async () => {
     const harness = makeAppHarness()
-    // One record for the outage: a broken recovery directory used to write a
-    // line per document change, which turned a diagnosis into a flood.
     const logged = vi.mocked(useSpyLogger().error)
     vi.mocked(harness.services.writeRecovery).mockRejectedValue(new Error("disk full"))
     harness.renderApp()
@@ -543,7 +534,6 @@ describe("App document session", () => {
     expect(harness.services.reportError).toHaveBeenCalledOnce()
     expect(harness.services.reportError).toHaveBeenCalledWith(`${t("error.recoveryWriteFailed")}: disk full`)
     expect(logged).toHaveBeenCalledOnce()
-    // Word count is debounced off the per-keystroke path; wait out the window.
     await waitFor(() => { expect(screen.getByText("3 words · 13 chars")).toBeTruthy() })
     expectPathShown("unnamed", { dirty: true })
   })
@@ -873,21 +863,6 @@ describe("App product shell", () => {
     expect(document.documentElement.dataset.theme).toBe("dark")
   })
 
-  it("shows a clean external update without reloading automatically", async () => {
-    const harness = makeAppHarness()
-    harness.renderApp()
-    await harness.openFileTab("/notes/doc.md", "saved")
-    harness.disk("/notes/doc.md").set("external")
-
-    await harness.runWatcher()
-
-    const banner = screen.getByRole("status", { name: "Save conflict" })
-    expect(banner.textContent).toContain("updated on disk")
-    expect(screen.getByRole("button", { name: "Keep current" })).toBeTruthy()
-    expect(harness.editorForTab(1).getOptions().doc).toBe("saved")
-    expect(editor.reset).toHaveBeenCalledOnce()
-  })
-
   it("searches the opened folder and opens a hit in a new tab", async () => {
     const harness = makeAppHarness()
     harness.services.pickFolder = vi.fn(async () => "/notes")
@@ -956,11 +931,9 @@ describe("App product shell", () => {
     fireEvent.keyDown(window, { key: "f", metaKey: true })
     fireEvent.change(screen.getByLabelText("Find"), { target: { value: "line 50009" } })
 
-    // Safe mode counts asynchronously via startSearchCount (never collectMatches or toString).
     expect(spy).not.toHaveBeenCalled()
     await waitFor(() => { expect(document.querySelector(".find-replace-status")?.textContent).toBe("1 matches") })
 
-    // 点击 Next 使用 currentDocumentSearch 树游标定位，绝不调用 collectMatches 或 doc.toString()。
     fireEvent.keyDown(screen.getByLabelText("Find"), { key: "Enter" })
     expect(spy).not.toHaveBeenCalled()
     expect(toStringSpy).not.toHaveBeenCalled()
@@ -984,8 +957,6 @@ describe("App product shell", () => {
     fireEvent.keyDown(window, { key: "f", metaKey: true })
     fireEvent.change(screen.getByLabelText("Find"), { target: { value: "foo" } })
 
-    // 查询刚输入时 activeIndex 复位为 -1（尚未跳转），计数显示 "0 of 2"：
-    // total=2 证明全文扫描照常运行。
     await waitFor(() => {
       expect(document.querySelector(".find-replace-status")?.textContent).toBe("0 of 2")
     })

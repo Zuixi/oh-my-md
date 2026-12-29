@@ -45,12 +45,11 @@ describe("deferred doc materialization", () => {
       for (const text of ["a", "b", "c"]) {
         handle.emit({ doc: text, docChanged: true, pendingNormalization: null })
       }
-      // 物化 250ms + 恢复防抖 800ms 内：零写盘
       expect(harness.services.writeRecovery).not.toHaveBeenCalled()
       await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
       expect(harness.services.writeRecovery).toHaveBeenCalledTimes(1)
       expect(harness.services.writeRecovery).toHaveBeenCalledWith(
-        expect.anything(), "/a.md", expect.stringContaining("c"),
+        expect.anything(), "/a.md", expect.stringContaining("c"), expect.any(String),
       )
     } finally {
       vi.useRealTimers()
@@ -63,7 +62,6 @@ describe("deferred doc materialization", () => {
     await harness.openFileTab("/a.md", "hello")
     const handle = harness.editorForTab(1)
     handle.emit({ doc: "world", docChanged: true, pendingNormalization: null })
-    // 防抖窗口内直接 ⌘S：flush 必须让落盘内容为最新
     await harness.saveActive()
     expect(harness.disk("/a.md").contents()).toBe("world")
   })
@@ -72,7 +70,6 @@ describe("deferred doc materialization", () => {
     const harness = createAppHarness(editor)
     harness.renderApp()
     await harness.openFileTab("/a.md", "hello")
-    // openFileTab 会经 editor.reset 重新绑定一个新的 options 对象，取最新的那个
     const opts = editor.reset.mock.calls[editor.reset.mock.calls.length - 1][1] as CreateEditorOptions
     const seen: object[] = []
     const original = opts.onDocumentUpdate
@@ -96,7 +93,7 @@ describe("deferred doc materialization", () => {
       handle.emit({ doc: "strict", docChanged: true, pendingNormalization: null })
       await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
       expect(harness.services.writeRecovery).toHaveBeenCalledWith(
-        expect.anything(), "/a.md", expect.stringContaining("strict"),
+        expect.anything(), "/a.md", expect.stringContaining("strict"), expect.any(String),
       )
     } finally {
       vi.useRealTimers()

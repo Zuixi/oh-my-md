@@ -48,8 +48,6 @@ async function openTwoFilesAndCloseOne(harness: ReturnType<typeof createAppHarne
   harness.seedFile("/notes/b.md", "b")
   await harness.openFileTab("/notes/a.md", "a")
   await harness.openInNewTab("/notes/b.md", "b")
-  // Close tab 2 (b.md) well inside the 1s debounce window, then quit —
-  // the exact sequence that used to restore a stale 10-file-style snapshot.
   harness.requestCloseTab(2)
   await waitFor(() => expectPathShown("/notes/a.md"))
 }
@@ -94,8 +92,6 @@ describe("App quit-time session flush", () => {
       const saves = vi.mocked(harness.services.saveSessionState!)
       const savesAfterFlush = saves.mock.calls.length
 
-      // The stale 1s debounce timer must be gone — quitting on it is how
-      // session.json kept pre-close snapshots.
       await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
       expect(saves.mock.calls.length).toBe(savesAfterFlush)
     } finally {
@@ -129,8 +125,8 @@ describe("App quit-time session flush", () => {
     await act(async () => { await harness.triggerSessionFlush() })
 
     const write = vi.mocked(harness.services.writeRecovery!)
-    expect(write).toHaveBeenCalledWith(expect.anything(), "/notes/a.md", expect.stringContaining("edited-a"))
-    expect(write).toHaveBeenCalledWith(expect.anything(), "/notes/b.md", expect.stringContaining("edited-b"))
+    expect(write).toHaveBeenCalledWith(expect.anything(), "/notes/a.md", expect.stringContaining("edited-a"), expect.any(String))
+    expect(write).toHaveBeenCalledWith(expect.anything(), "/notes/b.md", expect.stringContaining("edited-b"), expect.any(String))
     expect(harness.services.sessionFlushAck).toHaveBeenCalledTimes(1)
   })
 })

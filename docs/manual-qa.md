@@ -335,27 +335,36 @@ Live Preview 打开含跳号有序列表（如 `1.` / `3.` / `7.`）时会改写
 
 ## Conflict-safe guarded save
 
-外部修改、删除、symlink、权限与多标签冲突需 `pnpm dev` + 真实 macOS 文件系统目视；VoiceOver / IME 未跑则标 **NOT RUN**。
+External edits, deletes, symlinks, permissions, and multi-tab conflicts need `pnpm dev` and a real file system. Mark VoiceOver / IME items **NOT RUN** when they were not exercised.
 
-- [ ] 打开文件，在外部编辑器修改后保存，oh-my-md 不覆盖外部内容
-- [ ] 在 temp 写入阶段模拟第二次外部改动，确认出现 conflict
-- [ ] Autosave conflict 后继续输入，内容与 recovery 保留
-- [ ] Compare 显示 current/disk 正确 hunk，点击可跳转
-- [ ] Overwrite 前再次外部修改，确认出现新 conflict
-- [ ] Reload 取消不改变内容；确认后加载点击时最新版本
-- [ ] Save copy 写出当前内容，原标签 path/conflict 不变
-- [ ] Save copy 选回原文件本身：必须拒绝并提示 Choose a different file for the copy；Windows（`\\?\…` 规范化形式与对话框原生形式）和 macOS/Linux（经 symlink 打开）都要验证，原文件不变
-- [ ] 外部删除 dirty 文件，验证 recreate / save copy / close and discard 三条路径
-- [ ] 外部删除后同名文件重新出现，recreate 不覆盖新文件
-- [ ] 修改 symlink 目标后保存，两个目标都不被误写
-- [ ] Finder tags 与 permission bits 保存前后保持 — **NOT RUN**（需 macOS + Finder tags）
-- [ ] 两标签同时保存，完成顺序不影响 active tab
-- [ ] Conflict 时 Cmd+S 聚焦 banner，不覆盖
-- [ ] 键盘与 VoiceOver 可操作 banner 和 diff panel — **NOT RUN**（需 GUI + VoiceOver）
-- [ ] 中文路径、中文正文与 IME 编辑后保存正常 — **NOT RUN**（需 Tauri + IME）
-- [ ] PathChanged 仅重开旧 resolved file，dirty 取消后内容不变
-- [ ] Save As missing 目标竞态出现 symlink 时只允许换路径/取消
-- [ ] PermissionDenied 可 Retry、Save copy 和 Reveal in File Manager
+- [ ] Open a file, change it in an external editor, and save there: oh-my-md never overwrites the external text
+- [ ] Clean tab + external save: the text updates in place without a banner, caret and scroll stay put, and the status bar shows "Merged external changes"
+- [ ] Type in paragraph A while an agent or external editor changes paragraph B: both edits end up in the editor, no banner, and the next autosave writes both
+- [ ] After a merge, `Ctrl+Z` / `Cmd+Z` undoes only your own last edit; the external change stays
+- [ ] After a merge, the status bar shows one entry for the tab ("Merged external changes", "Kept your saved text the external write left out" or "Loaded disk contents"); clicking it opens the diff of what the merge changed, and the entry disappears once the tab is saved or closed
+- [ ] Ordered list written externally with "wrong" numbering (`1.` `1.` `2.`) stays exactly as written after the merge; the tab stays clean
+- [ ] Stale whole-file write (an external editor saves an old buffer that lacks your autosaved paragraph): your paragraph stays, and the next autosave restores it on disk
+- [ ] External change to the same line you are editing: banner "The file changed on disk while you were editing", editor text unchanged, autosave paused
+- [ ] Simulate a second external change during the temp-write phase: a conflict appears or the change merges, never a silent overwrite
+- [ ] Keep typing after an autosave conflict: contents and recovery draft are kept
+- [ ] Compare shows the correct current/disk hunks and clicking jumps to the line
+- [ ] Change the file externally again before Overwrite: a new conflict appears
+- [ ] Reload from disk applies the latest disk version with no confirm dialog; one `Ctrl+Z` / `Cmd+Z` brings the local text back
+- [ ] Every observed external version appears in Version History
+- [ ] Quit with an unsaved draft, change the file externally, relaunch: the draft comes back with the conflict banner instead of a silent clean baseline
+- [ ] Save copy writes the current contents; the original tab's path and conflict stay unchanged
+- [ ] Save copy onto the original file itself is refused with "Choose a different file for the copy"; verify Windows (`\\?\…` normalized and native dialog forms) and macOS/Linux (opened through a symlink), and the original file is unchanged
+- [ ] Delete a dirty file externally and verify the recreate / save copy / close and discard paths
+- [ ] After an external delete, a file with the same name reappears: recreate does not overwrite it
+- [ ] Retarget a symlink and save: neither target is written by mistake
+- [ ] Finder tags and permission bits survive a save — **NOT RUN** (needs macOS + Finder tags)
+- [ ] Save two tabs at once: completion order does not affect the active tab
+- [ ] `Cmd+S` during a conflict focuses the banner and does not overwrite
+- [ ] Banner and diff panel are operable by keyboard and VoiceOver — **NOT RUN** (needs GUI + VoiceOver)
+- [ ] Chinese paths, Chinese text, and IME editing save correctly; an external change during IME composition is applied only after composition ends — **NOT RUN** (needs Tauri + IME)
+- [ ] PathChanged reopens only the old resolved file; cancelling on a dirty tab keeps the contents
+- [ ] When a symlink appears at a missing Save As target mid-race, only choosing another path or cancelling is allowed
+- [ ] PermissionDenied offers Retry, Save copy, and Reveal in File Manager
 
 ## P0 平台地基回归（macOS）
 

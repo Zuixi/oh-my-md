@@ -8,7 +8,6 @@ import {
   conflictBannerModel,
   createTabSaveEnqueuer,
   divergenceFromSaveResult,
-  divergenceFromSnapshot,
   expectedVersionFor,
   isCurrentSaveTarget,
   topBanner,
@@ -99,12 +98,6 @@ describe("documentSaveCoordinator", () => {
       .toEqual(pathChanged)
     expect(divergenceFromSaveResult({ status: "unexpectedSymlinkConflict", requestedPath: "/notes/a.md" }, "mine"))
       .toEqual(unexpectedSymlink)
-  })
-
-  it("chooses divergence by local dirty state", () => {
-    expect(divergenceFromSnapshot(disk, false, "body")).toEqual({ kind: "externalChanged", disk })
-    expect(divergenceFromSnapshot(disk, true, "mine"))
-      .toEqual({ kind: "contentConflict", localSnapshot: "mine", disk })
   })
 
   it("announces one banner by priority", () => {

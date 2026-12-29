@@ -27,15 +27,10 @@ const BASELINE = "disk baseline"
 
 interface FakeEditor {
   readonly view: EditorView
-  /** Swaps the doc object the way CM does on a doc-changing transaction. */
   readonly edit: (next: string) => void
-  /** Flatten calls on state.doc — proxy for "the rope was re-materialized". */
   readonly flattenCalls: () => number
 }
 
-/** CM Text 语义的保真替身：doc 对象在创建时冻结其内容，文档变更换引用
- * （Text.replace 恒新建节点），选区类更新不动 —— documentSaveRunner 依此
- * 判定保存期间是否落过编辑。flatten 计数用于断言没有发生多余的 rope 展平。 */
 function fakeEditor(initial: string, onEdit?: (next: string) => void): FakeEditor {
   const state: { doc: { toString(): string } } = {
     doc: { toString: () => initial },
@@ -65,19 +60,25 @@ interface RunnerFixture {
   readonly editor: FakeEditor
   readonly syncDoc: ReturnType<typeof vi.fn>
   readonly workspace: () => Workspace
-  /** Gate the in-flight saveDocument call; resolves when the test lets it finish. */
   readonly pauseSave: () => { readonly finish: () => Promise<void> }
   readonly tab: () => EditorSession
   readonly clearRecovery: ReturnType<typeof vi.fn>
   readonly cancelPendingRecovery: ReturnType<typeof vi.fn>
+  readonly clearMergeReview: ReturnType<typeof vi.fn>
+  readonly saveCount: () => number
+  readonly saveState: () => SaveStateByTab[number]
 }
 
 function makeRunner(
   currentDoc: string,
-  options: { saveAsPath?: string } = {},
+  options: {
+    saveAsPath?: string
+    saveResults?: SaveDocumentResult[]
+    saveError?: unknown
+    reconcile?: DocumentSaveHost["reconcile"]
+    waitExternalSnapshot?: DocumentSaveHost["waitExternalSnapshot"]
+  } = {},
 ): RunnerFixture {
-  // getContents 的可变来源：直接闭包初始参数会在 editor.edit 后变 stale，
-  // 未来复用此 fixture 的链路（如 autosave）会拿到旧快照 —— 持有者随 edit 同步。
   const doc = { current: currentDoc }
   const editor = fakeEditor(currentDoc, next => { doc.current = next })
   const baselineVersion = versionFor(PATH, BASELINE)
@@ -88,8 +89,11 @@ function makeRunner(
   let normalization: NormalizationByTab = {}
   const syncDoc = vi.fn()
   const clearRecovery = vi.fn()
+  const clearMergeReview = vi.fn()
   const cancelPendingRecovery = vi.fn(async () => undefined)
   let gate: Promise<void> | null = null
+  const queuedResults = [...(options.saveResults ?? [])]
+  let saveCount = 0
 
   const host: DocumentSaveHost = {
     isOpening: () => false,
@@ -106,6 +110,10 @@ function makeRunner(
     pickSavePath: async () => options.saveAsPath ?? null,
     saveDocument: async (_path, contents, _expected) => {
       if (gate) await gate
+      saveCount += 1
+      if (options.saveError !== undefined) throw options.saveError
+      const queued = queuedResults.shift()
+      if (queued) return queued
       const result: SaveDocumentResult = {
         status: "saved",
         version: versionFor(PATH, contents),
@@ -118,10 +126,13 @@ function makeRunner(
       kind: "existing" as const,
       version: baselineVersion,
     }),
+    reconcile: options.reconcile ?? (() => "stale"),
+    waitExternalSnapshot: options.waitExternalSnapshot,
     revealFolder: () => undefined,
     rememberRecent: () => undefined,
     syncDoc,
     clearRecovery,
+    clearMergeReview,
     cancelPendingRecovery,
     operationSeq: { current: 0 },
     enqueue: (_tabId, work) => work(),
@@ -144,7 +155,6 @@ function makeRunner(
           release()
           if (!finished) {
             finished = true
-            // 等待队列里的 save 操作完整走完（enqueue 直通 work，但内部有多个 await）。
             await vi.waitFor(() => {
               expect(syncDoc).toHaveBeenCalled()
             })
@@ -155,6 +165,9 @@ function makeRunner(
     tab: () => workspace.tabs.find(item => item.id === TAB_ID)!,
     clearRecovery,
     cancelPendingRecovery,
+    clearMergeReview,
+    saveCount: () => saveCount,
+    saveState: () => saveStates[TAB_ID],
   }
 }
 
@@ -165,8 +178,6 @@ describe("createGuardedDocumentSaver save baseline", () => {
 
     await fx.saveFile(TAB_ID, "explicit")
 
-    // 快照物化一次（prepare 阶段），保存成功后没有再展平 rope —— syncDoc 拿到的
-    // 是发给 Rust 的同一字符串，docsRef/savedContents 引用相等 → sessionDirty O(1)。
     expect(fx.editor.flattenCalls()).toBe(flattenBefore + 1)
     expect(fx.syncDoc).toHaveBeenCalledOnce()
     const [syncedDoc, syncedTab] = fx.syncDoc.mock.calls[0]
@@ -182,7 +193,6 @@ describe("createGuardedDocumentSaver save baseline", () => {
     const saving = fx.saveFile(TAB_ID, "explicit")
     const flattenAtPause = fx.editor.flattenCalls()
 
-    // 保存进行中用户继续打字：CM 换 Text 引用，旧快照绝不能覆盖新编辑。
     fx.editor.edit("mine + late edit")
     await paused.finish()
     await saving
@@ -191,7 +201,6 @@ describe("createGuardedDocumentSaver save baseline", () => {
     expect(fx.syncDoc).toHaveBeenCalledOnce()
     const [syncedDoc] = fx.syncDoc.mock.calls[0]
     expect(syncedDoc).toBe("mine + late edit")
-    // 基线仍是已写盘的快照：tab 保持脏态（late edit 未保存）。
     expect(sessionSavedContents(fx.tab())).toBe("mine")
     expect(sessionDirty(fx.tab(), syncedDoc)).toBe(true)
   })
@@ -205,16 +214,11 @@ describe("createGuardedDocumentSaver save baseline", () => {
     const savedKey = recoveryKey(createFileSession(
       TAB_ID, target, "mine", versionFor(PATH, "mine"),
     ))
-    // The tab moved from `/notes/a.md` to `/notes/b.md`; the record under the
-    // old key describes a draft the user already saved, so it must not be
-    // offered again on the next launch.
     expect(fx.clearRecovery).toHaveBeenCalledWith(savedKey)
     expect(fx.clearRecovery).toHaveBeenCalledWith(
       recoveryKey(createFileSession(TAB_ID, PATH, BASELINE, versionFor(PATH, BASELINE))),
     )
     expect(fx.clearRecovery).toHaveBeenCalledTimes(2)
-    // A draft timer armed under the old key must be stopped before the record
-    // is deleted, or it would recreate it moments later.
     expect(fx.cancelPendingRecovery).toHaveBeenCalledWith(TAB_ID)
     expect(fx.cancelPendingRecovery.mock.invocationCallOrder[0])
       .toBeLessThan(fx.clearRecovery.mock.invocationCallOrder[1])
@@ -230,5 +234,139 @@ describe("createGuardedDocumentSaver save baseline", () => {
       recoveryKey(createFileSession(TAB_ID, PATH, BASELINE, versionFor(PATH, BASELINE))),
     )
     expect(fx.cancelPendingRecovery).not.toHaveBeenCalled()
+  })
+})
+
+describe("createGuardedDocumentSaver content conflicts", () => {
+  const theirs = "theirs"
+  const disk = { requestedPath: PATH, contents: theirs, version: versionFor(PATH, theirs) }
+  const conflict: SaveDocumentResult = { status: "contentConflict", disk }
+
+  it("hands a save-time conflict to reconcile once the save is finished", async () => {
+    let lifecycleAtReconcile = ""
+    const holder: { fx?: RunnerFixture } = {}
+    const reconcile = vi.fn<DocumentSaveHost["reconcile"]>(() => {
+      lifecycleAtReconcile = holder.fx!.saveState()!.lifecycle.kind
+      return "conflict"
+    })
+    holder.fx = makeRunner("mine", { saveResults: [conflict], reconcile })
+
+    await holder.fx.saveFile(TAB_ID, "autosave")
+
+    expect(reconcile).toHaveBeenCalledWith(TAB_ID, disk)
+    expect(lifecycleAtReconcile).toBe("idle")
+    expect(holder.fx.saveCount()).toBe(1)
+  })
+
+  it("saves again inside the same saveFile promise after an explicit save merged, awaiting snapshot first", async () => {
+    const order: string[] = []
+    let releaseSnapshot!: () => void
+    const snapshotGate = new Promise<void>(resolve => { releaseSnapshot = resolve })
+    let snapshotStarted = false
+    const fx = makeRunner("mine", {
+      saveResults: [conflict],
+      reconcile: () => {
+        snapshotStarted = true
+        order.push("reconciled")
+        return "applied"
+      },
+      waitExternalSnapshot: async () => {
+        if (!snapshotStarted) return
+        await snapshotGate
+        order.push("snapshotted")
+      },
+    })
+
+    let done = false
+    const saving = fx.saveFile(TAB_ID, "explicit").then(() => {
+      done = true
+      order.push("resolved")
+    })
+    await vi.waitFor(() => expect(order).toEqual(["reconciled"]))
+    expect(done).toBe(false)
+    expect(fx.saveCount()).toBe(1)
+
+    releaseSnapshot()
+    await saving
+
+    expect(fx.saveCount()).toBe(2)
+    expect(order).toEqual(["reconciled", "snapshotted", "resolved"])
+  })
+
+  it("bounds explicit-save conflict retries to one retry", async () => {
+    const fx = makeRunner("mine", {
+      saveResults: [conflict, conflict, conflict],
+      reconcile: () => "applied",
+    })
+
+    await fx.saveFile(TAB_ID, "explicit")
+
+    expect(fx.saveCount()).toBe(2)
+    expect(fx.saveState()?.divergence.kind).toBe("contentConflict")
+  })
+
+  it("surfaces contentConflict when reconcile defers or Save As hits a race", async () => {
+    const deferredFx = makeRunner("mine", {
+      saveResults: [conflict],
+      reconcile: () => "deferred",
+    })
+    await deferredFx.saveFile(TAB_ID, "explicit")
+    expect(deferredFx.saveState()?.divergence.kind).toBe("contentConflict")
+
+    const saveAsConflict: SaveDocumentResult = {
+      status: "contentConflict",
+      disk: { requestedPath: "/notes/b.md", contents: theirs, version: versionFor("/notes/b.md", theirs) },
+    }
+    const reconcile = vi.fn<DocumentSaveHost["reconcile"]>(() => "stale")
+    const saveAsFx = makeRunner("mine", {
+      saveAsPath: "/notes/b.md",
+      saveResults: [saveAsConflict],
+      reconcile,
+    })
+    await saveAsFx.saveFile(TAB_ID, "explicit", { kind: "saveAs" })
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(saveAsFx.saveState()?.divergence.kind).toBe("contentConflict")
+  })
+
+  it("does not save again after an autosave merged the disk change", async () => {
+    const fx = makeRunner("mine", { saveResults: [conflict], reconcile: () => "applied" })
+
+    await fx.saveFile(TAB_ID, "autosave")
+    await Promise.resolve()
+
+    expect(fx.saveCount()).toBe(1)
+  })
+})
+
+describe("createGuardedDocumentSaver merge review", () => {
+  it("clears the tab's merge review once after a saved result", async () => {
+    const fx = makeRunner("mine")
+
+    await fx.saveFile(TAB_ID, "explicit")
+
+    expect(fx.clearMergeReview).toHaveBeenCalledTimes(1)
+    expect(fx.clearMergeReview).toHaveBeenCalledWith(TAB_ID)
+  })
+
+  it("clears the review once when the retry after a merged conflict saves", async () => {
+    const theirs = "theirs"
+    const conflict: SaveDocumentResult = {
+      status: "contentConflict",
+      disk: { requestedPath: PATH, contents: theirs, version: versionFor(PATH, theirs) },
+    }
+    const fx = makeRunner("mine", { saveResults: [conflict], reconcile: () => "applied" })
+
+    await fx.saveFile(TAB_ID, "explicit")
+
+    expect(fx.saveCount()).toBe(2)
+    expect(fx.clearMergeReview).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the merge review when the save fails", async () => {
+    const fx = makeRunner("mine", { saveError: new Error("disk full") })
+
+    await fx.saveFile(TAB_ID, "explicit")
+
+    expect(fx.clearMergeReview).not.toHaveBeenCalled()
   })
 })

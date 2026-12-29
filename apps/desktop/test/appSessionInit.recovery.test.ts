@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
 import { restoreDrafts, type AppSessionInitHost } from "../src/appSessionInit"
 import type { DesktopServices } from "../src/desktopServices"
-import { createSession, recoveryKey } from "../src/session"
+import { createFileSession, createSession, recoveryKey } from "../src/session"
 import { DEFAULT_SETTINGS } from "../src/settings"
 import { addTab, createWorkspace, type Workspace } from "../src/workspace"
+import { versionFor } from "./fakeDisk"
 
-// The key each adopted tab will write under from now on (default window: "main").
 const KEY_2 = recoveryKey(createSession(2))
 const KEY_3 = recoveryKey(createSession(3))
 
@@ -48,8 +48,6 @@ describe("draft recovery startup", () => {
       .mockRejectedValueOnce(new Error("locked"))
       .mockResolvedValue(undefined)
     const writeRecovery = vi.fn().mockResolvedValue(undefined)
-    // Each adopted draft lands in a tab whose recovery key differs from the
-    // record's, so the record must be re-armed before it may be deleted.
     const workspace = addTab(addTab(createWorkspace(), createSession(2)), createSession(3))
     const { host, adopt, ensureDraftTarget } = makeHost({
       listRecoveries: async () => [
@@ -65,19 +63,12 @@ describe("draft recovery startup", () => {
     await restoreDrafts(host)
 
     expect(adopt).toHaveBeenCalledTimes(2)
-    // The envelope's path (not the opaque record key) is what adoption matches on.
     expect(adopt).toHaveBeenCalledWith({ key: "_a.md", path: "/a.md", contents: "draft" })
-    // The lazy tab holding this path must learn its disk baseline first; a
-    // path-less draft has no tab to load.
     expect(ensureDraftTarget).toHaveBeenCalledTimes(1)
     expect(ensureDraftTarget).toHaveBeenCalledWith("/a.md")
-    // Both keys differ from the records', so both drafts are re-armed first.
-    // The path draft keeps its recorded path even though adoption fell back to
-    // an untitled tab (its identity must survive the record swap); the
-    // path-less draft re-arms path-less.
     expect(writeRecovery).toHaveBeenCalledTimes(2)
-    expect(writeRecovery).toHaveBeenNthCalledWith(1, KEY_2, "/a.md", "draft")
-    expect(writeRecovery).toHaveBeenNthCalledWith(2, KEY_3, null, "draft")
+    expect(writeRecovery).toHaveBeenNthCalledWith(1, KEY_2, "/a.md", "draft", null)
+    expect(writeRecovery).toHaveBeenNthCalledWith(2, KEY_3, null, "draft", null)
     expect(clearRecovery).toHaveBeenCalledTimes(2)
     expect(clearRecovery).toHaveBeenNthCalledWith(1, "_a.md")
     expect(clearRecovery).toHaveBeenNthCalledWith(2, "untitled_main_2")
@@ -106,8 +97,6 @@ describe("draft recovery startup", () => {
   })
 
   it("keeps a record the adopted tab already points at", async () => {
-    // The draft is memory-only after mounting; the record under the tab's own
-    // key is its only durable copy, so it must not be deleted.
     const clearRecovery = vi.fn().mockResolvedValue(undefined)
     const writeRecovery = vi.fn().mockResolvedValue(undefined)
     const workspace = addTab(createWorkspace(), createSession(2))
@@ -128,8 +117,6 @@ describe("draft recovery startup", () => {
   })
 
   it("keeps offering records when loading a lazy draft target fails", async () => {
-    // A failed lazy load must not abort the loop or reject the startup flow;
-    // adoption falls back to opening a fresh tab holding the draft.
     const clearRecovery = vi.fn().mockResolvedValue(undefined)
     const ensureDraftTarget = vi.fn()
       .mockRejectedValueOnce(new Error("stat failed"))
@@ -169,9 +156,49 @@ describe("draft recovery startup", () => {
 
     await restoreDrafts(host)
 
-    // The fallback tab is untitled, but the record keeps the draft's original
-    // path so the next launch can still return it to its file tab.
-    expect(writeRecovery).toHaveBeenCalledWith(KEY_2, "/a.md", "draft")
+    expect(writeRecovery).toHaveBeenCalledWith(KEY_2, "/a.md", "draft", null)
     expect(clearRecovery).not.toHaveBeenCalled()
+  })
+
+  it("flags a crash draft whose file moved on since the draft was written", async () => {
+    const tab = createFileSession(2, "/a.md", "agent", versionFor("/a.md", "agent"))
+    const markRestartConflict = vi.fn()
+    const olderFp = versionFor("/a.md", "older").fingerprint
+    const { host } = makeHost({
+      listRecoveries: async () => [{ key: "_a.md", label: "/a.md", path: "/a.md" }],
+      confirmRestore: () => true,
+      readRecovery: async () => ({
+        path: "/a.md", contents: "draft", baseFingerprint: olderFp,
+      }),
+      writeRecovery: vi.fn().mockResolvedValue(undefined),
+      clearRecovery: vi.fn().mockResolvedValue(undefined),
+    }, { adopt: vi.fn(() => 2), workspace: addTab(createWorkspace(), tab) })
+
+    await restoreDrafts({ ...host, markRestartConflict })
+
+    expect(markRestartConflict).toHaveBeenCalledWith(
+      2,
+      { requestedPath: "/a.md", contents: "agent", version: versionFor("/a.md", "agent") },
+      "draft",
+      olderFp,
+    )
+  })
+
+  it("does not flag a crash draft whose base still matches the disk", async () => {
+    const tab = createFileSession(2, "/a.md", "disk", versionFor("/a.md", "disk"))
+    const markRestartConflict = vi.fn()
+    const { host } = makeHost({
+      listRecoveries: async () => [{ key: "_a.md", label: "/a.md", path: "/a.md" }],
+      confirmRestore: () => true,
+      readRecovery: async () => ({
+        path: "/a.md", contents: "draft", baseFingerprint: versionFor("/a.md", "disk").fingerprint,
+      }),
+      writeRecovery: vi.fn().mockResolvedValue(undefined),
+      clearRecovery: vi.fn().mockResolvedValue(undefined),
+    }, { adopt: vi.fn(() => 2), workspace: addTab(createWorkspace(), tab) })
+
+    await restoreDrafts({ ...host, markRestartConflict })
+
+    expect(markRestartConflict).not.toHaveBeenCalled()
   })
 })

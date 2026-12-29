@@ -46,11 +46,8 @@ interface AppProps {
   services?: DesktopServices
   autosaveMs?: number
   watchMs?: number
-  /** Pull-based materialization trailing window; 0 = synchronous (test-only). */
   docMaterializeMs?: number
-  /** Automatic-update adapter; tests inject a fake, production the Tauri one. */
   updateAdapter?: UpdateAdapter
-  /** Startup-check failure log sink; tests inject a spy. */
   logUpdateFailure?: (failure: UpdateFailureKind) => void
 }
 
@@ -60,7 +57,6 @@ export default function App(props: AppProps) {
   const {
     services = defaultServices,
     autosaveMs = 1500,
-    // Fallback poll only: native notify events drive day-to-day refreshes.
     watchMs = 30000,
     docMaterializeMs = DOC_MATERIALIZE_MS,
     updateAdapter = createTauriUpdateAdapter(),
@@ -68,10 +64,7 @@ export default function App(props: AppProps) {
   } = props
   const t = useT()
 
-  // ---- per-mount state owners -------------------------------------------
   const [editorStatusStore] = useState(createEditorStatusStore)
-  // Document state lives outside React: a materialized keystroke no longer
-  // re-renders the shell, only the narrow subscribers below.
   const [store] = useState(createDocumentStore)
   const [registry] = useState(createEditorRegistry)
   const [documentScaleRegistry] = useState(() => createDocumentScaleRegistry({
@@ -95,7 +88,6 @@ export default function App(props: AppProps) {
   const activeFilePath = sessionPath(session)
   const lightbox = useMediaLightbox(workspace.activeId, session.documentId)
 
-  // ---- UI state ----------------------------------------------------------
   const chrome = useAppChrome({ services, registry, documentIndex })
   const {
     transientStatus, setTransientStatus, showTransientStatus,
@@ -144,7 +136,6 @@ export default function App(props: AppProps) {
     onInspectMedia: lightbox.open,
   })
 
-  // ---- document domain --------------------------------------------------
   const coordinators = useDocumentCoordinators({
     services,
     store,
@@ -153,6 +144,7 @@ export default function App(props: AppProps) {
     tabs,
     documentScaleRegistry,
     recoveryWriter,
+    autosaveSchedule: autosave.schedule,
     autosaveCancel: autosave.cancel,
     settings,
     theme,
@@ -211,9 +203,6 @@ export default function App(props: AppProps) {
 
   const openRecentRef = useRef(openRecent)
   openRecentRef.current = openRecent
-  // Created after the coordinator host (which only holds the ref), so the real
-  // implementation must be attached here; a no-op ref silently kept every open
-  // path from revealing its ancestors in the file tree.
   expandToPathRef.current = treeActions.expandToPath
   const openExternalRef = useRef((path: string) => openCoordinator.openExternal(path))
 
@@ -232,8 +221,6 @@ export default function App(props: AppProps) {
   modalChromeOpenRef.current =
     paletteOpen || quickOpenState.open || search.open || settingsOpen || aboutOpen ||
     lightbox.target !== null
-  // Keyboard isolation (UX-01) covers real dialogs only: the search panel is a
-  // side panel, so `Cmd+W` keeps closing tabs while it is open.
   const dialogOpenRef = useRef(false)
   dialogOpenRef.current =
     settingsOpen || aboutOpen || history.state.open || paletteOpen || quickOpenState.open ||
@@ -256,7 +243,6 @@ export default function App(props: AppProps) {
     togglePalette: () => setPaletteOpen(open => !open),
   })
 
-  // ---- lifecycle & shell effects ---------------------------------------
   const updateActions = useAppLifecycleEffects({
     services,
     store,
@@ -279,6 +265,7 @@ export default function App(props: AppProps) {
     setThemeSyncReady: () => setThemeSyncReady(true),
     applySpellcheck, applyAutoPair, applyMarkdownSyntax, applyTabSize, applyEditorSettings,
     adoptRecovery,
+    markRestartConflict: coordinators.markRestartConflict,
     saveTab: tabId => saveFileRef.current(tabId, "explicit"),
     isOpening: () => openingRef.current,
     resetDisposed: () => {
@@ -312,7 +299,6 @@ export default function App(props: AppProps) {
     commitSidebarWidth(clampSidebarWidth(SIDEBAR_DEFAULT_WIDTH, window.innerWidth))
   }
 
-  // ---- derived render values ------------------------------------------
   const activeSaveState = tabSaveState(saveStateByTab, workspace.activeId)
   const activeNormalization = normalizationByTab[workspace.activeId]
   const bannerKind = topBanner(activeSaveState, activeNormalization !== undefined)
@@ -320,8 +306,6 @@ export default function App(props: AppProps) {
   const conflictIds = workspace.tabs
     .filter(tab => tabHasConflict(saveStateByTab[tab.id]))
     .map(tab => tab.id)
-  // Memoized so flattened row identities stay stable across unrelated renders
-  // (TreeRow's comparator relies on it).
   const treeRows = useMemo(
     () => workspace.folder ? visibleRows(workspace.folder, treeModel) : [],
     [workspace.folder, treeModel],
@@ -459,6 +443,7 @@ export default function App(props: AppProps) {
         updateState={updateState}
         updateBannerHidden={updateStatus.bannerHidden}
         onRevealUpdateBanner={updateActions.revealBanner}
+        getActiveView={() => registry.getActiveView()}
       />
       <AppOverlays
         services={services}

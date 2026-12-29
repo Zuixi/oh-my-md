@@ -1,14 +1,3 @@
-//! Per-tab crash-recovery drafts.
-//!
-//! Owns the recovery directory and its file protocol. A record is a small
-//! header line (the draft's original path, if any) followed by the raw
-//! document bytes, so the identity survives a crash without escaping the
-//! document again. The file *name* stays an opaque frontend-derived key; the
-//! frontend maps records back to tabs. Writes are atomic so a crash mid-write
-//! leaves the previous draft intact instead of a truncated file the next
-//! launch would offer to restore. Files written before the header existed are
-//! still readable: the whole file is the draft and `path` is unknown.
-
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -18,31 +7,31 @@ use crate::auth_scope::simplify_path_str;
 
 use super::config_dir;
 
-/// Versioned marker; bump it if the header shape ever changes incompatibly.
 const HEADER_MAGIC: &str = "OMD-RECOVERY 1\n";
 
-/// An envelope's JSON header is tiny (one optional path); this bound keeps a
-/// malformed file from making a listing read an unbounded line. The body is
-/// never read here.
 const MAX_HEADER_BYTES: u64 = 4096;
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct RecoveryRecord {
     pub key: String,
     pub label: String,
-    /// The draft's document path, when the writer recorded one.
     pub path: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RecoveryContents {
     pub path: Option<String>,
     pub contents: String,
+    pub base_fingerprint: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct RecoveryHeader {
     path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_fingerprint: Option<String>,
 }
 
 pub fn recovery_dir() -> PathBuf {
@@ -52,11 +41,20 @@ pub fn recovery_dir() -> PathBuf {
     config_dir().join("recovery")
 }
 
-pub fn write_recovery(key: String, path: Option<String>, contents: String) -> Result<(), String> {
+pub fn write_recovery(
+    key: String,
+    path: Option<String>,
+    contents: String,
+    base_fingerprint: Option<String>,
+) -> Result<(), String> {
     let dir = recovery_dir();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = path.map(|p| simplify_path_str(&p));
-    let header = serde_json::to_string(&RecoveryHeader { path }).map_err(|e| e.to_string())?;
+    let header = serde_json::to_string(&RecoveryHeader {
+        path,
+        base_fingerprint,
+    })
+    .map_err(|e| e.to_string())?;
     crate::scoped_io::atomic_write_slices(
         &dir.join(valid_key(&key)?),
         &[
@@ -80,12 +78,9 @@ pub fn list_recoveries() -> Result<Vec<RecoveryRecord>, String> {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        // Atomic writes stage a hidden tempfile in this directory; a crash can
-        // leave one behind, and it is not a draft the user can restore.
         if name.starts_with('.') {
             continue;
         }
-        // Read only the header: listing a large draft must never load its body.
         let path = envelope_path(&entry.path());
         records.push(RecoveryRecord {
             label: path.clone().unwrap_or_else(|| name.clone()),
@@ -100,13 +95,14 @@ pub fn list_recoveries() -> Result<Vec<RecoveryRecord>, String> {
 pub fn read_recovery(key: String) -> Result<RecoveryContents, String> {
     let mut raw =
         fs::read_to_string(recovery_dir().join(valid_key(&key)?)).map_err(|e| e.to_string())?;
-    let (path, body_offset) = split_envelope(&raw);
+    let (header, body_offset) = split_envelope(&raw);
     if body_offset > 0 {
         raw.drain(..body_offset);
     }
     Ok(RecoveryContents {
-        path,
+        path: header.path.map(|path| simplify_path_str(&path)),
         contents: raw,
+        base_fingerprint: header.base_fingerprint,
     })
 }
 
@@ -118,11 +114,7 @@ pub fn clear_recovery(key: String) -> Result<(), String> {
     Ok(())
 }
 
-/// The record's document path, or `None` for a legacy headerless file or one
-/// with no path (untitled draft).
 fn envelope_path(file: &Path) -> Option<String> {
-    // Read a bounded prefix: a legacy headerless draft may be one enormous
-    // line, and `read_line` would then load the whole body just to list it.
     let mut file = fs::File::open(file).ok()?;
     let mut magic = [0_u8; HEADER_MAGIC.len()];
     file.read_exact(&mut magic).ok()?;
@@ -140,36 +132,21 @@ fn envelope_path(file: &Path) -> Option<String> {
         .map(|path| simplify_path_str(&path))
 }
 
-/// Returns the stored path and the byte offset of the body within `raw`. A
-/// corrupt or missing header returns `(None, 0)` so the caller returns `raw`
-/// verbatim rather than dropping or guessing identity.
-fn split_envelope(raw: &str) -> (Option<String>, usize) {
+fn split_envelope(raw: &str) -> (RecoveryHeader, usize) {
     let Some(rest) = raw.strip_prefix(HEADER_MAGIC) else {
-        return (None, 0);
+        return (RecoveryHeader::default(), 0);
     };
     let Some((header, _body)) = rest.split_once('\n') else {
-        return (None, 0);
+        return (RecoveryHeader::default(), 0);
     };
     match serde_json::from_str::<RecoveryHeader>(header) {
-        Ok(parsed) => (
-            parsed.path.map(|path| simplify_path_str(&path)),
-            HEADER_MAGIC.len() + header.len() + 1,
-        ),
-        Err(_) => (None, 0),
+        Ok(parsed) => (parsed, HEADER_MAGIC.len() + header.len() + 1),
+        Err(_) => (RecoveryHeader::default(), 0),
     }
 }
 
-/// Longest name accepted, in bytes — the limit common to ext4, APFS, and NTFS.
 const MAX_KEY_BYTES: usize = 255;
 
-/// A key must be exactly one portable file-name component.
-///
-/// Rejecting separators, `.`/`..`, NUL, and `:` keeps `dir.join(key)` inside
-/// the recovery directory on every platform (on Windows a `:` would address an
-/// alternate data stream). Embedded `..` is *legal* — a document named
-/// `a..b.md` must still get a draft — so only the exact traversal names are
-/// refused. The frontend generates bounded ASCII keys; this accepts older keys
-/// as well, as long as the filesystem could have stored them.
 fn valid_key(key: &str) -> Result<&str, String> {
     let invalid = key.is_empty()
         || key.len() > MAX_KEY_BYTES
@@ -232,9 +209,48 @@ mod tests {
         let contents = serde_json::to_string(&RecoveryContents {
             path: None,
             contents: "draft".into(),
+            base_fingerprint: Some("blake3:abc".into()),
         })
         .unwrap();
-        assert_eq!(contents, r#"{"path":null,"contents":"draft"}"#);
+        assert_eq!(
+            contents,
+            r#"{"path":null,"contents":"draft","baseFingerprint":"blake3:abc"}"#
+        );
+    }
+
+    #[test]
+    fn recovery_roundtrip_keeps_the_base_fingerprint_and_reads_older_headers() {
+        let _guard = config_env_guard();
+        let dir = tmp("recovery-base");
+        reset_dir(&dir);
+        std::env::set_var("OMD_RECOVERY_DIR", &dir);
+        write_recovery(
+            "based".into(),
+            Some("/notes/one.md".into()),
+            "draft".into(),
+            Some("blake3:abc".into()),
+        )
+        .unwrap();
+        let based = read_recovery("based".into()).unwrap();
+        assert_eq!(based.base_fingerprint.as_deref(), Some("blake3:abc"));
+        assert_eq!(based.contents, "draft");
+        assert_eq!(
+            list_recoveries().unwrap()[0].path.as_deref(),
+            Some("/notes/one.md")
+        );
+
+        fs::write(
+            dir.join("older"),
+            format!("{HEADER_MAGIC}{{\"path\":\"/notes/two.md\"}}\nbody"),
+        )
+        .unwrap();
+        let older = read_recovery("older".into()).unwrap();
+        assert_eq!(older.path.as_deref(), Some("/notes/two.md"));
+        assert_eq!(older.base_fingerprint, None);
+        assert_eq!(older.contents, "body");
+
+        std::env::remove_var("OMD_RECOVERY_DIR");
+        fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -244,10 +260,14 @@ mod tests {
         reset_dir(&dir);
         std::env::set_var("OMD_RECOVERY_DIR", &dir);
         let path = Some("/notes/one.md".to_string());
-        write_recovery("_notes_one.md".into(), path.clone(), "draft".into()).unwrap();
-        // Repeated writes replace the draft in place (atomic rename).
-        write_recovery("_notes_one.md".into(), path.clone(), "newer draft".into()).unwrap();
-        // A crash-leftover staging file must not be offered as a record.
+        write_recovery("_notes_one.md".into(), path.clone(), "draft".into(), None).unwrap();
+        write_recovery(
+            "_notes_one.md".into(),
+            path.clone(),
+            "newer draft".into(),
+            None,
+        )
+        .unwrap();
         fs::write(dir.join(".tmp012345"), "garbage").unwrap();
         let listed = list_recoveries().unwrap();
         assert_eq!(listed.len(), 1);
@@ -284,7 +304,6 @@ mod tests {
 
     #[test]
     fn recovery_keys_are_single_portable_file_names() {
-        // A document literally named `a..b.md` must still have a draft.
         assert_eq!(
             valid_key("_notes_a..b.md_0123456789abcdef").unwrap(),
             "_notes_a..b.md_0123456789abcdef"
@@ -294,7 +313,6 @@ mod tests {
         assert!(valid_key("").is_err());
         assert!(valid_key("a/b").is_err());
         assert!(valid_key("a\\b").is_err());
-        // Windows would address an alternate data stream instead of a file.
         assert!(valid_key("a:b").is_err());
         assert!(valid_key("a\0b").is_err());
         assert!(valid_key(&"a".repeat(MAX_KEY_BYTES)).is_ok());
@@ -307,8 +325,6 @@ mod tests {
         let dir = tmp("recovery-single-line");
         reset_dir(&dir);
         std::env::set_var("OMD_RECOVERY_DIR", &dir);
-        // A legacy draft can be one huge line; listing must read at most the
-        // magic prefix and still see it as path-less.
         let huge = "x".repeat(2 * 1024 * 1024);
         fs::write(dir.join("untitled_1"), &huge).unwrap();
 
@@ -348,46 +364,45 @@ mod tests {
         reset_dir(&dir);
         std::env::set_var("OMD_RECOVERY_DIR", &dir);
 
-        // Normal headed draft (with path) and untitled headed draft (path: None).
         write_recovery(
             "headed_path".into(),
             Some("/notes/文档-🦀.md".into()),
             "# Heading\nBody line".into(),
+            None,
         )
         .unwrap();
         let headed = read_recovery("headed_path".into()).unwrap();
         assert_eq!(headed.path.as_deref(), Some("/notes/文档-🦀.md"));
         assert_eq!(headed.contents, "# Heading\nBody line");
 
-        write_recovery("headed_untitled".into(), None, "untitled".into()).unwrap();
+        write_recovery("headed_untitled".into(), None, "untitled".into(), None).unwrap();
         let untitled = read_recovery("headed_untitled".into()).unwrap();
         assert_eq!(untitled.path, None);
         assert_eq!(untitled.contents, "untitled");
 
-        // Multi-byte UTF-8 CJK and emoji content.
         let utf8_body = "中文测试 🦀🎉\n第二行 — café naïve €";
         write_recovery(
             "utf8_draft".into(),
             Some("/笔记/草稿.md".into()),
             utf8_body.into(),
+            None,
         )
         .unwrap();
         let utf8_read = read_recovery("utf8_draft".into()).unwrap();
         assert_eq!(utf8_read.path.as_deref(), Some("/笔记/草稿.md"));
         assert_eq!(utf8_read.contents, utf8_body);
 
-        // Empty content with header.
         write_recovery(
             "empty_draft".into(),
             Some("/notes/empty.md".into()),
             "".into(),
+            None,
         )
         .unwrap();
         let empty_read = read_recovery("empty_draft".into()).unwrap();
         assert_eq!(empty_read.path.as_deref(), Some("/notes/empty.md"));
         assert_eq!(empty_read.contents, "");
 
-        // Headerless legacy draft with multi-byte UTF-8.
         let legacy_utf8 = "旧版草稿 🚀\n无头部";
         fs::write(dir.join("legacy_utf8"), legacy_utf8).unwrap();
         let legacy_read = read_recovery("legacy_utf8".into()).unwrap();

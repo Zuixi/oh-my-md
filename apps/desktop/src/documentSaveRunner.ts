@@ -3,10 +3,12 @@ import type {
   DiskSnapshot,
   DocumentErrorCode,
   DocumentCommandError,
+  ExistingDiskSnapshot,
   ExpectedDocumentVersion,
   SaveDocumentOptions,
   SaveDocumentResult,
 } from "./desktopServices"
+import type { ReconcileOutcome } from "./externalSync"
 import { toDocumentCommandError } from "./desktopServices"
 import {
   applyDivergence,
@@ -61,10 +63,7 @@ export function saveStatusLabel(state: DocumentSaveState): SaveStatusLabel {
 
 export interface DocumentSaveHost {
   readonly isOpening: () => boolean
-  /** Fires after a successful save; used for fire-and-forget snapshots. */
   readonly onSaved?: (path: string) => void
-  /** Fires after a successful save that used a newly picked path (Save As,
-   *  conflict choose-another-path, first save of an untitled tab); plain saves stay silent. */
   readonly onSavedAs?: (path: string) => void
   readonly getTab: (tabId: number) => EditorSession | undefined
   readonly getView: (tabId: number) => EditorView | undefined
@@ -85,14 +84,14 @@ export interface DocumentSaveHost {
   ) => Promise<SaveDocumentResult>
   readonly readDocument: (path: string) => Promise<DiskSnapshot>
   readonly readDocumentVersion: (path: string) => Promise<ExpectedDocumentVersion>
+  readonly reconcile: (tabId: number, disk: ExistingDiskSnapshot) => ReconcileOutcome
+  readonly waitExternalSnapshot?: (tabId: number) => Promise<void>
   readonly revokeDocumentAssets?: (documentPath: string, activePaths: readonly string[]) => Promise<void>
   readonly revealFolder: (path: string) => void
   readonly rememberRecent: (path: string) => void
   readonly syncDoc: (doc: string, tabId: number) => void
   readonly clearRecovery: (key: string) => void
-  /** Stops the tab's pending draft write when its recovery identity moved
-   *  (save-as): a timer armed under the old key must not resurrect the record
-   *  just deleted. Absent in hosts without a recovery writer. */
+  readonly clearMergeReview?: (tabId: number) => void
   readonly cancelPendingRecovery?: (tabId: number) => Promise<void>
   readonly operationSeq: { current: number }
   readonly enqueue: (tabId: number, work: () => Promise<void>) => Promise<void>
@@ -152,8 +151,6 @@ export function createGuardedDocumentSaver(host: DocumentSaveHost) {
       ? saveAsOrMode
       : { kind: "current" }
     if (host.isOpening()) return
-    // 惰性恢复的 tab 尚未读盘：显式保存此刻会把空内容写回磁盘文件，
-    // 必须等 activateTab 的装载完成（Spec 05b）。
     const requestedTab = host.getTab(tabId)
     if (requestedTab && !sessionContentLoaded(requestedTab)) return
     const effectiveMode = saveAs ? { kind: "saveAs" as const } : mode
@@ -208,6 +205,147 @@ export function createGuardedDocumentSaver(host: DocumentSaveHost) {
     const stillTarget = () => isCurrentSaveTarget(
       saveCapture, host.getWorkspace(), host.getViews(),
     )
+    const commitSaved = async (
+      targetPath: string,
+      pickedPath: string | null,
+      savedSnapshot: string,
+      savedDocAtStart: EditorView["state"]["doc"],
+      savedView: EditorView,
+      savedOpId: number,
+      savedCapture: typeof capture,
+      currentState: DocumentSaveState,
+      result: Extract<SaveDocumentResult, { status: "saved" }>,
+    ): Promise<void> => {
+      const currentTab = host.getTab(tabId)
+      if (!currentTab) return
+      host.clearMergeReview?.(tabId)
+      const previousPath = sessionPath(currentTab)
+      const previousRecoveryKey = recoveryKey(currentTab)
+      const saved = markSaved(currentTab, targetPath, savedSnapshot, result.version, result.assetToken)
+      const savedRecoveryKey = recoveryKey(saved)
+      const updatedWorkspace = replaceTabSession(host.getWorkspace(), saved)
+      host.setWorkspace(updatedWorkspace)
+      try {
+        setEditorDocumentContext(savedView, targetPath, sessionAssetToken(saved))
+      } catch {
+        void 0
+      }
+      if (previousPath !== null && !samePath(previousPath, targetPath)) {
+        revokeDocumentAssetsIfClosed(host.revokeDocumentAssets, previousPath, updatedWorkspace)
+      }
+      host.revealFolder(targetPath)
+      host.rememberRecent(targetPath)
+      host.onSaved?.(targetPath)
+      if (pickedPath) host.onSavedAs?.(targetPath)
+      host.syncDoc(
+        savedView.state.doc === savedDocAtStart ? savedSnapshot : savedView.state.doc.toString(),
+        tabId,
+      )
+      host.clearRecovery(savedRecoveryKey)
+      if (previousRecoveryKey !== savedRecoveryKey) {
+        await host.cancelPendingRecovery?.(tabId)
+        host.clearRecovery(previousRecoveryKey)
+      }
+      host.setSaveStates(updateTabSaveState(
+        host.getSaveStates(),
+        tabId,
+        clearDivergence(completeSave(currentState, savedOpId)),
+      ))
+      if (result.durability === "directorySyncFailed") {
+        host.onDurabilityWarning()
+      }
+      if (savedCapture) {
+        const done = completeAccept(
+          savedCapture, host.getWorkspace(), host.getViews(), host.getNormalization(),
+        )
+        host.setNormalization(done.nextState)
+        if (done.transaction) savedView.dispatch(done.transaction)
+      }
+    }
+    const retryExplicitMergedSave = async (targetPath: string): Promise<void> => {
+      const retryTab = host.getTab(tabId)
+      if (!retryTab || !sessionDirty(retryTab, host.getContents(tabId))) return
+      const retryPrepared = prepareTabSave(
+        tabId,
+        "explicit",
+        retryTab,
+        host.getView(tabId),
+        host.getContents(tabId),
+        host.getNormalization(),
+      )
+      if (!retryPrepared) return
+      if (retryPrepared.nextNormalization !== host.getNormalization()) {
+        host.setNormalization(retryPrepared.nextNormalization)
+      }
+      const retryOpId = allocateOperationId(host.operationSeq)
+      const retrySaveCapture: SaveOperationCapture = {
+        tabId,
+        documentId: retryPrepared.documentId,
+        view: retryPrepared.view,
+        operationId: retryOpId,
+        normalizationId: retryPrepared.capture?.normalizationId ?? null,
+      }
+      const retryResync = () => {
+        if (!retryPrepared.capture) return
+        host.setNormalization(resyncTabNormalization(
+          host.getNormalization(), retryPrepared.capture.tabId, retryPrepared.capture.view,
+        ))
+      }
+      const retryStillTarget = () => isCurrentSaveTarget(
+        retrySaveCapture, host.getWorkspace(), host.getViews(),
+      )
+      host.setSaveStates(updateTabSaveState(
+        host.getSaveStates(),
+        tabId,
+        beginSave(tabSaveState(host.getSaveStates(), tabId), retryOpId, retryPrepared.snapshot),
+      ))
+      try {
+        await host.waitExternalSnapshot?.(tabId)
+        const latestTab = host.getTab(tabId)
+        if (!latestTab || !retryStillTarget()) {
+          retryResync()
+          return
+        }
+        const retryResult = await host.saveDocument(
+          targetPath,
+          retryPrepared.snapshot,
+          expectedVersionFor(latestTab),
+        )
+        if (!retryStillTarget()) {
+          retryResync()
+          return
+        }
+        const retryState = tabSaveState(host.getSaveStates(), tabId)
+        if (retryState.lifecycle.kind !== "saving" || retryState.lifecycle.operationId !== retryOpId) {
+          return
+        }
+        if (retryResult.status === "saved") {
+          await commitSaved(
+            targetPath,
+            null,
+            retryPrepared.snapshot,
+            retryPrepared.docAtStart,
+            retryPrepared.view,
+            retryOpId,
+            retryPrepared.capture,
+            retryState,
+            retryResult,
+          )
+          return
+        }
+        const retryDivergence = divergenceFromSaveResult(retryResult, retryPrepared.snapshot)
+        if (!retryDivergence) return
+        host.setSaveStates(updateTabSaveState(
+          host.getSaveStates(),
+          tabId,
+          applyDivergence(completeSave(retryState, retryOpId), retryDivergence),
+        ))
+        retryResync()
+      } catch (error) {
+        retryResync()
+        throw error
+      }
+    }
     await host.enqueue(tabId, async () => {
       host.setSaveStates(updateTabSaveState(
         host.getSaveStates(),
@@ -244,6 +382,7 @@ export function createGuardedDocumentSaver(host: DocumentSaveHost) {
             ? { kind: "existing", version: probe.version }
             : { kind: "missing" }
         }
+        await host.waitExternalSnapshot?.(tabId)
         if (!stillTarget()) {
           resync()
           return
@@ -259,66 +398,42 @@ export function createGuardedDocumentSaver(host: DocumentSaveHost) {
           return
         }
         if (result.status === "saved") {
-          const currentTab = host.getTab(tabId)
-          if (!currentTab) return
-          const previousPath = sessionPath(currentTab)
-          // Save-as changes the tab's recovery identity; the old record must go
-          // once the new one is clear, or the next launch offers the already
-          // saved file as a draft.
-          const previousRecoveryKey = recoveryKey(currentTab)
-          const saved = markSaved(currentTab, targetPath, snapshot, result.version, result.assetToken)
-          const savedRecoveryKey = recoveryKey(saved)
-          const updatedWorkspace = replaceTabSession(host.getWorkspace(), saved)
-          host.setWorkspace(updatedWorkspace)
-          try {
-            setEditorDocumentContext(view, targetPath, sessionAssetToken(saved))
-          } catch {
-            /* fake views without EditorState */
-          }
-          if (previousPath !== null && !samePath(previousPath, targetPath)) {
-            revokeDocumentAssetsIfClosed(host.revokeDocumentAssets, previousPath, updatedWorkspace)
-          }
-          host.revealFolder(targetPath)
-          host.rememberRecent(targetPath)
-          host.onSaved?.(targetPath)
-          if (pickedPath) host.onSavedAs?.(targetPath)
-          // doc 自快照后未变时复用已发给 Rust 的 snapshot 字符串引用写回 docsRef，
-          // 与 markSaved 写入 savedContents 的引用保持一致，使 sessionDirty 的
-          // `doc !== savedContents` 回到 O(1) 引用比较 —— 否则 50MB 级文档每次
-          // 保存后都会被 toString 重建字符串，此后每次 App 渲染的脏检查退化为
-          // O(n) 逐字节比较。Text 身份判定不会漏判：CM 仅在文档变更事务里换 Text
-          // 引用（ChangeSet.apply 对空变更原样返回 doc；Text.replace 恒建新对象，
-          // 选区/滚动等事务复用同一不可变对象），故身份相等 ⟹ 内容与 snapshot
-          // 逐字节一致；保存期间有过编辑则身份必变，退回全量 flatten，绝不用
-          // 旧快照覆盖新编辑。
-          host.syncDoc(
-            view.state.doc === docAtStart ? snapshot : view.state.doc.toString(),
-            tabId,
+          await commitSaved(
+            targetPath,
+            pickedPath,
+            snapshot,
+            docAtStart,
+            view,
+            operationId,
+            capture,
+            currentState,
+            result,
           )
-          host.clearRecovery(savedRecoveryKey)
-          if (previousRecoveryKey !== savedRecoveryKey) {
-            await host.cancelPendingRecovery?.(tabId)
-            host.clearRecovery(previousRecoveryKey)
-          }
-          host.setSaveStates(updateTabSaveState(
-            host.getSaveStates(),
-            tabId,
-            clearDivergence(completeSave(currentState, operationId)),
-          ))
-          if (result.durability === "directorySyncFailed") {
-            host.onDurabilityWarning()
-          }
-          if (capture) {
-            const done = completeAccept(
-              capture, host.getWorkspace(), host.getViews(), host.getNormalization(),
-            )
-            host.setNormalization(done.nextState)
-            if (done.transaction) view.dispatch(done.transaction)
-          }
           return
         }
         const divergence = divergenceFromSaveResult(result, snapshot)
         if (!divergence) return
+        const currentPath = sessionPath(queuedTab)
+        if (
+          divergence.kind === "contentConflict"
+          && effectiveMode.kind === "current"
+          && queuedTab.persistence.kind === "file"
+          && currentPath !== null
+          && samePath(currentPath, targetPath)
+        ) {
+          host.setSaveStates(updateTabSaveState(
+            host.getSaveStates(),
+            tabId,
+            completeSave(currentState, operationId),
+          ))
+          resync()
+          const outcome = host.reconcile(tabId, divergence.disk)
+          if (outcome === "conflict") return
+          if (outcome === "applied") {
+            if (trigger === "explicit") await retryExplicitMergedSave(targetPath)
+            return
+          }
+        }
         host.setSaveStates(updateTabSaveState(
           host.getSaveStates(),
           tabId,
@@ -379,9 +494,6 @@ export function createSaveCopy(host: Pick<
     const pickedPath = await host.pickSavePath()
     if (!pickedPath) return
 
-    // Rust reports the canonical path (verbatim on Windows, symlink-resolved on
-    // macOS/Linux); the picker returns the user-facing form. Compare identity,
-    // not spelling, or saving a "copy" over the original goes undetected.
     const resolvedPath = sessionVersion(tab)?.resolvedPath ?? null
     if (resolvedPath !== null && samePath(resolvedPath, pickedPath)) {
       host.reportStatus(SAVE_COPY_SAME_PATH_MESSAGE)

@@ -136,6 +136,23 @@ function diffMiddleLines(
   return lines
 }
 
+function commonAffixBounds(
+  a: readonly string[],
+  b: readonly string[],
+): { readonly start: number; readonly endA: number; readonly endB: number } {
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) {
+    start += 1
+  }
+  let endA = a.length
+  let endB = b.length
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA -= 1
+    endB -= 1
+  }
+  return { start, endA, endB }
+}
+
 function stripMatchingAffixes(
   localLines: readonly string[],
   diskLines: readonly string[],
@@ -147,29 +164,8 @@ function stripMatchingAffixes(
   readonly localPrefixLength: number
   readonly diskPrefixLength: number
 } {
-  let localStart = 0
-  let diskStart = 0
-  while (
-    localStart < localLines.length &&
-    diskStart < diskLines.length &&
-    localLines[localStart] === diskLines[diskStart]
-  ) {
-    localStart += 1
-    diskStart += 1
-  }
-
-  let localEnd = localLines.length
-  let diskEnd = diskLines.length
-  while (
-    localEnd > localStart &&
-    diskEnd > diskStart &&
-    localLines[localEnd - 1] === diskLines[diskEnd - 1]
-  ) {
-    localEnd -= 1
-    diskEnd -= 1
-  }
-
-  const prefixLines = localLines.slice(0, localStart).map((text, index) =>
+  const { start, endA: localEnd, endB: diskEnd } = commonAffixBounds(localLines, diskLines)
+  const prefixLines = localLines.slice(0, start).map((text, index) =>
     contextLine(text, index + 1, index + 1),
   )
   const suffixLines = localLines.slice(localEnd).map((text, index) =>
@@ -182,11 +178,11 @@ function stripMatchingAffixes(
 
   return {
     prefixLines,
-    localMiddle: localLines.slice(localStart, localEnd),
-    diskMiddle: diskLines.slice(diskStart, diskEnd),
+    localMiddle: localLines.slice(start, localEnd),
+    diskMiddle: diskLines.slice(start, diskEnd),
     suffixLines,
-    localPrefixLength: localStart,
-    diskPrefixLength: diskStart,
+    localPrefixLength: start,
+    diskPrefixLength: start,
   }
 }
 
@@ -267,4 +263,52 @@ export function unifiedDiff(local: string, disk: string): readonly DiffHunk[] {
     diskPrefixLength,
   )
   return groupIntoHunks([...prefixLines, ...middleLines, ...suffixLines])
+}
+
+export interface LineRegion {
+  readonly fromA: number
+  readonly toA: number
+  readonly fromB: number
+  readonly toB: number
+}
+
+export function changedLineRegions(
+  a: readonly string[],
+  b: readonly string[],
+): readonly LineRegion[] | null {
+  const { start, endA, endB } = commonAffixBounds(a, b)
+  const middleA = a.slice(start, endA)
+  const middleB = b.slice(start, endB)
+  if (middleA.length > MAX_DIFF_MATRIX_LINES || middleB.length > MAX_DIFF_MATRIX_LINES) return null
+  return lcsRegions(middleA, middleB, start)
+}
+
+function lcsRegions(
+  a: readonly string[],
+  b: readonly string[],
+  offset: number,
+): readonly LineRegion[] {
+  const table = buildLcsTable(a, b)
+  const regions: LineRegion[] = []
+  let open: { fromA: number; fromB: number } | null = null
+  let i = 0
+  let j = 0
+  const close = () => {
+    if (!open) return
+    regions.push({ fromA: open.fromA, toA: offset + i, fromB: open.fromB, toB: offset + j })
+    open = null
+  }
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      close()
+      i += 1
+      j += 1
+      continue
+    }
+    if (!open) open = { fromA: offset + i, fromB: offset + j }
+    if (j < b.length && (i === a.length || table[i][j + 1] >= table[i + 1][j])) j += 1
+    else i += 1
+  }
+  close()
+  return regions
 }

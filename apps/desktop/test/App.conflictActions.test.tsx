@@ -109,29 +109,18 @@ describe("App conflict actions", () => {
     expect(harness.disk("/notes/a.md").contents()).toBe("theirs")
   })
 
-  it("reload re-reads on click and asks before discarding local edits", async () => {
+  it("reload takes the newest disk text without a confirm dialog", async () => {
     const harness = makeAppHarness()
     await openConflict(harness)
     harness.disk("/notes/a.md").set("newest")
 
     fireEvent.click(screen.getByRole("button", { name: "Reload disk" }))
 
-    await waitFor(() => expect(harness.services.confirmDiscard).toHaveBeenCalled())
-    await waitFor(() => expect(harness.editorForTab(1).getOptions().doc).toBe("newest"))
+    await waitFor(() => expect(harness.editorForTab(1).view.state.doc.toString()).toBe("newest"))
+    expect(harness.services.confirmDiscard).not.toHaveBeenCalled()
     expect(screen.queryByRole("status", { name: "Save conflict" })).toBeNull()
-    expect(harness.services.clearRecovery).toHaveBeenCalled()
-  })
-
-  it("reload cancellation keeps the conflict and the local text", async () => {
-    const harness = makeAppHarness()
-    await openConflict(harness)
-    vi.mocked(harness.services.confirmDiscard).mockReturnValue(false)
-
-    fireEvent.click(screen.getByRole("button", { name: "Reload disk" }))
-
-    await waitFor(() => expect(harness.services.confirmDiscard).toHaveBeenCalled())
-    expect(screen.getByRole("status", { name: "Save conflict" })).toBeTruthy()
-    expect(harness.editorForTab(1).getOptions().doc).toBe("saved")
+    expectPathShown("/notes/a.md")
+    await waitFor(() => expect(harness.services.clearRecovery).toHaveBeenCalled())
   })
 
   it("overwrite uses the conflict version and replaces it when disk changes again", async () => {
@@ -332,7 +321,6 @@ describe("App conflict actions", () => {
     await waitFor(() => expect(harness.disk("/notes/copy.md").contents()).toBe("1. a\n2. b"))
     expect(vi.mocked(acceptOrderedListNormalization)).not.toHaveBeenCalled()
 
-    vi.mocked(harness.services.confirmDiscard).mockReturnValue(true)
     fireEvent.click(screen.getByRole("button", { name: "Reload disk" }))
 
     await waitFor(() => expect(screen.queryByRole("button", { name: "Save normalization" })).toBeNull())
