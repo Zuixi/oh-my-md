@@ -50,6 +50,10 @@ export function clipboardPasteExtension(options: ClipboardPasteOptions): Extensi
         if (event.target instanceof Element && event.target.closest(".cm-editor") !== view.dom) {
           return false
         }
+        if (event.target instanceof Element && event.target.closest(".omd-mermaid")) {
+          contextMenuTarget = null
+          return false
+        }
         const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
         if (pos === null) {
           contextMenuTarget = null

@@ -33,6 +33,7 @@ import {
   type MermaidRenderPriority,
   type ScheduledRenderJob,
 } from "./scheduler"
+import { renderMermaidWithCompat } from "./keywordCompat"
 import { normalizeMermaidSvg, type SvgDimensions } from "./svgSize"
 import {
   resolveDocumentMermaidTheme,
@@ -406,8 +407,8 @@ async function executeMermaidJob(
       lastConfiguredTheme = theme
     }
 
-    const scratch = acquireScratchHost()
-    const rendered = await mermaid.render(renderId, src, scratch)
+    const render = (id: string, text: string, host?: Element) => mermaid.render(id, text, host)
+    const rendered = await renderMermaidWithCompat(render, renderId, src, acquireScratchHost, cleanupMermaidScratchContainer)
     const normalized = normalizeMermaidSvg(rendered.svg)
     const entry = createCachedMermaidEntry(
       normalized.rootId ?? renderId,

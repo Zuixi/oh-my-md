@@ -302,4 +302,27 @@ describe("clipboard paste edge cases", () => {
       Object.defineProperty(window, "cancelAnimationFrame", { value: originalCancel, configurable: true })
     }
   })
+
+  it("does not move editor selection when contextmenu fires inside a Mermaid widget", () => {
+    const origUa = navigator.userAgent
+    Object.defineProperty(window.navigator, "userAgent", {
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15",
+      configurable: true,
+    })
+    try {
+      const ctx = setup("first line\n\nsecond line", EditorSelection.single(20))
+      const mermaidWrap = document.createElement("div")
+      mermaidWrap.className = "omd-block omd-mermaid"
+      const svgNode = document.createElement("div")
+      mermaidWrap.appendChild(svgNode)
+      ctx.view.contentDOM.appendChild(mermaidWrap)
+      vi.spyOn(ctx.view, "posAtCoords").mockReturnValue(0)
+
+      svgNode.dispatchEvent(new MouseEvent("contextmenu", { clientX: 40, clientY: 40, bubbles: true }))
+      expect(ctx.view.state.selection.main.head).toBe(20)
+      mermaidWrap.remove()
+    } finally {
+      Object.defineProperty(window.navigator, "userAgent", { value: origUa, configurable: true })
+    }
+  })
 })

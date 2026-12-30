@@ -194,6 +194,49 @@ test("opens MediaLightbox on rendered image click and restores focus on Escape",
   expect(await appErrors(page)).toEqual([])
 })
 
+test("renders sequenceDiagram with reserved-keyword actor Par and opens MediaLightbox on first zoom click under StrictMode", async ({ page }) => {
+  await openHarness(page)
+  const parSequenceDoc = [
+    "# Sequence Flow",
+    "",
+    "```mermaid",
+    "sequenceDiagram",
+    "    participant Ar as attempt_runner（子侧）",
+    "    participant Par as 父 SessionActor（updates.rs）",
+    "    Ar->>Par: RecordSubagentUsage",
+    "    alt apply 成功",
+    "        Par-->>Ar: ack",
+    "        Note over Par: 可归因 → prompt + session",
+    "    else apply 失败",
+    "        Ar->>Par: MarkSubagentUsageNotApplied",
+    "    end",
+    "```",
+    "",
+    "Tail paragraph.",
+  ].join("\n")
+  await setDiskExternal(page, ROADMAP_PATH, parSequenceDoc)
+  await roadmapTreeItem(page).click()
+  await expect(page.locator(".topbar-file")).toHaveText("roadmap.md")
+
+  const mermaidBody = page.locator('.editor-host:not([hidden]) .omd-mermaid .omd-block-body[data-omd-render="svg"]')
+  await expect(mermaidBody).toBeVisible({ timeout: 10000 })
+  await expect(mermaidBody.locator("svg")).toContainText("父 SessionActor（updates.rs）")
+  await expect(mermaidBody.locator("svg")).not.toContainText("__omd_kw_")
+
+  const expandBtn = page.locator(".editor-host:not([hidden]) .omd-mermaid .omd-mermaid-expand")
+  await expandBtn.click()
+
+  const lightbox = page.locator("dialog.media-lightbox.media-lightbox--mermaid")
+  await expect(lightbox).toBeVisible()
+  await expect(lightbox).toHaveAttribute("open", "")
+  expect(await lightbox.evaluate(dialog => dialog.matches(":modal"))).toBe(true)
+  await expect(lightbox.locator(".media-lightbox-svg-frame svg")).toContainText("父 SessionActor（updates.rs）")
+
+  await page.keyboard.press("Escape")
+  await expect(lightbox).toHaveCount(0)
+  expect(await appErrors(page)).toEqual([])
+})
+
 test("passes structural WCAG/ARIA ergonomics invariants across the live App shell", async ({ page }) => {
   await openHarness(page)
 

@@ -350,6 +350,45 @@ describe("media inspection (ImageWidget & MermaidWidget)", () => {
     widget.destroy(dom)
   })
 
+  it("ignores contextmenu and selectionchange events and prevents right-click selection drift while keeping error details selectable", () => {
+    let dispatched = false
+    const fakeView = {
+      requestMeasure: () => {},
+      posAtDOM: () => 0,
+      dispatch: () => { dispatched = true },
+      focus: () => {},
+      state: { facet: () => null, readOnly: false },
+    } as unknown as EditorView
+    const widget = new MermaidWidget("graph TD; A-->B", 0)
+    const dom = widget.toDOM(fakeView)
+
+    expect(widget.ignoreEvent(new MouseEvent("contextmenu", { bubbles: true }))).toBe(true)
+    expect(widget.ignoreEvent(new Event("selectionchange"))).toBe(true)
+
+    const rightDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2 })
+    dom.dispatchEvent(rightDown)
+    expect(rightDown.defaultPrevented).toBe(true)
+    expect(dispatched).toBe(false)
+
+    const ctrlLeftDown = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      ctrlKey: true,
+    })
+    dom.dispatchEvent(ctrlLeftDown)
+    expect(ctrlLeftDown.defaultPrevented).toBe(true)
+
+    const errorSource = document.createElement("pre")
+    errorSource.className = "omd-mermaid-error-source"
+    dom.appendChild(errorSource)
+    const errorRightDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2 })
+    errorSource.dispatchEvent(errorRightDown)
+    expect(errorRightDown.defaultPrevented).toBe(false)
+
+    widget.destroy(dom)
+  })
+
   it("re-renders mounted MermaidWidget live on light/dark theme toggle and cleans up on destroy", async () => {
     clearMermaidSvgCacheForTest()
     document.documentElement.dataset.theme = "light"
