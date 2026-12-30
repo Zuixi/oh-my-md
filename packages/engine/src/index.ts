@@ -10,10 +10,18 @@ import { livePreviewCompartment, livePreviewExt, isLivePreview, toggleKeymap } f
 import { codeSyntaxHighlighting } from "./highlight/codeHighlight"
 import {
   defaultBroken,
+  imageAlignDefault,
   imageBrokenLabel,
   imageResolver,
   imageResolverReconfigure,
 } from "./decorations/widgets/image"
+import { imageControls } from "./decorations/imageControls"
+import {
+  imageMenuLabels,
+  resolveImageMenuLabels,
+  type ImageMenuLabelsInput,
+} from "./decorations/imageContextMenu"
+import type { ImageAlignDefault } from "./semantic/imageLayout"
 import {
   mermaidLabels,
   resolveMermaidLabels,
@@ -94,7 +102,22 @@ export {
   EXPORT_READY_SCRIPT,
   EXPORT_READY_SCRIPT_SHA256,
 } from "./export/readyScript"
-export { defaultBroken, imageBrokenLabel, imageResolver } from "./decorations/widgets/image"
+export {
+  defaultBroken,
+  imageAlignDefault,
+  imageBrokenLabel,
+  imageElement,
+  imageResolver,
+  type ImageElementOptions,
+} from "./decorations/widgets/image"
+export { imageControls } from "./decorations/imageControls"
+export {
+  DEFAULT_IMAGE_MENU_LABELS,
+  imageMenuLabels,
+  resolveImageMenuLabels,
+  type ImageMenuLabels,
+  type ImageMenuLabelsInput,
+} from "./decorations/imageContextMenu"
 export {
   DEFAULT_MERMAID_LABELS,
   mermaidLabels,
@@ -176,21 +199,47 @@ export {
   type ReferenceTarget,
 } from "./semantic/references"
 export { linkParts, type LinkParts } from "./semantic/link"
-export { imageParts, type ImageParts } from "./semantic/image"
 export {
   MAX_HTML_IMG_DIMENSION_PX,
-  MAX_HTML_IMG_TAG_CHARS,
   MAX_HTML_IMG_WIDTH_PERCENT,
+  formatImageModifiers,
   parseSafeHtmlImgHeight,
-  parseSafeHtmlImgTag,
   parseSafeHtmlImgWidth,
+  sameImageParts,
   sameSafeHtmlImgSize,
-  type SafeHtmlImg,
-  type SafeHtmlImgDecoding,
-  type SafeHtmlImgLoading,
+  splitImageLabel,
+  type ImageAlign,
+  type ImageAlignDefault,
+  type ImageParts,
   type SafeHtmlImgSize,
   type SafeHtmlImgWidth,
+} from "./semantic/imageLayout"
+export {
+  imageParagraph,
+  imageParts,
+  type ImageParagraphInfo,
+  type ImageParagraphItem,
+} from "./semantic/image"
+export {
+  MAX_HTML_IMG_BLOCK_CHARS,
+  MAX_HTML_IMG_BLOCK_ITEMS,
+  MAX_HTML_IMG_TAG_CHARS,
+  parseSafeHtmlImageBlock,
+  parseSafeHtmlImgTag,
+  type SafeHtmlImg,
+  type SafeHtmlImgAttr,
+  type SafeHtmlImgBlock,
+  type SafeHtmlImgBlockItem,
+  type SafeHtmlImgDecoding,
+  type SafeHtmlImgLoading,
+  type SafeHtmlImgWrapperTag,
 } from "./semantic/htmlImg"
+export {
+  inspectImageTarget,
+  planImageEdit,
+  type ImageEdit,
+  type InspectedImageTarget,
+} from "./format/imageEdit"
 export { toggleKeyBindings, toggleShortcutBindings, toggleShortcutLabels } from "./modes/livePreview"
 export { markdownKeyBindings, markdownKeymap, markdownShortcutBindings, markdownShortcutLabels } from "./format/commands"
 export { continueList, indentList, listKeymap, outdentList } from "./format/lists"
@@ -318,6 +367,8 @@ export { inVerbatim } from "./parse/verbatim"
 export interface EngineOptions {
   resolveImageSrc?: (src: string) => string
   imageBrokenLabel?: (src: string) => string
+  imageAlignDefault?: ImageAlignDefault
+  imageMenuLabels?: ImageMenuLabelsInput
   mermaidLabels?: MermaidLabelsInput
   tableLabels?: TableLabelsInput
   defaultLivePreview?: boolean
@@ -331,6 +382,9 @@ const IDENTITY_IMAGE_RESOLVER = (src: string) => src
 const imageResolverCompartmentFacet = Facet.define<Compartment, Compartment | null>({
   combine: values => values[values.length - 1] ?? null,
 })
+const imageAlignDefaultCompartmentFacet = Facet.define<Compartment, Compartment | null>({
+  combine: values => values[values.length - 1] ?? null,
+})
 
 export function setImageResolver(view: EditorView, resolveImageSrc: (src: string) => string): void {
   const compartment = view.state.facet(imageResolverCompartmentFacet)
@@ -341,10 +395,21 @@ export function setImageResolver(view: EditorView, resolveImageSrc: (src: string
   })
 }
 
+export function setImageAlignDefault(view: EditorView, align: ImageAlignDefault): void {
+  if (view.state.facet(imageAlignDefault) === align) return
+  const compartment = view.state.facet(imageAlignDefaultCompartmentFacet)
+  if (!compartment) return
+  view.dispatch({
+    effects: compartment.reconfigure(imageAlignDefault.of(align)),
+    annotations: imageResolverReconfigure.of(true),
+  })
+}
+
 export function editorExtensions(options: EngineOptions = {}) {
   const live = options.defaultLivePreview !== false
   const policy = options.performancePolicy ?? null
   const imageResolverCompartment = new Compartment()
+  const imageAlignDefaultCompartment = new Compartment()
   return [
     markdownSyntaxCompartment.of(markdownSyntaxExtension(options.markdownSyntax)),
     emojiCompletion,
@@ -370,12 +435,18 @@ export function editorExtensions(options: EngineOptions = {}) {
     tableCaretFollower,
     livePreviewCompartment.of(live ? livePreviewExt() : []),
     tableContextMenu,
+    imageControls(),
     codeSyntaxHighlighting(),
     isLivePreview.init(() => live),
     toggleKeymap,
     imageResolverCompartmentFacet.of(imageResolverCompartment),
     imageResolverCompartment.of(imageResolver.of(options.resolveImageSrc ?? IDENTITY_IMAGE_RESOLVER)),
+    imageAlignDefaultCompartmentFacet.of(imageAlignDefaultCompartment),
+    imageAlignDefaultCompartment.of(
+      options.imageAlignDefault !== undefined ? imageAlignDefault.of(options.imageAlignDefault) : [],
+    ),
     imageBrokenLabel.of(options.imageBrokenLabel ?? defaultBroken),
+    imageMenuLabels.of(resolveImageMenuLabels(options.imageMenuLabels)),
     mermaidLabels.of(resolveMermaidLabels(options.mermaidLabels)),
     tableLabels.of(resolveTableLabels(options.tableLabels)),
     mediaInspectHandler.of(options.onInspectMedia ?? null),

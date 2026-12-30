@@ -287,7 +287,7 @@ describe("media inspection (ImageWidget & MermaidWidget)", () => {
       state: { facet: () => null },
     } as unknown as EditorView
 
-    const first = new ImageWidget("hero.png", "Hero", "resolved://hero.png")
+    const first = new ImageWidget({ src: "hero.png", alt: "Hero", title: null, size: null, align: null }, "resolved://hero.png")
     const wrap1 = first.toDOM(fakeView)
     const img1 = wrap1.querySelector("img.omd-image") as HTMLImageElement
     document.body.appendChild(wrap1)
@@ -301,7 +301,7 @@ describe("media inspection (ImageWidget & MermaidWidget)", () => {
       wrap1.remove()
     }
 
-    const second = new ImageWidget("hero.png", "Hero", "resolved://hero.png")
+    const second = new ImageWidget({ src: "hero.png", alt: "Hero", title: null, size: null, align: null }, "resolved://hero.png")
     const wrap2 = second.toDOM(fakeView)
     const img2 = wrap2.querySelector("img.omd-image") as HTMLImageElement
     expect(img2.width).toBe(1200)

@@ -8,6 +8,7 @@ import {
   sanitizePrintSetup,
   type AutoPairOptions,
   type HeadingPageBreak,
+  type ImageAlignDefault,
   type MarkdownSyntaxOptions,
   type PageOrientation,
   type PaperName,
@@ -15,7 +16,7 @@ import {
 import type { StoredLocale } from "./i18n"
 
 export { pageSetupFromSettings } from "./exportPolicy"
-export { sameMarkdownSyntax }
+export { sameMarkdownSyntax, type ImageAlignDefault }
 
 export type AppTheme = "system" | "light" | "dark"
 export type DefaultEditorMode = "live" | "source"
@@ -75,6 +76,7 @@ export interface UserSettings {
   spellcheck: boolean
   autoPair: AutoPairOptions
   markdownSyntax: MarkdownSyntaxOptions
+  imageAlign: ImageAlignDefault
   locale: StoredLocale
   /** CSS pixel width the PNG exporter renders at (see `EXPORT_WIDTH_MIN/MAX`). */
   exportWidth: number
@@ -119,6 +121,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   spellcheck: false,
   autoPair: { ...DEFAULT_AUTO_PAIR },
   markdownSyntax: { ...DEFAULT_MARKDOWN_SYNTAX },
+  imageAlign: "left",
   locale: "auto",
   // A 4K/Retina-safe PNG: 800 CSS px at 2x yields 1600 px wide.
   exportWidth: EXPORT_WIDTH_DEFAULT,
@@ -178,6 +181,8 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
     superscript: flag(storedMarkdownSyntax.superscript, DEFAULT_MARKDOWN_SYNTAX.superscript),
   }
 
+  const imageAlign: ImageAlignDefault = raw.imageAlign === "center" ? "center" : "left"
+
   const locale: StoredLocale =
     raw.locale === "auto" || raw.locale === "en" || raw.locale === "zh" ? raw.locale : "auto"
 
@@ -225,6 +230,7 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
     spellcheck,
     autoPair,
     markdownSyntax,
+    imageAlign,
     locale,
     exportWidth,
     exportScale,

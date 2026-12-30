@@ -856,9 +856,134 @@ button, input, select, textarea { font-family: inherit; }
 }
 .editor-host .omd-inline-math { padding: 0 2px; cursor: pointer; border-radius: 4px; }
 .editor-host .omd-inline-math:hover { background: var(--omd-code-bg); }
+.editor-host .omd-image-wrap { display: inline; }
 .editor-host .omd-image { max-width: 100%; height: auto; border-radius: 4px; }
+.editor-host .omd-image-line--center { text-align: center; }
+.editor-host .omd-image-line--right { text-align: right; }
 .editor-host .cm-editor[data-omd-media-inspect="true"] .omd-image {
   cursor: zoom-in;
+}
+.editor-host .omd-image-overlay {
+  position: absolute;
+  pointer-events: none;
+  z-index: 20;
+}
+.editor-host .omd-image-resize-handle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 6px;
+  height: clamp(24px, 38%, 56px);
+  border-radius: 999px;
+  background: var(--omd-link);
+  border: 1.5px solid var(--omd-bg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  pointer-events: auto;
+  cursor: ew-resize;
+  opacity: 0.9;
+  transition: opacity 0.1s ease;
+}
+.editor-host .omd-image-resize-handle:hover {
+  opacity: 1;
+}
+.editor-host .omd-image-resize-handle--left {
+  left: 4px;
+}
+.editor-host .omd-image-resize-handle--right {
+  right: 4px;
+}
+.editor-host .omd-image-size-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #fff;
+  font-family: var(--omd-font-family-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.editor-host .omd-image-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 176px;
+  padding: 5px;
+  border: 1px solid var(--omd-border);
+  border-radius: 8px;
+  background: var(--omd-panel-bg);
+  color: var(--omd-fg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  font-family: var(--omd-ui-font-family);
+  font-size: 13px;
+  line-height: 1.4;
+  user-select: none;
+  animation: omd-fade-in 0.1s ease-out;
+}
+.editor-host .omd-image-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  padding: 6px 10px;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+.editor-host .omd-image-menu-label {
+  flex: 1;
+  white-space: nowrap;
+}
+.editor-host .omd-image-menu-check {
+  display: inline-flex;
+  align-items: center;
+  color: var(--omd-link);
+}
+.editor-host .omd-image-menu-item svg.omd-icon {
+  color: var(--omd-muted);
+  font-size: 14px;
+}
+.editor-host .omd-image-menu-item:hover:not(:disabled) svg.omd-icon,
+.editor-host .omd-image-menu-item:focus-visible:not(:disabled) svg.omd-icon,
+.editor-host .omd-image-menu-item.is-checked svg.omd-icon {
+  color: currentColor;
+}
+.editor-host .omd-image-menu-item:hover:not(:disabled),
+.editor-host .omd-image-menu-item:focus-visible:not(:disabled) {
+  background: var(--omd-row-hover);
+  outline: none;
+}
+.editor-host .omd-image-menu-item:focus-visible:not(:disabled) {
+  box-shadow: inset 0 0 0 1.5px var(--omd-link);
+  outline: none;
+}
+.editor-host .omd-image-menu-item.is-checked {
+  color: var(--omd-link);
+  background: var(--omd-row-active);
+  font-weight: 500;
+}
+.editor-host .omd-image-menu-item:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.editor-host .omd-image-menu-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--omd-border);
+}
+.editor-host .omd-mermaid {
+  user-select: none;
+  -webkit-user-select: none;
 }
 .editor-host .omd-mermaid .omd-block-body {
   overflow-x: auto;
@@ -1020,6 +1145,8 @@ button, input, select, textarea { font-family: inherit; }
   font-size: 0.875em;
   white-space: pre-wrap;
   overflow-x: auto;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .editor-host .omd-image-broken {
   font-size: 0.85em; color: var(--omd-error-fg); background: var(--omd-error-bg);

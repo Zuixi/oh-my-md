@@ -1,43 +1,45 @@
 import type { EditorView } from "@codemirror/view"
-import type { SafeHtmlImg } from "../../semantic/htmlImg"
+import type { ImageAlign, SafeHtmlImgBlock } from "../../semantic/htmlImg"
 import { BlockWidget, type BlockEmbed } from "../blockWidget"
-import { estimateHtmlImageBlockHeightPx } from "../widgetHeights"
+import { estimateHtmlImageBlockItemsHeightPx } from "../widgetHeights"
 import {
-  applyCachedImageAttributes,
   defaultBroken,
   imageBrokenLabel,
+  imageElement,
   peekCachedImageDimensions,
 } from "./image"
 
-/**
- * Block-level projection for a standalone CommonMark Type 7 `<img ...>` `HTMLBlock`.
- * Inherits `BlockWidget` `MediaLightbox` inspection on `.omd-image`, `</>` source reveal,
- * quote/list `BlockEmbed` styling, and full-cover `.omd-block-covered` selection overlays.
- */
 export class HtmlImageBlockWidget extends BlockWidget {
   constructor(
     rawSrc: string,
     pos: number,
-    readonly img: SafeHtmlImg,
-    readonly resolvedSrc: string,
+    readonly block: SafeHtmlImgBlock,
+    readonly resolvedSrcs: readonly string[],
+    readonly effectiveAlign: ImageAlign,
     embed?: BlockEmbed,
   ) {
     super(rawSrc, pos, embed)
   }
 
   protected get cssClass(): string {
-    return "omd-html-image"
+    return this.effectiveAlign === "left"
+      ? "omd-html-image"
+      : `omd-html-image omd-image-line--${this.effectiveAlign}`
   }
 
   override get estimatedHeight(): number {
-    return estimateHtmlImageBlockHeightPx(
-      this.img.size,
-      peekCachedImageDimensions(this.resolvedSrc),
+    return estimateHtmlImageBlockItemsHeightPx(
+      this.block,
+      this.resolvedSrcs,
+      peekCachedImageDimensions,
     )
   }
 
   override eq(other: HtmlImageBlockWidget): boolean {
-    return super.eq(other) && this.resolvedSrc === other.resolvedSrc
+    return super.eq(other)
+      && this.effectiveAlign === other.effectiveAlign
+      && this.resolvedSrcs.length === other.resolvedSrcs.length
+      && this.resolvedSrcs.every((src, i) => src === other.resolvedSrcs[i])
   }
 
   protected override renderPlaceholder(
@@ -45,33 +47,37 @@ export class HtmlImageBlockWidget extends BlockWidget {
     view?: EditorView,
     wrap?: HTMLElement,
   ): boolean {
-    const imgEl = document.createElement("img")
-    imgEl.className = "omd-image"
-    imgEl.alt = this.img.alt
-    if (this.img.title !== null) imgEl.title = this.img.title
-    imgEl.dataset.omdSrc = this.img.src
-    applyCachedImageAttributes(
-      imgEl,
-      this.resolvedSrc,
-      () => {
-        if (!this.isActive(el) || (wrap && !wrap.isConnected)) return
-        if (typeof view?.requestMeasure === "function") view.requestMeasure()
-      },
-      () => {
-        if (!this.isActive(el) || (wrap && !wrap.isConnected)) return
-        const label = view?.state
-          ? view.state.facet(imageBrokenLabel)(this.img.src)
-          : defaultBroken(this.img.src)
-        const span = Object.assign(document.createElement("span"), {
-          className: "omd-image-broken",
-          textContent: label,
-        })
-        imgEl.replaceWith(span)
-        if (typeof view?.requestMeasure === "function") view.requestMeasure()
-      },
-      this.img.size,
-    )
-    el.appendChild(imgEl)
+    for (let i = 0; i < this.block.items.length; i++) {
+      const item = this.block.items[i]
+      if (item.breakBefore) {
+        el.appendChild(document.createElement("br"))
+      }
+      const resolvedSrc = this.resolvedSrcs[i] ?? item.parts.src
+      const imgEl = imageElement(item.parts, {
+        resolvedSrc,
+        cached: true,
+        loading: item.parts.loading,
+        decoding: item.parts.decoding,
+        onLoad: () => {
+          if (!this.isActive(el) || (wrap && !wrap.isConnected)) return
+          if (typeof view?.requestMeasure === "function") view.requestMeasure()
+        },
+        onError: () => {
+          if (!this.isActive(el) || (wrap && !wrap.isConnected)) return
+          const label = view?.state
+            ? view.state.facet(imageBrokenLabel)(item.parts.src)
+            : defaultBroken(item.parts.src)
+          const span = Object.assign(document.createElement("span"), {
+            className: "omd-image-broken",
+            textContent: label,
+          })
+          imgEl.replaceWith(span)
+          if (typeof view?.requestMeasure === "function") view.requestMeasure()
+        },
+      })
+      imgEl.dataset.omdImageOffset = String(item.from)
+      el.appendChild(imgEl)
+    }
     return true
   }
 

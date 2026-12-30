@@ -154,6 +154,28 @@ describe("HTMLBlock complex-table gate", () => {
     expect(rows).toHaveLength(tableDoc.slice(from, to).split("\n").length)
     expect(new Set(rows.map(spec => spec.deco)).size).toBe(1)
   })
+
+  it("mounts wrapped html-image blocks with leading <br> or >128-char whitespace while keeping large non-image divs unsliced", () => {
+    const wrappedDoc = [
+      '<center><br><img src="a.png"></center>',
+      "",
+      `<div align="center">${" ".repeat(115)}<img src="b.png"></div>`,
+      "",
+      "tail",
+    ].join("\n")
+    const wrappedSpecs = SPECS_OF(makeState(wrappedDoc, [], { anchor: wrappedDoc.length }))
+    expect(tagged(wrappedSpecs, "widget:block:html-image")).toHaveLength(2)
+
+    const state = makeState(DOC, [], { anchor: DOC.length })
+    const spy = vi.spyOn(state.doc, "sliceString")
+    try {
+      const specs = SPECS_OF(state)
+      expect(specs.some(spec => spec.tag === "widget:block:html-image")).toBe(false)
+      expect(longestSlice(spy)).toBeLessThan(HTML.length)
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })
 
 describe("block selection overlay", () => {

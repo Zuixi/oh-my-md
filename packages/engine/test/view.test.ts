@@ -756,4 +756,22 @@ describe("view smoke (real EditorView)", () => {
     expect(errors.map(String)).toEqual([])
   })
 
+  it("renders aligned markdown image paragraphs and multi-image HTML blocks without exceptions", async () => {
+    const doc = [
+      "![hero|center|320](hero.png)",
+      "",
+      '<p align="center"><img src="a.png" width="45%"><img src="b.png" width="45%"></p>',
+      "",
+      "tail",
+    ].join("\n")
+    const { view, errors } = makeView(doc)
+    await tick()
+    expect(errors.map(String)).toEqual([])
+    expect(view.dom.querySelector(".cm-line.omd-image-line--center img.omd-image")).toBeTruthy()
+    const block = view.dom.querySelector(".omd-html-image.omd-image-line--center")
+    expect(block).toBeTruthy()
+    expect(block?.querySelectorAll("img.omd-image")).toHaveLength(2)
+    view.destroy()
+  })
+
 })

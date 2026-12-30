@@ -370,6 +370,9 @@ export const en: Record<string, string> = {
   "settings.label.autoPairBrackets": "Auto pair brackets",
   "settings.label.autoPairQuotes": "Auto pair quotes",
   "settings.label.autoPairMarkdown": "Auto pair Markdown syntax",
+  "settings.label.imageAlign": "Standalone image alignment",
+  "settings.imageAlign.left": "Left",
+  "settings.imageAlign.center": "Center",
   "settings.label.syntaxSubscript": "Subscript (~text~)",
   "settings.note.syntaxSubscript": "Off by default to avoid matching ranges like 4~6. Standard <sub> tags always work.",
   "settings.label.syntaxSuperscript": "Superscript (^text^)",
@@ -492,4 +495,11 @@ export const en: Record<string, string> = {
   "table.menu.clearCell": "Clear cell",
   "table.menu.viewSource": "View source",
   "table.menu.exitSource": "Exit source view",
+
+  "imageMenu.aria": "Image actions",
+  "imageMenu.originalSize": "Original size",
+  "imageMenu.alignLeft": "Align left",
+  "imageMenu.alignCenter": "Align center",
+  "imageMenu.alignRight": "Align right",
+  "imageMenu.viewSource": "View source",
 }

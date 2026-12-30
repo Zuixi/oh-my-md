@@ -32,6 +32,7 @@ describe("settings model", () => {
       spellcheck: false,
       autoPair: { brackets: true, quotes: true, markdownSyntax: true },
       markdownSyntax: { subscript: false, superscript: false },
+      imageAlign: "left",
       locale: "auto",
       // Retina-safe PNG export: 800 CSS px at 2x = 1600 px wide.
       exportWidth: 800,
@@ -123,6 +124,7 @@ describe("settings model", () => {
       spellcheck: true,
       autoPair: { brackets: false, quotes: true, markdownSyntax: false },
       markdownSyntax: { subscript: true, superscript: false },
+      imageAlign: "center",
       locale: "auto",
       exportWidth: 1200,
       exportScale: 3,
@@ -151,6 +153,7 @@ describe("settings model", () => {
       spellcheck: true,
       autoPair: { brackets: false, quotes: true, markdownSyntax: false },
       markdownSyntax: { subscript: true, superscript: false },
+      imageAlign: "center",
       locale: "auto",
       exportWidth: 1200,
       exportScale: 3,

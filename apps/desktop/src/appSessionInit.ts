@@ -67,12 +67,14 @@ export async function loadInitialSettings(host: AppSessionInitHost): Promise<Use
           ...(!sameAutoPair(saved.autoPair, current.autoPair) ? { autoPair: saved.autoPair } : {}),
           ...(syntaxChanged ? { markdownSyntax: saved.markdownSyntax } : {}),
           ...(saved.tabSize !== current.tabSize ? { tabSize: saved.tabSize } : {}),
+          ...(saved.imageAlign !== current.imageAlign ? { imageAlign: saved.imageAlign } : {}),
         }
         if (
           diff.spellcheck !== undefined
           || diff.autoPair !== undefined
           || diff.markdownSyntax !== undefined
           || diff.tabSize !== undefined
+          || diff.imageAlign !== undefined
         ) {
           if (host.applyEditorSettings) {
             host.applyEditorSettings(diff)

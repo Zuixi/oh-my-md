@@ -329,10 +329,10 @@ describe("table cell link and image semantics", () => {
 
   it("reads an inline image's formatted, entity-decoded alt and title", () => {
     expect(parseCell('![a *b* &amp; c](a.png "caption")')).toEqual([{
-      type: "image", src: "a.png", alt: "a b & c", title: "caption",
+      type: "image", src: "a.png", alt: "a b & c", title: "caption", size: null, align: null,
     }])
     expect(parseCell("![](empty.png)")).toEqual([
-      { type: "image", src: "empty.png", alt: "", title: null },
+      { type: "image", src: "empty.png", alt: "", title: null, size: null, align: null },
     ])
   })
 
@@ -342,7 +342,7 @@ describe("table cell link and image semantics", () => {
         ? { href: "img.png", title: "title" }
         : null
     expect(parseCell("![ref][id]", { resolveReference })).toEqual([
-      { type: "image", src: "img.png", alt: "ref", title: "title" },
+      { type: "image", src: "img.png", alt: "ref", title: "title", size: null, align: null },
     ])
   })
 

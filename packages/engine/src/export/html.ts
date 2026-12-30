@@ -1,44 +1,29 @@
 import type { EditorState } from "@codemirror/state"
 import type { SyntaxNode } from "@lezer/common"
+import { imageAlignDefault } from "../decorations/widgets/image"
 import { parseComplexTableBlock } from "../parse/complexTable"
 import { resolveEmoji } from "../parse/emoji"
 import { decodeHtmlEntity } from "../parse/entities"
 import { parseFenceInfo } from "../fenceInfo"
 import { linkParts, type LinkParts } from "../semantic/link"
 import { headingPlainText, isEffectiveHeading, isEffectiveSetextHeading } from "../semantic/heading"
-import { parseSafeHtmlImgTag } from "../semantic/htmlImg"
-import { imageParts } from "../semantic/image"
+import { parseSafeHtmlImageBlock, parseSafeHtmlImgTag, type SafeHtmlImgBlock } from "../semantic/htmlImg"
+import { imageParagraph, imageParts, type ImageAlign } from "../semantic/image"
 import { escapeParts } from "../semantic/breaks"
 import {
-  footnoteIdFromDef,
-  footnoteIdFromRef,
-  footnoteSlug,
-  joinRendered,
-  mapRendered,
-  prepareExportDocument,
-  prepareExportDocumentAsync,
-  taskCheckboxHtml,
-  type ExportContext,
+  footnoteIdFromDef, footnoteIdFromRef, footnoteSlug, joinRendered, mapRendered,
+  prepareExportDocument, prepareExportDocumentAsync, taskCheckboxHtml, type ExportContext,
 } from "./exportDoc"
 import { loadKatexExportCss } from "./katexAssets"
 import { EXPORT_BODY_CSS } from "./styles"
 import { anchorHtml, escapeHtml, imageHtml, richImageSrc, type RichImageOptions } from "./primitives"
 import { mathTexOf } from "../semantic/math"
-import {
-  renderCodeHtml,
-  renderMathHtml,
-  renderMermaidHtml,
-  type ExportMermaidLabels,
-} from "./richRenderers"
+import { renderCodeHtml, renderMathHtml, renderMermaidHtml, type ExportMermaidLabels } from "./richRenderers"
 import { richComplexTableHtml, richTableHtml, syncComplexTableHtml, syncTableHtml } from "./tableHtml"
 import { sanitizeRawAnchorTag } from "./sanitize"
 import { EXPORT_NATIVE_CSP_META, EXPORT_READY_SCRIPT } from "./readyScript"
 import {
-  DEFAULT_PRINT_SETUP,
-  isExplicitPageBreakHtml,
-  PAGE_BREAK_HTML,
-  renderPrintCss,
-  type PrintSetup,
+  DEFAULT_PRINT_SETUP, isExplicitPageBreakHtml, PAGE_BREAK_HTML, renderPrintCss, type PrintSetup,
 } from "./printSetup"
 
 const SKIP = new Set([
@@ -46,6 +31,51 @@ const SKIP = new Set([
   "UnderlineMark", "KbdMark", "CodeMark", "CodeInfo", "LinkMark", "QuoteMark",
   "ListMark", "TableDelimiter", "RiseMark", "FootnoteMark",
 ])
+
+function imageAlignClassAttr(align: ImageAlign): string {
+  if (align === "center") return ' class="omd-image-line--center"'
+  if (align === "right") return ' class="omd-image-line--right"'
+  return ""
+}
+
+function paragraphOpenTag(node: SyntaxNode, state: EditorState, ctx: ExportContext): string {
+  const imgPara = imageParagraph(node, ctx.refs)
+  if (!imgPara) return "<p>"
+  const effective = imgPara.explicitAlign ?? state.facet(imageAlignDefault)
+  return `<p${imageAlignClassAttr(effective)}>`
+}
+
+function wrapHtmlImageBlock(
+  block: SafeHtmlImgBlock,
+  effective: ImageAlign,
+  itemsHtml: string,
+): string {
+  if (block.tag === null && effective === "left") return itemsHtml
+  return `<div${imageAlignClassAttr(effective)}>${itemsHtml}</div>`
+}
+
+function syncHtmlImageBlock(block: SafeHtmlImgBlock, state: EditorState): string {
+  const effective = block.align ?? state.facet(imageAlignDefault)
+  const itemsHtml = block.items
+    .map(item => `${item.breakBefore ? "<br>" : ""}${imageHtml(item.parts)}`)
+    .join("")
+  return wrapHtmlImageBlock(block, effective, itemsHtml)
+}
+
+function richHtmlImageBlock(
+  block: SafeHtmlImgBlock,
+  state: EditorState,
+  opts: ExportRichHtmlOptions,
+  ctx: ExportContext,
+): string | Promise<string> {
+  const effective = block.align ?? state.facet(imageAlignDefault)
+  const renderedItems = block.items.map(item =>
+    ctx.schedule(() => richImageSrc(item.parts.src, opts))
+      .then(src => `${item.breakBefore ? "<br>" : ""}${imageHtml({ ...item.parts, src })}`),
+  )
+  return mapRendered(joinRendered(renderedItems), itemsHtml =>
+    wrapHtmlImageBlock(block, effective, itemsHtml))
+}
 
 function children(
   node: SyntaxNode,
@@ -81,14 +111,10 @@ function codeBlockText(node: SyntaxNode, state: EditorState): string {
   for (let child = node.firstChild; child; child = child.nextSibling) {
     if (child.name === "CodeText") parts.push(state.doc.sliceString(child.from, child.to))
   }
-  // An empty fenced block has no CodeText child; never fall back to the raw
-  // fence delimiters (`\`\`\`mermaid\n\`\`\``). Indented CodeBlocks without
-  // CodeText children still fall back to their raw slice.
   if (node.name === "FencedCode") return parts.join("")
   return parts.length > 0 ? parts.join("") : state.doc.sliceString(node.from, node.to)
 }
 
-/** `3. a` exports as `<ol start="3">`; a list starting at 1 keeps the bare `<ol>`. */
 function orderedListOpen(node: SyntaxNode, state: EditorState): string {
   const mark = node.getChild("ListItem")?.getChild("ListMark")
   const start = mark ? Number.parseInt(state.doc.sliceString(mark.from, mark.to), 10) : 1
@@ -134,7 +160,7 @@ function render(node: SyntaxNode, state: EditorState, ctx: ExportContext): strin
     case "ATXHeading4": return headingTag(4, node, ctx, inline(node, state, ctx))
     case "ATXHeading5": return headingTag(5, node, ctx, inline(node, state, ctx))
     case "ATXHeading6": return headingTag(6, node, ctx, inline(node, state, ctx))
-    case "Paragraph": return `<p>${inline(node, state, ctx)}</p>`
+    case "Paragraph": return `${paragraphOpenTag(node, state, ctx)}${inline(node, state, ctx)}</p>`
     case "Emphasis": return `<em>${inline(node, state, ctx)}</em>`
     case "StrongEmphasis": return `<strong>${inline(node, state, ctx)}</strong>`
     case "Strikethrough": return `<del>${inline(node, state, ctx)}</del>`
@@ -173,20 +199,18 @@ function render(node: SyntaxNode, state: EditorState, ctx: ExportContext): strin
       if (anchor !== null) return anchor
       if (isExplicitPageBreakHtml(raw)) return PAGE_BREAK_HTML
       const img = parseSafeHtmlImgTag(raw)
-      if (img) return imageHtml(img.src, img.alt, img.title, img.size)
+      if (img) return imageHtml(img)
       return escapeHtml(raw)
     }
     case "Image": {
       const parts = imageParts(node, ctx.refs)
       if (!parts) return escapeHtml(state.doc.sliceString(node.from, node.to))
-      return imageHtml(parts.src, parts.alt, parts.title)
+      return imageHtml(parts)
     }
     case "Entity": {
       const raw = state.doc.sliceString(node.from, node.to)
       return escapeHtml(decodeHtmlEntity(raw) ?? raw)
     }
-    // Escape 只导出被转义的字符；HardBreak 导出换行本身。两者都走 semantic/breaks
-    // 的共享 accessor，与预览/cell 投影保持同一份语义。
     case "Escape": {
       const parts = escapeParts(node)
       if (!parts) return escapeHtml(state.doc.sliceString(node.from, node.to))
@@ -207,8 +231,8 @@ function render(node: SyntaxNode, state: EditorState, ctx: ExportContext): strin
     case "HTMLBlock": {
       const raw = state.doc.sliceString(node.from, node.to)
       if (isExplicitPageBreakHtml(raw)) return PAGE_BREAK_HTML
-      const img = parseSafeHtmlImgTag(raw)
-      if (img) return imageHtml(img.src, img.alt, img.title, img.size)
+      const imgBlock = parseSafeHtmlImageBlock(raw)
+      if (imgBlock) return syncHtmlImageBlock(imgBlock, state)
       const model = parseComplexTableBlock(raw)
       if (model) return syncComplexTableHtml(model)
       return escapeHtml(raw)
@@ -226,11 +250,6 @@ function printStyleTag(setup?: PrintSetup): string {
   return `<style>${renderPrintCss(setup ?? DEFAULT_PRINT_SETUP)}</style>`
 }
 
-/**
- * Source gaps before the first block are text nodes. They make that heading
- * `:not(:first-child)`, so an opt-in heading break inserts a blank first page.
- * Whitespace inside the first block stays put.
- */
 function exportDocumentBody(body: string): string {
   return body.trimStart()
 }
@@ -248,24 +267,11 @@ export function exportHtml(state: EditorState, print?: PrintSetup): string {
   return `<!doctype html><html><head><meta charset="utf-8">${EXPORT_CSP_META}<title>${exportTitleHtml(print)}</title><style>${EXPORT_BODY_CSS}</style>${printStyleTag(print)}</head><body>${body}</body></html>`
 }
 
-// ---------------------------------------------------------------------------
-// Rich async export: KaTeX math, Shiki code, Mermaid SVG
-// ---------------------------------------------------------------------------
-
 export interface ExportRichHtmlOptions extends RichImageOptions {
-  /** Page setup embedded after base typography and before custom CSS. Defaults to the shared contract. */
   print?: PrintSetup
-  /** Explicit export theme; drives the data-omd-theme/data-theme root attributes. */
   theme?: "light" | "dark"
-  /** Use the full render width instead of the 720px reading column (native screenshots). */
   fullWidth?: boolean
-  /** User custom CSS, appended after the base typography so it wins. */
   customCss?: string
-  /**
-   * Emit the native readiness handshake script. Defaults to true so the native
-   * PDF/PNG exporters can await it; a standalone `.html` file passes false and
-   * gets the no-script CSP meta instead.
-   */
   includeReadyScript?: boolean
   mermaidLabels?: ExportMermaidLabels
 }
@@ -307,9 +313,6 @@ function richHeading(
   opts: ExportRichHtmlOptions,
   ctx: ExportContext,
 ): string | Promise<string> {
-  // Reserve the slug synchronously in pre-order tree traversal before any
-  // async child (e.g. local image or math) resolves, so duplicate headings
-  // never swap suffixes based on completion order.
   const id = ctx.nextHeadingId(headingPlainText(node, ctx.refs))
   const attr = id ? ` id="${escapeHtml(id)}"` : ""
   return mapRendered(richChildren(node, state, opts, ctx), inner =>
@@ -349,7 +352,7 @@ function renderRich(
     case "Image": {
       const parts = imageParts(node, ctx.refs)
       if (!parts) return escapeHtml(state.doc.sliceString(node.from, node.to))
-      return ctx.schedule(() => richImageSrc(parts.src, opts)).then(src => imageHtml(src, parts.alt, parts.title))
+      return ctx.schedule(() => richImageSrc(parts.src, opts)).then(src => imageHtml({ ...parts, src }))
     }
     case "Link":
     case "Autolink": {
@@ -368,18 +371,15 @@ function renderRich(
       const img = parseSafeHtmlImgTag(raw)
       if (img) {
         return ctx.schedule(() => richImageSrc(img.src, opts))
-          .then(src => imageHtml(src, img.alt, img.title, img.size))
+          .then(src => imageHtml({ ...img, src }))
       }
       return escapeHtml(raw)
     }
     case "HTMLBlock": {
       const raw = state.doc.sliceString(node.from, node.to)
       if (isExplicitPageBreakHtml(raw)) return PAGE_BREAK_HTML
-      const img = parseSafeHtmlImgTag(raw)
-      if (img) {
-        return ctx.schedule(() => richImageSrc(img.src, opts))
-          .then(src => imageHtml(src, img.alt, img.title, img.size))
-      }
+      const imgBlock = parseSafeHtmlImageBlock(raw)
+      if (imgBlock) return richHtmlImageBlock(imgBlock, state, opts, ctx)
       const model = parseComplexTableBlock(raw)
       if (model) return richComplexTableHtml(model, opts, ctx)
       return escapeHtml(raw)
@@ -407,7 +407,10 @@ function renderRich(
     case "ATXHeading4": return richHeading(4, node, state, opts, ctx)
     case "ATXHeading5": return richHeading(5, node, state, opts, ctx)
     case "ATXHeading6": return richHeading(6, node, state, opts, ctx)
-    case "Paragraph": return mapRendered(richChildren(node, state, opts, ctx), s => `<p>${s}</p>`)
+    case "Paragraph": {
+      const open = paragraphOpenTag(node, state, ctx)
+      return mapRendered(richChildren(node, state, opts, ctx), s => `${open}${s}</p>`)
+    }
     case "Emphasis": return mapRendered(richChildren(node, state, opts, ctx), s => `<em>${s}</em>`)
     case "StrongEmphasis": return mapRendered(richChildren(node, state, opts, ctx), s => `<strong>${s}</strong>`)
     case "Strikethrough": return mapRendered(richChildren(node, state, opts, ctx), s => `<del>${s}</del>`)
@@ -421,15 +424,11 @@ function renderRich(
     case "ListItem": return mapRendered(richChildren(node, state, opts, ctx), s => `<li>${s}</li>`)
     case "Blockquote": return mapRendered(richChildren(node, state, opts, ctx), s => `<blockquote>${s}</blockquote>`)
     default:
-      // Any unrecognised container: walk children richly so nested math/code is rendered.
       if (node.firstChild) return richChildren(node, state, opts, ctx)
-      // True leaf: delegate to synchronous renderer.
       return render(node, state, ctx)
   }
 }
 
-// Dark-scheme mapping for dual-theme shiki output; scoped to the export
-// document's explicit theme attribute (mirrors the app stylesheet).
 const SHIKI_DARK_CSS = `<style>
 html[data-omd-theme="dark"] .shiki,
 html[data-omd-theme="dark"] .shiki span {
@@ -441,7 +440,6 @@ html[data-omd-theme="dark"] .shiki span {
 }
 </style>`
 
-/** Prevent user CSS from closing the style element and injecting markup. */
 function escapeStyleText(css: string): string {
   return css.replace(/<\/style/gi, "<\\/style")
 }
@@ -451,11 +449,7 @@ export async function exportRichHtml(
   options: ExportRichHtmlOptions = {},
 ): Promise<string> {
   const theme = options.theme ?? "light"
-  // Standalone `.html` files must not carry the native handshake script: it is
-  // dead weight there, and the document gets the no-script CSP instead.
   const includeReadyScript = options.includeReadyScript ?? true
-  // Both shapes carry a policy: the standalone file forbids every script, and
-  // the native inline document allows exactly the readiness handshake by hash.
   const csp = includeReadyScript ? EXPORT_NATIVE_CSP_META : EXPORT_CSP_META
   const readyScript = includeReadyScript ? EXPORT_READY_SCRIPT : ""
   const ctx = await prepareExportDocumentAsync(state)
@@ -474,13 +468,7 @@ export async function exportRichHtml(
     throw error
   }
   const body = exportDocumentBody(renderedBody)
-  // Only load and inline the KaTeX stylesheet + 20 woff2 fonts when the
-  // rendered document actually contains KaTeX output (including table cells).
   const katexCss = ctx.hasMath() ? await loadKatexExportCss() : ""
-  // KaTeX first so both the base typography and user CSS can override it.
-  // `@media print` adds zero CSS specificity, so `printStyle` must follow
-  // `baseStyle`/`widthStyle` to reset body padding/max-width while preceding
-  // `customStyle` so user `@page` and print rules win.
   const katexStyle = katexCss ? `<style>${katexCss}</style>` : ""
   const baseStyle = `<style>${EXPORT_BODY_CSS}</style>`
   const widthStyle = options.fullWidth

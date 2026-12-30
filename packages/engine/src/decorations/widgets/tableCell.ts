@@ -1,6 +1,6 @@
 import { parseCell, type CellNode, type CellParseOptions } from "../../parse/cell"
 import { tableCellAt, type TableCellData, type TableData } from "../../tables/model"
-import { applyCachedImageAttributes } from "./image"
+import { imageElement } from "./image"
 
 export { tableCellAt }
 
@@ -60,18 +60,17 @@ function renderCellNode(parent: HTMLElement, node: CellNode, resolveSrc?: Resolv
         parent.appendChild(document.createTextNode(rawEmpty))
         return
       }
-      const img = document.createElement("img")
-      img.alt = node.alt
-      if (node.title !== null) img.title = node.title
-      img.className = "omd-image"
-      img.dataset.omdSrc = node.src
       const resolved = resolveSrc ? resolveSrc(node.src) : node.src
-      applyCachedImageAttributes(img, resolved, undefined, () => {
-        img.replaceWith(Object.assign(document.createElement("span"), {
-          className: "omd-image-broken",
-          textContent: node.src,
-        }))
-      }, node.size)
+      const img = imageElement(node, {
+        resolvedSrc: resolved,
+        cached: true,
+        onError: () => {
+          img.replaceWith(Object.assign(document.createElement("span"), {
+            className: "omd-image-broken",
+            textContent: node.src,
+          }))
+        },
+      })
       parent.appendChild(img)
       return
     }

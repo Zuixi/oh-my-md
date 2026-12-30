@@ -430,6 +430,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       spellcheck: settings.spellcheck,
       autoPair: settings.autoPair,
       markdownSyntax: settings.markdownSyntax,
+      imageAlign: settings.imageAlign,
       readOnly,
       performancePolicy: documentScaleRegistry.performancePolicy(tabId),
       onInspectMedia: target => { if (isActiveBinding()) deps.onInspectMedia?.(target) },
@@ -449,6 +450,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
         autoPair: settings.autoPair,
         markdownSyntax: settings.markdownSyntax,
         tabSize: settings.tabSize,
+        imageAlign: settings.imageAlign,
       })
       if (tabId !== undefined) {
         setEditorDocumentContext(view, tabDocPath(tabId), tabAssetToken(tabId))

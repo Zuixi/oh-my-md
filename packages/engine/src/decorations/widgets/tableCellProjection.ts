@@ -17,7 +17,7 @@ import {
   stringReferenceContext,
   type MarkdownReferenceContext,
 } from "../../semantic/references"
-import { applySafeHtmlImgSize } from "./image"
+import { imageElement } from "./image"
 import type { ResolveSrc } from "./tableCell"
 
 const EMPHASIS_TAG: Record<string, string> = {
@@ -380,15 +380,10 @@ function renderNode(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): void
         appendText(parent, raw, node.from, node.to)
         return
       }
-      const img = document.createElement("img")
-      img.className = "omd-image"
-      img.alt = htmlImg.alt
-      applySafeHtmlImgSize(img, htmlImg.size)
-      img.src = ctx.options?.resolveSrc ? ctx.options.resolveSrc(htmlImg.src) : htmlImg.src
-      img.dataset.omdSrc = htmlImg.src
+      const resolvedSrc = ctx.options?.resolveSrc ? ctx.options.resolveSrc(htmlImg.src) : htmlImg.src
+      const img = imageElement(htmlImg, { resolvedSrc })
       img.dataset.from = String(node.from)
       img.dataset.to = String(node.to)
-      if (htmlImg.title !== null) img.title = htmlImg.title
       parent.appendChild(img)
       return
     }
@@ -499,14 +494,10 @@ function renderImage(parent: HTMLElement, node: SyntaxNode, ctx: RenderCtx): voi
     appendText(parent, ctx.source.slice(node.from, node.to), node.from, node.to)
     return
   }
-  const img = document.createElement("img")
-  img.className = "omd-image"
-  img.alt = parts.alt
-  img.src = ctx.options?.resolveSrc ? ctx.options.resolveSrc(parts.src) : parts.src
-  img.dataset.omdSrc = parts.src
+  const resolvedSrc = ctx.options?.resolveSrc ? ctx.options.resolveSrc(parts.src) : parts.src
+  const img = imageElement(parts, { resolvedSrc })
   img.dataset.from = String(node.from)
   img.dataset.to = String(node.to)
-  if (parts.title !== null) img.title = parts.title
   parent.appendChild(img)
 }
 

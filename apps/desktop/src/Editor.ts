@@ -9,11 +9,13 @@ import {
   markdownSyntaxFacet,
   sameMarkdownSyntax,
   setAutoPair,
+  setImageAlignDefault,
   setImageResolver,
   setMarkdownSyntax,
   type AutoPairOptions,
   type DocumentIndexSnapshot,
   type EditorPerformancePolicy,
+  type ImageAlignDefault,
   type MarkdownSyntaxOptions,
   type MediaInspectHandler,
   type OrderedListNormalizationNotice,
@@ -62,6 +64,7 @@ export interface CreateEditorOptions {
   spellcheck?: boolean
   autoPair?: AutoPairOptions
   markdownSyntax?: MarkdownSyntaxOptions
+  imageAlign?: ImageAlignDefault
   readOnly?: boolean
   defaultLivePreview?: boolean
   onModeChange?: (isLive: boolean) => void
@@ -261,11 +264,16 @@ export function setEditorMarkdownSyntax(view: EditorView, options: MarkdownSynta
   view.dispatch({ effects: setMarkdownSyntax(options) })
 }
 
+export function setEditorImageAlign(view: EditorView, align: ImageAlignDefault): void {
+  if (view.state instanceof EditorState) setImageAlignDefault(view, align)
+}
+
 export interface EditorSettingsUpdate {
   readonly spellcheck?: boolean
   readonly autoPair?: AutoPairOptions
   readonly markdownSyntax?: MarkdownSyntaxOptions
   readonly tabSize?: number
+  readonly imageAlign?: ImageAlignDefault
 }
 
 export function applyEditorSettings(
@@ -289,6 +297,9 @@ export function applyEditorSettings(
     effects.push(tabSizeCompartment.reconfigure(EditorState.tabSize.of(update.tabSize)))
   }
   if (effects.length > 0) view.dispatch({ effects })
+  if (update.imageAlign !== undefined) {
+    setEditorImageAlign(view, update.imageAlign)
+  }
 }
 
 const CONTENT_INLINE_PAD_PX = 24
@@ -355,6 +366,19 @@ function createEditorState(
           options.onAssetImageError ? () => options.onAssetImageError?.(null) : undefined,
         ),
         imageBrokenLabel: (src: string) => t("image.broken", { src }),
+        imageAlignDefault: options.imageAlign ?? "left",
+        imageMenuLabels: () => ({
+          ariaLabel: t("imageMenu.aria"),
+          width25: "25%",
+          width50: "50%",
+          width75: "75%",
+          width100: "100%",
+          originalSize: t("imageMenu.originalSize"),
+          alignLeft: t("imageMenu.alignLeft"),
+          alignCenter: t("imageMenu.alignCenter"),
+          alignRight: t("imageMenu.alignRight"),
+          viewSource: t("imageMenu.viewSource"),
+        }),
         mermaidLabels: () => ({
           empty: t("mermaid.empty"),
           loading: t("mermaid.loading"),

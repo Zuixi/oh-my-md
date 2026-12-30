@@ -218,6 +218,9 @@ export function useAppChrome(input: {
     if (sanitized.tabSize !== settingsRef.current.tabSize) {
       applyTabSize(sanitized.tabSize)
     }
+    if (sanitized.imageAlign !== settingsRef.current.imageAlign) {
+      applyEditorSettings({ imageAlign: sanitized.imageAlign })
+    }
     const localeChanged = sanitized.locale !== settingsRef.current.locale
     setSettings(sanitized)
     settingsRef.current = sanitized

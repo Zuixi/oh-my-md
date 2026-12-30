@@ -1,15 +1,30 @@
 import { Annotation, Facet } from "@codemirror/state"
 import { EditorView, WidgetType } from "@codemirror/view"
 import { BoundedLru } from "../../cache/boundedLru"
-import {
-  sameSafeHtmlImgSize,
-  type SafeHtmlImgSize,
+import type {
+  SafeHtmlImgDecoding,
+  SafeHtmlImgLoading,
 } from "../../semantic/htmlImg"
+import {
+  sameImageParts,
+  type ImageAlignDefault,
+  type ImageParts,
+  type SafeHtmlImgSize,
+} from "../../semantic/imageLayout"
 import { isInspectPointerEvent, mediaInspectHandler, trackInspectClick } from "../mediaInspect"
 
 export interface ImageDimensions {
   readonly width: number
   readonly height: number
+}
+
+export interface ImageElementOptions {
+  readonly resolvedSrc: string
+  readonly cached?: boolean
+  readonly onLoad?: () => void
+  readonly onError?: () => void
+  readonly loading?: SafeHtmlImgLoading | null
+  readonly decoding?: SafeHtmlImgDecoding | null
 }
 
 const IMAGE_DIMS_CACHE_MAX_ENTRIES = 512
@@ -39,24 +54,26 @@ export function clearImageDimensionsCacheForTest(): void {
   imageDimensionsCache.clear()
 }
 
-/** Return cached natural dimensions for `resolvedSrc` without changing LRU order. */
 export function peekCachedImageDimensions(resolvedSrc: string): ImageDimensions | undefined {
   if (!isCacheableImageKey(resolvedSrc)) return undefined
   return imageDimensionsCache.peek(resolvedSrc)?.dims
 }
 
-/**
- * Apply explicit HTML `<img>` width/height constraints (`px` or `%` width, `px` height).
- * Returns `true` when at least one explicit dimension was specified so callers preserve
- * the author's dimensions across `onload` instead of overwriting with `naturalWidth`/`Height`.
- */
-export function applySafeHtmlImgSize(
+function applySafeHtmlImgSize(
   img: HTMLImageElement,
   size: SafeHtmlImgSize | null | undefined,
 ): boolean {
   const width = size?.width
   const height = size?.height
   if (width === undefined && height === undefined) return false
+  if (typeof width === "number" && typeof height === "number") {
+    img.width = width
+    img.height = height
+    img.style.width = `${width}px`
+    img.style.aspectRatio = `${width} / ${height}`
+    img.style.height = "auto"
+    return true
+  }
   if (typeof width === "string") {
     img.style.width = width
   } else if (typeof width === "number") {
@@ -72,20 +89,17 @@ export function applySafeHtmlImgSize(
   return true
 }
 
-/**
- * Configure decode/lazy hints, explicit or cached aspect-ratio dimensions, and load/error
- * handlers before assigning `img.src` so synchronous or cached loads never miss
- * them and CM6 avoids late heightmap jumps.
- */
-export function applyCachedImageAttributes(
+function configureCachedImage(
   img: HTMLImageElement,
   resolvedSrc: string,
+  size: SafeHtmlImgSize | null | undefined,
   onLoad?: () => void,
   onError?: () => void,
-  size?: SafeHtmlImgSize | null,
+  loading?: SafeHtmlImgLoading | null,
+  decoding?: SafeHtmlImgDecoding | null,
 ): void {
-  img.decoding = "async"
-  img.loading = "lazy"
+  img.decoding = decoding ?? "async"
+  img.loading = loading ?? "lazy"
   const hasExplicitSize = applySafeHtmlImgSize(img, size)
   const cacheable = isCacheableImageKey(resolvedSrc)
   const cachedDims = !hasExplicitSize && cacheable
@@ -116,17 +130,42 @@ export function applyCachedImageAttributes(
   img.src = resolvedSrc
 }
 
-// 引擎不猜路径解析规则（http/data/相对路径/convertFileSrc 都是宿主的事），
-// desktop 通过 facet 注入；缺省原样返回。
+export function imageElement(
+  parts: ImageParts,
+  options: ImageElementOptions,
+): HTMLImageElement {
+  const img = document.createElement("img")
+  img.className = "omd-image"
+  img.alt = parts.alt
+  if (parts.title) img.title = parts.title
+  img.dataset.omdSrc = parts.src
+  if (options.cached) {
+    configureCachedImage(
+      img,
+      options.resolvedSrc,
+      parts.size,
+      options.onLoad,
+      options.onError,
+      options.loading,
+      options.decoding,
+    )
+    return img
+  }
+  applySafeHtmlImgSize(img, parts.size)
+  img.src = options.resolvedSrc
+  return img
+}
+
 export const imageResolver = Facet.define<(src: string) => string, (src: string) => string>({
   combine: values => values[values.length - 1] ?? ((s: string) => s),
 })
 
-/** Marks a targeted `setImageResolver` transaction so live decorations invalidate in place instead of re-seeding. */
+export const imageAlignDefault = Facet.define<ImageAlignDefault, ImageAlignDefault>({
+  combine: values => values[values.length - 1] ?? "left",
+})
+
 export const imageResolverReconfigure = Annotation.define<boolean>()
 
-// 缺省文案保持原样（🖼 ${src}（加载失败）），以便现有 view 测试与回归不破。
-// Desktop 通过 EngineOptions.imageBrokenLabel 注入本地化文案。
 export const defaultBroken = (src: string) => `🖼 ${src}（加载失败）`
 
 export const imageBrokenLabel = Facet.define<(src: string) => string, (src: string) => string>({
@@ -136,31 +175,42 @@ export const imageBrokenLabel = Facet.define<(src: string) => string, (src: stri
 export class ImageWidget extends WidgetType {
   private currentDom: HTMLElement | null = null
   constructor(
-    readonly src: string,
-    readonly alt: string,
+    readonly parts: ImageParts,
     readonly resolvedSrc: string,
-    readonly title: string | null = null,
-    readonly size: SafeHtmlImgSize | null = null,
+    readonly htmlLoading: SafeHtmlImgLoading | null = null,
+    readonly htmlDecoding: SafeHtmlImgDecoding | null = null,
   ) { super() }
   eq(other: ImageWidget) {
-    return this.src === other.src &&
-      this.alt === other.alt &&
-      this.resolvedSrc === other.resolvedSrc &&
-      this.title === other.title &&
-      sameSafeHtmlImgSize(this.size, other.size)
+    return sameImageParts(this.parts, other.parts)
+      && this.resolvedSrc === other.resolvedSrc
+      && this.htmlLoading === other.htmlLoading
+      && this.htmlDecoding === other.htmlDecoding
   }
   toDOM(view: EditorView) {
-    // Keep a stable wrapper as CodeMirror's tile.dom so onerror can swap the
-    // inner <img> for a broken-image label without detaching the widget root.
     const wrap = document.createElement("span")
     wrap.className = "omd-image-wrap"
-    const img = document.createElement("img")
-    img.alt = this.alt
-    if (this.title) img.title = this.title
-    img.className = "omd-image"
-    img.dataset.omdSrc = this.src
-    wrap.appendChild(img)
     this.currentDom = wrap
+    const img = imageElement(this.parts, {
+      resolvedSrc: this.resolvedSrc,
+      cached: true,
+      loading: this.htmlLoading,
+      decoding: this.htmlDecoding,
+      onLoad: () => {
+        if (wrap !== this.currentDom || !wrap.isConnected) return
+        if (typeof view?.requestMeasure === "function") view.requestMeasure()
+      },
+      onError: () => {
+        if (wrap !== this.currentDom || !wrap.isConnected) return
+        const label = view.state.facet(imageBrokenLabel)(this.parts.src)
+        const span = Object.assign(document.createElement("span"), {
+          className: "omd-image-broken",
+          textContent: label,
+        })
+        img.replaceWith(span)
+        if (wrap.isConnected && typeof view?.requestMeasure === "function") view.requestMeasure()
+      },
+    })
+    wrap.appendChild(img)
     img.addEventListener("mousedown", event => {
       if (!isInspectPointerEvent(event)) return
       const handler = view.state?.facet(mediaInspectHandler) ?? null
@@ -177,33 +227,14 @@ export class ImageWidget extends WidgetType {
         }
         handler({
           kind: "image",
-          src: this.src,
+          src: this.parts.src,
           resolvedSrc: this.resolvedSrc,
-          alt: this.alt,
-          title: this.title,
+          alt: this.parts.alt,
+          title: this.parts.title,
           editSource,
         })
       })
     })
-    applyCachedImageAttributes(
-      img,
-      this.resolvedSrc,
-      () => {
-        if (wrap !== this.currentDom || !wrap.isConnected) return
-        if (typeof view?.requestMeasure === "function") view.requestMeasure()
-      },
-      () => {
-        if (wrap !== this.currentDom || !wrap.isConnected) return
-        const label = view.state.facet(imageBrokenLabel)(this.src)
-        const span = Object.assign(document.createElement("span"), {
-          className: "omd-image-broken", textContent: label,
-        })
-        img.replaceWith(span)
-        // The broken label replaces an unsized <img>: re-measure where the swap happened.
-        if (wrap.isConnected && typeof view?.requestMeasure === "function") view.requestMeasure()
-      },
-      this.size,
-    )
     return wrap
   }
   destroy(dom: HTMLElement) {

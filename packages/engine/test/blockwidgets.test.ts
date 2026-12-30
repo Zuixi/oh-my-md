@@ -210,8 +210,10 @@ describe("block widget pipeline", () => {
     expect(new ProbeWidget("a", 0).eq(new ProbeWidget("b", 0))).toBe(false)
     expect(new CheckboxWidget(false, 1).eq(new CheckboxWidget(false, 2))).toBe(true)
     expect(new CheckboxWidget(false, 1).eq(new CheckboxWidget(true, 1))).toBe(false)
-    expect(new ImageWidget("a.png", "first", "/a.png")
-      .eq(new ImageWidget("a.png", "second", "/a.png"))).toBe(false)
+    expect(
+      new ImageWidget({ src: "a.png", alt: "first", title: null, size: null, align: null }, "/a.png")
+        .eq(new ImageWidget({ src: "a.png", alt: "second", title: null, size: null, align: null }, "/a.png")),
+    ).toBe(false)
     expect(new CodeWidget({ src: "x = 1", pos: 0, lang: "js", title: "" })
       .eq(new CodeWidget({ src: "x = 1", pos: 0, lang: "ts", title: "" }))).toBe(false)
     expect(new TableWidget("| a |\n|---|\n| 1 |", 0, table)

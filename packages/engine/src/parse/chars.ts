@@ -3,11 +3,14 @@
  * Use these instead of bare numbers so the parsed punctuation reads as the
  * character it is. Never hard-code a different literal for the same character.
  */
-export const CHAR_NEWLINE = 10
-export const CHAR_CARRIAGE_RETURN = 13
 export const CHAR_TAB = 9
+export const CHAR_NEWLINE = 10
+export const CHAR_FORM_FEED = 12
+export const CHAR_CARRIAGE_RETURN = 13
 export const CHAR_SPACE = 32
+export const CHAR_DOUBLE_QUOTE = 34
 export const CHAR_DOLLAR = 36
+export const CHAR_SINGLE_QUOTE = 39
 export const CHAR_PLUS = 43
 export const CHAR_MINUS = 45
 export const CHAR_SLASH = 47

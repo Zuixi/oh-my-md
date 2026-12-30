@@ -455,7 +455,7 @@ describe("cell model round trips", () => {
     const source = tableCellSource(markdown(document), 0)
     expect(source).toBe(String.raw`![pic](https://x.dev/p.png "t")`)
     expect(parseCell(source, GFM)).toEqual([
-      { type: "image", src: "https://x.dev/p.png", alt: "pic", title: "t" },
+      { type: "image", src: "https://x.dev/p.png", alt: "pic", title: "t", size: null, align: null },
     ])
   })
 

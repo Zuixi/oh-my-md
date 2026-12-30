@@ -3,9 +3,10 @@ import { EditorState } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { describe, expect, it, vi } from "vitest"
 import { drainPendingLiveBuild } from "../src/decorations/build"
+import { HtmlImageBlockWidget } from "../src/decorations/widgets/htmlImageBlock"
 import {
-  applyCachedImageAttributes,
   clearImageDimensionsCacheForTest,
+  imageElement,
   ImageWidget,
   peekCachedImageDimensions,
 } from "../src/decorations/widgets/image"
@@ -24,6 +25,11 @@ import {
 } from "../src/index"
 import { parseCell } from "../src/parse/cell"
 import { parseComplexTableBlock } from "../src/parse/complexTable"
+import {
+  MAX_HTML_IMG_BLOCK_CHARS,
+  MAX_HTML_IMG_BLOCK_ITEMS,
+  parseSafeHtmlImageBlock,
+} from "../src/semantic/htmlImg"
 import { makeState } from "./helpers"
 
 function mountEditor(
@@ -66,46 +72,88 @@ function mountEditor(
 }
 
 describe("parseSafeHtmlImgTag closed whitelist", () => {
-  it("parses safe quoted, unquoted, self-closing, multi-line, and immediate-closing <img> tags", () => {
-    expect(parseSafeHtmlImgTag('<img src="./images/OTA升级.png" width="400">')).toEqual({
+  it("parses safe quoted, unquoted, self-closing, multi-line, and immediate-closing <img> tags with attribute spans", () => {
+    const raw1 = '<img src="./images/OTA升级.png" width="400">'
+    const parsed1 = parseSafeHtmlImgTag(raw1)
+    expect(parsed1).toEqual({
       src: "./images/OTA升级.png",
       alt: "",
       title: null,
       size: { width: 400 },
+      align: null,
       loading: null,
       decoding: null,
+      attrs: [
+        { name: "src", from: 5, to: 29, value: "./images/OTA升级.png" },
+        { name: "width", from: 30, to: 41, value: "400" },
+      ],
     })
+    expect(parsed1?.attrs.map(a => raw1.slice(a.from, a.to))).toEqual([
+      'src="./images/OTA升级.png"',
+      'width="400"',
+    ])
 
-    expect(parseSafeHtmlImgTag('  <img src="images/dd.png" alt="demo &amp; &#x41;" width="50%" />  ')).toEqual({
+    const raw2 = '  <img src="images/dd.png" alt="demo &amp; &#x41;" width="50%" />  '
+    const parsed2 = parseSafeHtmlImgTag(raw2)
+    expect(parsed2).toEqual({
       src: "images/dd.png",
       alt: "demo & A",
       title: null,
       size: { width: "50%" },
+      align: null,
       loading: null,
       decoding: null,
+      attrs: [
+        { name: "src", from: 7, to: 26, value: "images/dd.png" },
+        { name: "alt", from: 27, to: 50, value: "demo & A" },
+        { name: "width", from: 51, to: 62, value: "50%" },
+      ],
     })
+    expect(parsed2?.attrs.map(a => raw2.slice(a.from, a.to))).toEqual([
+      'src="images/dd.png"',
+      'alt="demo &amp; &#x41;"',
+      'width="50%"',
+    ])
 
-    expect(
-      parseSafeHtmlImgTag(
-        "<IMG\n  SRC='a.png?x=1&amp;y=2'\n  ALT='pic'\n  TITLE='Tip &quot;1&quot;'\n  WIDTH='640px'\n  HEIGHT='360px'\n  LOADING='EAGER'\n  DECODING='SYNC'></IMG>\n",
-      ),
-    ).toEqual({
+    const raw3 = "<IMG\n  SRC='a.png?x=1&amp;y=2'\n  ALT='pic'\n  TITLE='Tip &quot;1&quot;'\n  WIDTH='640px'\n  HEIGHT='360px'\n  LOADING='EAGER'\n  DECODING='SYNC'></IMG>\n"
+    const parsed3 = parseSafeHtmlImgTag(raw3)
+    expect(parsed3).toMatchObject({
       src: "a.png?x=1&y=2",
       alt: "pic",
       title: 'Tip "1"',
       size: { width: 640, height: 360 },
+      align: null,
       loading: "eager",
       decoding: "sync",
     })
+    expect(parsed3?.attrs.map(a => raw3.slice(a.from, a.to))).toEqual([
+      "SRC='a.png?x=1&amp;y=2'",
+      "ALT='pic'",
+      "TITLE='Tip &quot;1&quot;'",
+      "WIDTH='640px'",
+      "HEIGHT='360px'",
+      "LOADING='EAGER'",
+      "DECODING='SYNC'",
+    ])
 
-    expect(parseSafeHtmlImgTag("<img src=images/dd.png width=320 height=240 loading=lazy decoding=async>")).toEqual({
+    const raw4 = "<img src=images/dd.png width=320 height=240 loading=lazy decoding=async>"
+    const parsed4 = parseSafeHtmlImgTag(raw4)
+    expect(parsed4).toMatchObject({
       src: "images/dd.png",
       alt: "",
       title: null,
       size: { width: 320, height: 240 },
+      align: null,
       loading: "lazy",
       decoding: "async",
     })
+    expect(parsed4?.attrs.map(a => raw4.slice(a.from, a.to))).toEqual([
+      "src=images/dd.png",
+      "width=320",
+      "height=240",
+      "loading=lazy",
+      "decoding=async",
+    ])
 
     expect(
       parseSafeHtmlImgTag('<img src="data:image/png;base64,iVBORw0KGgo=" alt="dot" width="1" height="10000">'),
@@ -113,10 +161,76 @@ describe("parseSafeHtmlImgTag closed whitelist", () => {
       src: "data:image/png;base64,iVBORw0KGgo=",
       alt: "dot",
       size: { width: 1, height: 10_000 },
+      align: null,
     })
   })
 
-  it("rejects unknown/duplicate attributes, unsafe URLs, invalid dimensions, extra tags, and oversized input", () => {
+  it("parses align and closed-whitelist style declarations with precedence", () => {
+    expect(parseSafeHtmlImgTag('<img src="a.png" align="left">')).toMatchObject({ align: "left", size: null })
+    expect(parseSafeHtmlImgTag('<img src="a.png" align="CENTER">')).toMatchObject({ align: "center", size: null })
+    expect(parseSafeHtmlImgTag('<img src="a.png" align=" right ">')).toMatchObject({ align: "right", size: null })
+
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="width:400px">')).toMatchObject({
+      size: { width: 400 },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="width: 50%; height: 240px;">')).toMatchObject({
+      size: { width: "50%", height: 240 },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="WIDTH: 320; HEIGHT: 180;">')).toMatchObject({
+      size: { width: 320, height: 180 },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="zoom: 50%">')).toMatchObject({
+      size: { width: "50%" },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="zoom: 1%">')).toMatchObject({
+      size: { width: "1%" },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="zoom: 100%">')).toMatchObject({
+      size: { width: "100%" },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="zoom: 0.5">')).toMatchObject({
+      size: { width: "50%" },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="zoom: .33">')).toMatchObject({
+      size: { width: "33%" },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="zoom: 0.01">')).toMatchObject({
+      size: { width: "1%" },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="zoom: 1">')).toMatchObject({
+      size: { width: "100%" },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="zoom: 1.0">')).toMatchObject({
+      size: { width: "100%" },
+    })
+
+    expect(parseSafeHtmlImgTag('<img src="a.png" width="200" style="width: 400px">')).toMatchObject({
+      size: { width: 400 },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="width: 400px" width="200">')).toMatchObject({
+      size: { width: 400 },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" width="200" style="width: auto">')).toMatchObject({
+      size: null,
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" width="200" height="100" style="height: AUTO">')).toMatchObject({
+      size: { width: 200 },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" width="200" style="zoom: 50%">')).toMatchObject({
+      size: { width: 200 },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" style="width: 400px; zoom: 50%">')).toMatchObject({
+      size: { width: 400 },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" height="120" style="zoom: 60%">')).toMatchObject({
+      size: { width: "60%", height: 120 },
+    })
+    expect(parseSafeHtmlImgTag('<img src="a.png" width="200" style="width: auto; zoom: 50%">')).toMatchObject({
+      size: null,
+    })
+  })
+
+  it("rejects unknown/duplicate attributes, unsafe URLs, invalid align/style/dimensions, extra tags, and oversized input", () => {
     const rejected = [
       "<img>",
       '<img alt="no-src">',
@@ -124,10 +238,36 @@ describe("parseSafeHtmlImgTag closed whitelist", () => {
       '<img src="   ">',
       '<img src="a.png" src="b.png">',
       '<img src="a.png" width="100" WIDTH="200">',
+      '<img src="a.png" align="center" ALIGN="left">',
+      '<img src="a.png" align="middle">',
+      '<img src="a.png" align="top">',
+      '<img src="a.png" align="bottom">',
+      '<img src="a.png" align="">',
       '<img src="a.png" onerror="alert(1)">',
       '<img src="a.png" onload="alert(1)">',
       '<img src="a.png" onclick="alert(1)">',
-      '<img src="a.png" style="width:400px">',
+      '<img src="a.png" style="color:red">',
+      '<img src="a.png" style="width:400px; color:red">',
+      '<img src="a.png" style="background:url(x)">',
+      '<img src="a.png" style="width:calc(50%)">',
+      '<img src="a.png" style="width:expression(alert(1))">',
+      '<img src="a.png" style="width:400px !important">',
+      '<img src="a.png" style="width:400px /* comment */">',
+      '<img src="a.png" style="width:400px; width:500px">',
+      '<img src="a.png" style="width">',
+      '<img src="a.png" style="width:">',
+      '<img src="a.png" style=":400px">',
+      '<img src="a.png" style="zoom:0%">',
+      '<img src="a.png" style="zoom:101%">',
+      '<img src="a.png" style="zoom:0">',
+      '<img src="a.png" style="zoom:0.0">',
+      '<img src="a.png" style="zoom:0.004">',
+      '<img src="a.png" style="zoom:1.5">',
+      '<img src="a.png" style="zoom:-0.5">',
+      '<img src="a.png" style="zoom:50px">',
+      '<img src="a.png" style="width:50vw">',
+      '<img src="a.png" style="height:50%">',
+      '<img src="a.png" style="width:400px&#0;">',
       '<img src="a.png" srcset="b.png 2x">',
       '<img src="a.png" usemap="#m">',
       '<img src="a.png" ismap="ismap">',
@@ -180,14 +320,139 @@ describe("parseSafeHtmlImgTag closed whitelist", () => {
   })
 })
 
-describe("explicit HTML <img> sizing in applyCachedImageAttributes and ImageWidget", () => {
+describe("parseSafeHtmlImageBlock", () => {
+  it("parses bare <img> blocks with exact trimmed spans and item-relative attr offsets", () => {
+    const raw = '  <img src="a.png" align="center" width="300" />  '
+    const block = parseSafeHtmlImageBlock(raw)
+    expect(block).not.toBeNull()
+    expect(block?.tag).toBeNull()
+    expect(block?.align).toBe("center")
+    expect(block?.open).toBeNull()
+    expect(block?.close).toBeNull()
+    expect(block?.items).toHaveLength(1)
+    const item = block!.items[0]!
+    expect(item.breakBefore).toBe(false)
+    expect(raw.slice(item.from, item.to)).toBe('<img src="a.png" align="center" width="300" />')
+    expect(
+      item.parts.attrs.map(a => raw.slice(item.from + a.from, item.from + a.to)),
+    ).toEqual(['src="a.png"', 'align="center"', 'width="300"'])
+  })
+
+  it("parses <center>, <p>, and <div> wrappers with 1..16 images, <br> breaks, and exact spans", () => {
+    const centerRaw = '  <center>\n  <img src="a.png" width="400">\n</CENTER>  '
+    const centerBlock = parseSafeHtmlImageBlock(centerRaw)
+    expect(centerBlock).not.toBeNull()
+    expect(centerBlock?.tag).toBe("center")
+    expect(centerBlock?.align).toBe("center")
+    expect(centerRaw.slice(centerBlock!.open!.from, centerBlock!.open!.to)).toBe("<center>")
+    expect(centerRaw.slice(centerBlock!.close!.from, centerBlock!.close!.to)).toBe("</CENTER>")
+    expect(centerBlock?.items).toHaveLength(1)
+    expect(centerRaw.slice(centerBlock!.items[0]!.from, centerBlock!.items[0]!.to)).toBe(
+      '<img src="a.png" width="400">',
+    )
+
+    const pRaw = [
+      '<p align="center">',
+      '  <img src="a.png" alt="a > b" width="45%" />',
+      '  <img src="b.png" width="45%"></img>',
+      '  <br />',
+      '  <img src="c.png" style="zoom: 50%">',
+      "</p>",
+    ].join("\n")
+    const pBlock = parseSafeHtmlImageBlock(pRaw)
+    expect(pBlock).not.toBeNull()
+    expect(pBlock?.tag).toBe("p")
+    expect(pBlock?.align).toBe("center")
+    expect(pRaw.slice(pBlock!.open!.from, pBlock!.open!.to)).toBe('<p align="center">')
+    expect(pRaw.slice(pBlock!.close!.from, pBlock!.close!.to)).toBe("</p>")
+    expect(pBlock?.items).toHaveLength(3)
+    expect(pBlock!.items.map(it => pRaw.slice(it.from, it.to))).toEqual([
+      '<img src="a.png" alt="a > b" width="45%" />',
+      '<img src="b.png" width="45%"></img>',
+      '<img src="c.png" style="zoom: 50%">',
+    ])
+    expect(pBlock!.items.map(it => it.breakBefore)).toEqual([false, false, true])
+    expect(pBlock!.items[0]!.parts.alt).toBe("a > b")
+    expect(pBlock!.items[2]!.parts.size).toEqual({ width: "50%" })
+    for (const item of pBlock!.items) {
+      for (const attr of item.parts.attrs) {
+        expect(pRaw.slice(item.from + attr.from, item.from + attr.to)).toMatch(/^[a-zA-Z]+=/)
+      }
+    }
+
+    expect(parseSafeHtmlImageBlock('<p align="left"><img src="a.png"></p>')).toMatchObject({
+      tag: "p",
+      align: "left",
+    })
+    expect(parseSafeHtmlImageBlock("<div align=RIGHT><img src='a.png'><br><img src='b.png'></div>")).toMatchObject({
+      tag: "div",
+      align: "right",
+    })
+    expect(parseSafeHtmlImageBlock('<div><img src="a.png"></div>')).toMatchObject({
+      tag: "div",
+      align: null,
+    })
+
+    const maxItemsRaw = `<div>${Array.from({ length: MAX_HTML_IMG_BLOCK_ITEMS }, (_, idx) => `<img src="${idx}.png">`).join("<br/>")}</div>`
+    const maxItemsBlock = parseSafeHtmlImageBlock(maxItemsRaw)
+    expect(maxItemsBlock?.items).toHaveLength(MAX_HTML_IMG_BLOCK_ITEMS)
+    expect(maxItemsBlock?.items[0]?.breakBefore).toBe(false)
+    expect(maxItemsBlock?.items[1]?.breakBefore).toBe(true)
+  })
+
+  it("rejects unsafe wrappers, inner text/comments/tags, mismatched closes, invalid children, and limit breaches", () => {
+    const tooManyItems = `<div>${Array.from({ length: MAX_HTML_IMG_BLOCK_ITEMS + 1 }, (_, idx) => `<img src="${idx}.png">`).join("")}</div>`
+    const oversizedBlock = `<p>${`<img src="a.png" alt="${"x".repeat(1200)}">`.repeat(14)}</p>`
+    expect(oversizedBlock.length).toBeGreaterThan(MAX_HTML_IMG_BLOCK_CHARS)
+    const oversizedChild = `<p><img src="a.png" alt="${"x".repeat(MAX_HTML_IMG_TAG_CHARS)}"></p>`
+
+    const rejected = [
+      "",
+      "<p>no image here</p>",
+      '<p><img src="a.png">\0</p>',
+      '<center align="center"><img src="a.png"></center>',
+      '<p style="text-align:center"><img src="a.png"></p>',
+      '<div class="center"><img src="a.png"></div>',
+      '<div id="gallery"><img src="a.png"></div>',
+      '<p onclick="alert(1)"><img src="a.png"></p>',
+      '<p align="center" align="left"><img src="a.png"></p>',
+      '<p align="middle"><img src="a.png"></p>',
+      '<p align="center"><img src="a.png"></div>',
+      '<p align="center"><img src="a.png">',
+      '<p align="center"><img src="a.png"></p> trailing',
+      '<p align="center"><img src="a.png"></p><p align="center"><img src="b.png"></p>',
+      '<p align="center">caption <img src="a.png"></p>',
+      '<p align="center"><img src="a.png"> caption</p>',
+      '<p align="center"><img src="a.png"><!-- comment --></p>',
+      '<p align="center"><a href="x"><img src="a.png"></a></p>',
+      '<p align="center"><span><img src="a.png"></span></p>',
+      '<p align="center"><br class="x"><img src="a.png"></p>',
+      "<center></center>",
+      '<p align="center"><br></p>',
+      '<p align="center"><img src="a.png" onerror="alert(1)"></p>',
+      '<p align="center"><img src="a.png" style="color:red"></p>',
+      '<p align="center"><img src="a.png"/></img></p>',
+      '<img src="a.png"><img src="b.png">',
+      tooManyItems,
+      oversizedBlock,
+      oversizedChild,
+    ]
+    for (const raw of rejected) {
+      expect(parseSafeHtmlImageBlock(raw), raw.slice(0, 80)).toBeNull()
+    }
+  })
+})
+
+describe("explicit HTML <img> sizing in imageElement and ImageWidget", () => {
   it("preserves explicit pixel and percentage dimensions across img.onload while still caching natural dimensions", () => {
     clearImageDimensionsCacheForTest()
 
-    const pxImg = document.createElement("img")
+    const pxImg = imageElement(
+      { src: "OTA.png", alt: "", title: null, size: { width: 400 }, align: null },
+      { resolvedSrc: "omdasset://localhost/t/OTA.png", cached: true },
+    )
     Object.defineProperty(pxImg, "naturalWidth", { value: 1920, configurable: true })
     Object.defineProperty(pxImg, "naturalHeight", { value: 1080, configurable: true })
-    applyCachedImageAttributes(pxImg, "omdasset://localhost/t/OTA.png", undefined, undefined, { width: 400 })
     expect(pxImg.width).toBe(400)
     expect(pxImg.style.width).toBe("400px")
     expect(pxImg.style.height).toBe("auto")
@@ -198,39 +463,44 @@ describe("explicit HTML <img> sizing in applyCachedImageAttributes and ImageWidg
     expect(pxImg.style.height).toBe("auto")
     expect(peekCachedImageDimensions("omdasset://localhost/t/OTA.png")).toEqual({ width: 1920, height: 1080 })
 
-    // A second explicit-size mount against a warm cache must also keep width=400 instead of seeding 1920x1080.
-    const warmPxImg = document.createElement("img")
-    applyCachedImageAttributes(warmPxImg, "omdasset://localhost/t/OTA.png", undefined, undefined, { width: 400 })
+    const warmPxImg = imageElement(
+      { src: "OTA.png", alt: "", title: null, size: { width: 400 }, align: null },
+      { resolvedSrc: "omdasset://localhost/t/OTA.png", cached: true },
+    )
     expect(warmPxImg.width).toBe(400)
     expect(warmPxImg.height).not.toBe(1080)
 
-    const pctImg = document.createElement("img")
+    const pctImg = imageElement(
+      { src: "pct.png", alt: "", title: null, size: { width: "50%" }, align: null },
+      { resolvedSrc: "omdasset://localhost/t/pct.png", cached: true },
+    )
     Object.defineProperty(pctImg, "naturalWidth", { value: 1200, configurable: true })
     Object.defineProperty(pctImg, "naturalHeight", { value: 800, configurable: true })
-    applyCachedImageAttributes(pctImg, "omdasset://localhost/t/pct.png", undefined, undefined, { width: "50%" })
     expect(pctImg.style.width).toBe("50%")
     expect(pctImg.style.height).toBe("auto")
     pctImg.onload?.(new Event("load"))
     expect(pctImg.style.width).toBe("50%")
     expect(pctImg.width).not.toBe(1200)
 
-    const fixedImg = document.createElement("img")
-    applyCachedImageAttributes(fixedImg, "omdasset://localhost/t/box.png", undefined, undefined, {
-      width: 320,
-      height: 200,
-    })
+    const fixedImg = imageElement(
+      { src: "box.png", alt: "", title: null, size: { width: 320, height: 200 }, align: null },
+      { resolvedSrc: "omdasset://localhost/t/box.png", cached: true },
+    )
     expect(fixedImg.width).toBe(320)
     expect(fixedImg.height).toBe(200)
     expect(fixedImg.style.width).toBe("320px")
-    expect(fixedImg.style.height).toBe("200px")
+    expect(fixedImg.style.aspectRatio).toBe("320 / 200")
+    expect(fixedImg.style.height).toBe("auto")
   })
 
   it("includes size equality in ImageWidget.eq", () => {
-    const a = new ImageWidget("a.png", "alt", "/a.png", null, { width: 400 })
-    expect(a.eq(new ImageWidget("a.png", "alt", "/a.png", null, { width: 400 }))).toBe(true)
-    expect(a.eq(new ImageWidget("a.png", "alt", "/a.png", null, { width: "50%" }))).toBe(false)
-    expect(a.eq(new ImageWidget("a.png", "alt", "/a.png", null, { width: 400, height: 300 }))).toBe(false)
-    expect(a.eq(new ImageWidget("a.png", "alt", "/a.png", null, null))).toBe(false)
+    const mk = (size: { width?: number | `${number}%`; height?: number } | null) =>
+      new ImageWidget({ src: "a.png", alt: "alt", title: null, size, align: null }, "/a.png")
+    const a = mk({ width: 400 })
+    expect(a.eq(mk({ width: 400 }))).toBe(true)
+    expect(a.eq(mk({ width: "50%" }))).toBe(false)
+    expect(a.eq(mk({ width: 400, height: 300 }))).toBe(false)
+    expect(a.eq(mk(null))).toBe(false)
   })
 })
 
@@ -350,7 +620,7 @@ describe("safe HTML <img> across all 5 engine surfaces", () => {
     const cellSrc = 'See <img src="cat.png" alt="cat" width="80"> cat'
     expect(parseCell(cellSrc)).toEqual([
       { type: "text", text: "See " },
-      { type: "image", src: "cat.png", alt: "cat", title: null, size: { width: 80 } },
+      { type: "image", src: "cat.png", alt: "cat", title: null, size: { width: 80 }, align: null },
       { type: "text", text: " cat" },
     ])
     // Visible text is `"See  cat"` (boundary 5 is right before `'c'` of trailing `"cat"`, boundary 6 is right after `'c'`).
@@ -397,7 +667,9 @@ describe("safe HTML <img> across all 5 engine surfaces", () => {
     expect(syncHtml).toContain('<img src="./images/OTA升级.png" alt="ota" width="400">')
     expect(syncHtml).toContain('<img src="images/dd.png" alt="pct" style="width: 50%; height: auto">')
     expect(syncHtml).toContain('<img src="./cell.png" alt="c" height="120" style="height: 120px">')
-    expect(syncHtml).toContain('<img src="./cx.png" alt="cx" width="200" height="100" style="height: 100px">')
+    expect(syncHtml).toContain(
+      '<img src="./cx.png" alt="cx" width="200" height="100" style="width: 200px; aspect-ratio: 200 / 100; height: auto">',
+    )
     expect(syncHtml).not.toContain('onerror="alert(1)"')
     expect(syncHtml).not.toContain('src="javascript:')
 
@@ -425,9 +697,72 @@ describe("safe HTML <img> across all 5 engine surfaces", () => {
       `<img src="data:image/png;base64,${encodeURIComponent("./cell.png")}" alt="c" height="120" style="height: 120px">`,
     )
     expect(richHtml).toContain(
-      `<img src="data:image/png;base64,${encodeURIComponent("./cx.png")}" alt="cx" width="200" height="100" style="height: 100px">`,
+      `<img src="data:image/png;base64,${encodeURIComponent("./cx.png")}" alt="cx" width="200" height="100" style="width: 200px; aspect-ratio: 200 / 100; height: auto">`,
     )
     expect(richHtml).not.toContain('onerror="alert(1)"')
     expect(richHtml).not.toContain('src="javascript:')
+  })
+
+  it("renders multi-image HtmlImageBlockWidget with breakBefore, data-omd-image-offset, effectiveAlign classes, eq invalidation, and table cell markdown image size", () => {
+    const raw = '<p align="center"><img src="a.png" width="200"><br><img src="b.png" width="50%"></p>'
+    const block = parseSafeHtmlImageBlock(raw)!
+    const wCenter = new HtmlImageBlockWidget(raw, 0, block, ["v1/a.png", "v1/b.png"], "center")
+    const wRight = new HtmlImageBlockWidget(raw, 0, block, ["v1/a.png", "v1/b.png"], "right")
+    const wLeft = new HtmlImageBlockWidget(raw, 0, block, ["v1/a.png", "v1/b.png"], "left")
+    const wResolved = new HtmlImageBlockWidget(raw, 0, block, ["v1/a.png", "v2/b.png"], "center")
+
+    expect(wCenter.eq(new HtmlImageBlockWidget(raw, 10, block, ["v1/a.png", "v1/b.png"], "center"))).toBe(true)
+    expect(wCenter.eq(wRight)).toBe(false)
+    expect(wCenter.eq(wResolved)).toBe(false)
+
+    const fakeView = { state: { facet: () => null } } as unknown as EditorView
+    const centerDom = wCenter.toDOM(fakeView)
+    expect(centerDom.classList.contains("omd-html-image")).toBe(true)
+    expect(centerDom.classList.contains("omd-image-line--center")).toBe(true)
+    const body = centerDom.querySelector(".omd-block-body")!
+    expect(body.querySelectorAll("br")).toHaveLength(1)
+    const imgs = Array.from(body.querySelectorAll<HTMLImageElement>("img.omd-image"))
+    expect(imgs).toHaveLength(2)
+    expect(imgs[0]?.dataset.omdImageOffset).toBe(String(block.items[0]?.from))
+    expect(imgs[1]?.dataset.omdImageOffset).toBe(String(block.items[1]?.from))
+    expect(imgs[0]?.width).toBe(200)
+    expect(imgs[1]?.style.width).toBe("50%")
+
+    const leftDom = wLeft.toDOM(fakeView)
+    expect(leftDom.classList.contains("omd-html-image")).toBe(true)
+    expect(leftDom.classList.contains("omd-image-line--left")).toBe(false)
+    expect(leftDom.classList.contains("omd-image-line--center")).toBe(false)
+
+    const host = document.createElement("div")
+    renderEditableCell(host, "See ![chip\\|320x200](chip.png)", 0, {
+      pipeEscapes: "gfm-table",
+      resolveSrc: s => `asset://${s}`,
+    })
+    const cellImg = host.querySelector<HTMLImageElement>("img.omd-image")
+    expect(cellImg?.getAttribute("src")).toBe("asset://chip.png")
+    expect(cellImg?.width).toBe(320)
+    expect(cellImg?.height).toBe(200)
+    expect(cellImg?.style.aspectRatio).toBe("320 / 200")
+    expect(cellImg?.style.height).toBe("auto")
+  })
+
+  it("renders wrapped HTML image blocks with leading <br> or >128-char leading whitespace in preview", () => {
+    const doc = [
+      '<center><br><img src="a.png"></center>',
+      "",
+      `<div align="center">${" ".repeat(115)}<img src="b.png"></div>`,
+      "",
+      "tail",
+    ].join("\n")
+    const { view, errors, cleanup } = mountEditor(doc)
+    try {
+      expect(errors).toEqual([])
+      const blocks = Array.from(view.dom.querySelectorAll<HTMLElement>(".omd-html-image"))
+      expect(blocks).toHaveLength(2)
+      const srcs = blocks.map(el => el.querySelector<HTMLImageElement>("img.omd-image")?.dataset.omdSrc)
+      expect(srcs).toEqual(["a.png", "b.png"])
+    } finally {
+      cleanup()
+    }
   })
 })

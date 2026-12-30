@@ -16,10 +16,10 @@ import { createComplexTableWidget } from "./widgets/complexTable"
 import { HtmlImageBlockWidget } from "./widgets/htmlImageBlock"
 import { parseComplexTableBlock } from "../parse/complexTable"
 import { markdownSyntaxFacet } from "../parse/syntaxOptions"
-import { parseSafeHtmlImgTag } from "../semantic/htmlImg"
+import { MAX_HTML_IMG_BLOCK_CHARS, parseSafeHtmlImageBlock } from "../semantic/htmlImg"
 import { tableDataFromNode } from "../tables/model"
 import { isTableShownAsSource } from "../tables/sourceReveal"
-import { imageResolver } from "./widgets/image"
+import { imageAlignDefault, imageResolver } from "./widgets/image"
 import { MathBlockWidget } from "./widgets/math"
 import { orderedLabel } from "../lists/ordered"
 import { editorReferenceContext } from "../semantic/references"
@@ -27,8 +27,8 @@ import { editorReferenceContext } from "../semantic/references"
 const MAX_QUOTE_DEPTH = 4
 const HTML_TABLE_PROBE_CHARS = 64
 const HTML_TABLE_PROBE_RE = /^\s*<table[\s>]/i
-const HTML_IMG_PROBE_CHARS = 32
-const HTML_IMG_PROBE_RE = /^\s*<img[\s/>]/i
+const HTML_IMG_BLOCK_PROBE_CHARS = 128
+const HTML_IMG_BLOCK_PROBE_RE = /^\s*(?:<img[\s/>]|<(?:center|p|div)(?:\s+align\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?\s*>(?:\s|<br\s*\/?>)*(?:<img[\s/>]|<(?:i(?:m(?:g)?)?|b(?:r\s*\/?)?)?$|$))/i
 
 const BULLET_WIDGET = new BulletWidget()
 
@@ -348,28 +348,38 @@ export function blockRules(
       })
       return true
     case "HTMLBlock": {
-      const imgPrefix = state.doc.sliceString(node.from, Math.min(node.to, node.from + HTML_IMG_PROBE_CHARS))
-      if (HTML_IMG_PROBE_RE.test(imgPrefix)) {
-        if (blockSelected(state, node.from, node.to)) return false
-        const raw = state.doc.sliceString(node.from, node.to)
-        const img = parseSafeHtmlImgTag(raw)
-        if (!img) return false
-        out.push({
-          from: node.from,
-          to: node.to,
-          tag: "widget:block:html-image",
-          deco: Decoration.replace({
-            widget: new HtmlImageBlockWidget(
-              raw,
-              node.from,
-              img,
-              state.facet(imageResolver)(img.src),
-              blockEmbed(node.node),
-            ),
-            block: true,
-          }),
-        })
-        return true
+      if (node.to - node.from <= MAX_HTML_IMG_BLOCK_CHARS) {
+        const imgProbe = state.doc.sliceString(
+          node.from,
+          Math.min(node.to, node.from + HTML_IMG_BLOCK_PROBE_CHARS),
+        )
+        if (HTML_IMG_BLOCK_PROBE_RE.test(imgProbe)) {
+          const raw = state.doc.sliceString(node.from, node.to)
+          const block = parseSafeHtmlImageBlock(raw)
+          if (block !== null) {
+            if (blockSelected(state, node.from, node.to)) return false
+            const resolve = state.facet(imageResolver)
+            const resolvedSrcs = block.items.map(item => resolve(item.parts.src))
+            const effectiveAlign = block.align ?? state.facet(imageAlignDefault)
+            out.push({
+              from: node.from,
+              to: node.to,
+              tag: "widget:block:html-image",
+              deco: Decoration.replace({
+                widget: new HtmlImageBlockWidget(
+                  raw,
+                  node.from,
+                  block,
+                  resolvedSrcs,
+                  effectiveAlign,
+                  blockEmbed(node.node),
+                ),
+                block: true,
+              }),
+            })
+            return true
+          }
+        }
       }
       const prefix = state.doc.sliceString(node.from, Math.min(node.to, node.from + HTML_TABLE_PROBE_CHARS))
       if (!HTML_TABLE_PROBE_RE.test(prefix)) return false

@@ -2,8 +2,8 @@ import type { Parser, SyntaxNode } from "@lezer/common"
 import { parser as baseMarkdownParser } from "@lezer/markdown"
 import { BoundedLru } from "../cache/boundedLru"
 import { escapeParts } from "../semantic/breaks"
-import { parseSafeHtmlImgTag, type SafeHtmlImgSize } from "../semantic/htmlImg"
-import { imageParts } from "../semantic/image"
+import { parseSafeHtmlImgTag } from "../semantic/htmlImg"
+import { imageParts, type ImageParts } from "../semantic/image"
 import { labelRange } from "../semantic/inlineText"
 import { linkParts } from "../semantic/link"
 import { stringReferenceContext, type MarkdownReferenceContext } from "../semantic/references"
@@ -31,7 +31,7 @@ export type CellNode =
   | { readonly type: "sub"; readonly children: readonly CellNode[] }
   | { readonly type: "sup"; readonly children: readonly CellNode[] }
   | { readonly type: "link"; readonly href: string; readonly title: string | null; readonly children: readonly CellNode[] }
-  | { readonly type: "image"; readonly src: string; readonly alt: string; readonly title: string | null; readonly size?: SafeHtmlImgSize | null }
+  | ({ readonly type: "image" } & ImageParts)
   | { readonly type: "br" }
   | { readonly type: "hr" }
 
@@ -170,7 +170,7 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
     case "Image": {
       const parts = imageParts(node, ctx)
       if (!parts) return unresolvedBracketNodes(node, src, ctx)
-      return { type: "image", src: parts.src, alt: parts.alt, title: parts.title }
+      return { type: "image", ...parts }
     }
     case "Entity": {
       const raw = src.slice(node.from, node.to)
@@ -192,9 +192,14 @@ function cellChild(node: SyntaxNode, src: string, ctx: CellContext): CellNode | 
       if (breakTag) return { type: breakTag }
       const img = parseSafeHtmlImgTag(raw)
       if (img) {
-        return img.size
-          ? { type: "image", src: img.src, alt: img.alt, title: img.title, size: img.size }
-          : { type: "image", src: img.src, alt: img.alt, title: img.title }
+        return {
+          type: "image",
+          src: img.src,
+          alt: img.alt,
+          title: img.title,
+          size: img.size,
+          align: img.align,
+        }
       }
       return { type: "text", text: raw }
     }

@@ -130,7 +130,7 @@ describe("empty-destination inline links and images (HIGH-7)", () => {
     expect(linkAt(state, linkNodes[1].from + 1)).toBeNull()
 
     expect(imageNodes.length).toBeGreaterThanOrEqual(2)
-    expect(imageParts(imageNodes[1], ctx)).toEqual({ alt: "alt", src: "", title: null })
+    expect(imageParts(imageNodes[1], ctx)).toEqual({ alt: "alt", src: "", title: null, size: null, align: null })
 
     expect(collectOutline(state)[0]?.text).toBe("Heading docs and alt")
     const noDefDoc = "## Heading [docs]() and ![alt]()"
