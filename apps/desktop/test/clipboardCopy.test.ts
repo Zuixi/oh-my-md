@@ -258,4 +258,67 @@ describe("internal copy round trip", () => {
     expect(event.defaultPrevented).toBe(true)
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("**bold**"))
   })
+
+  it("recognizes Windows CF_HTML wrapped internal copy markers and preserves rendered tables on single-cell paste", async () => {
+    const tableDoc = [
+      "| 配置项               | 说明                       |",
+      "| -------------------- | -------------------------- |",
+      "| 授权方               | 数据所属账户               |",
+      "| 被授权方             | 获得访问数据               |",
+      "| 组织架构             | 双方的组织架构关系，是或否 |",
+      "| 授权内容（数据范围） | 允许访问的数据归属细类；   |",
+    ].join("\n")
+    const view = mount(tableDoc)
+    const copyFrom = tableDoc.indexOf("               | 数据所属账户")
+    const copyTo = copyFrom + "               | 数据所属账户".length
+    select(view, copyFrom, copyTo)
+    const { data } = fireClipboard(view, "copy")
+
+    const winWrappedHtml = [
+      "<html>",
+      "<body>",
+      `<!--StartFragment-->${data["text/html"]}<!--EndFragment-->`,
+      "</body>",
+      "</html>",
+    ].join("\r\n")
+    expect(isInternalMarkdownCopyHtml(winWrappedHtml)).toBe(true)
+
+    const targetFrom = tableDoc.indexOf("访问数据")
+    const targetTo = targetFrom + "访问数据".length
+    select(view, targetFrom, targetTo)
+    firePaste(view, {
+      "text/plain": data["text/plain"],
+      "text/html": winWrappedHtml,
+    })
+
+    await vi.waitFor(() => {
+      expect(view.state.doc.lines).toBe(6)
+      expect(view.state.doc.line(4).text).toContain("获得               \\| 数据所属账户")
+    })
+  })
+
+  it("copies only the selected cell content with rich HTML wrapper when copying from an active table cell input", async () => {
+    const tableDoc = [
+      "| 配置项               | 说明                       |",
+      "| -------------------- | -------------------------- |",
+      "| 授权方               | **数据所属账户**           |",
+      "| 被授权方             | 获得访问数据               |",
+    ].join("\n")
+    const view = mount(tableDoc)
+    const cell = await vi.waitFor(() => {
+      const cells = view.dom.querySelectorAll<HTMLElement>(".omd-table tbody td")
+      expect(cells.length).toBeGreaterThanOrEqual(2)
+      return cells[1]
+    })
+    cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, detail: 1 }))
+    const input = view.dom.querySelector<HTMLInputElement>(".omd-table-cell-input")
+    expect(input).not.toBeNull()
+    input!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }))
+
+    const { event, data } = fireClipboard(view, "copy", input!)
+    expect(event.defaultPrevented).toBe(true)
+    expect(data["text/plain"]).toBe("**数据所属账户**")
+    expect(isInternalMarkdownCopyHtml(data["text/html"])).toBe(true)
+    expect(data["text/html"]).toContain("<strong>数据所属账户</strong>")
+  })
 })

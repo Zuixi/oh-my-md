@@ -21,10 +21,10 @@ import {
 } from "./tableCell"
 import {
   TABLE_INPUT_CLASS,
-  TABLE_INPUT_EVENT_TYPES,
   activeTableInputControllerCountForTest,
   domOwner,
   hostDragHandles,
+  isActiveTableInputEventTarget,
   ownTableDom,
   releaseTableDom,
   restoreTableCell,
@@ -276,13 +276,7 @@ export class TableWidget extends BlockWidget implements TableWidgetHost {
   }
 
   override ignoreEvent(event: Event) {
-    if (TABLE_INPUT_EVENT_TYPES.has(event.type)) {
-      const target = event.target
-      const input = target instanceof Element ? target.closest(`.${TABLE_INPUT_CLASS}`) : null
-      const host = input?.closest(".omd-block-body")
-      if (input && host instanceof HTMLElement
-        && tableInputControllers.get(host)?.input === input) return true
-    }
+    if (isActiveTableInputEventTarget(event.target)) return true
     return super.ignoreEvent(event)
   }
 

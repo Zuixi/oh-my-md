@@ -222,4 +222,81 @@ describe("table direct edit UX hardening", () => {
       cleanup()
     }
   })
+
+  it("copies and cuts only the selected cell content without padding or falling back to CodeMirror line copy", async () => {
+    const paddedDoc = [
+      "| 配置项               | 说明                       |",
+      "| -------------------- | -------------------------- |",
+      "| 授权方               | 数据所属账户               |",
+      "| 被授权方             | 获得访问数据               |",
+    ].join("\n")
+    const { view, transactions, errors, cleanup } = mountView(paddedDoc)
+    try {
+      const cells = await waitCells(view)
+      cells[1][1].dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, detail: 1 }),
+      )
+      cells[1][1].dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, detail: 2 }),
+      )
+      const input = onlyInput(view)
+      expect(input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0)).toBe("数据所属账户")
+
+      const copied: Record<string, string> = {}
+      const copyEvent = new Event("copy", { bubbles: true, cancelable: true }) as ClipboardEvent
+      Object.defineProperty(copyEvent, "clipboardData", {
+        value: {
+          getData: (type: string) => copied[type] ?? "",
+          setData: (type: string, value: string) => { copied[type] = value },
+          clearData: () => { for (const k of Object.keys(copied)) delete copied[k] },
+        },
+      })
+      input.dispatchEvent(copyEvent)
+      expect(copyEvent.defaultPrevented).toBe(true)
+      expect(copied["text/plain"]).toBe("数据所属账户")
+
+      input.setSelectionRange(1, 1)
+      const emptyCopied: Record<string, string> = {}
+      const emptyCopyEvent = new Event("copy", { bubbles: true, cancelable: true }) as ClipboardEvent
+      Object.defineProperty(emptyCopyEvent, "clipboardData", {
+        value: {
+          getData: (type: string) => emptyCopied[type] ?? "",
+          setData: (type: string, value: string) => { emptyCopied[type] = value },
+          clearData: () => { for (const k of Object.keys(emptyCopied)) delete emptyCopied[k] },
+        },
+      })
+      input.dispatchEvent(emptyCopyEvent)
+      expect(emptyCopied["text/plain"]).toBeUndefined()
+
+      const selectAllKey = new KeyboardEvent("keydown", {
+        key: "a",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      input.dispatchEvent(selectAllKey)
+      expect(selectAllKey.defaultPrevented).toBe(true)
+      expect(input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0)).toBe("数据所属账户")
+
+      const beforeCutCount = transactions.length
+      const cutData: Record<string, string> = {}
+      const cutEvent = new Event("cut", { bubbles: true, cancelable: true }) as ClipboardEvent
+      Object.defineProperty(cutEvent, "clipboardData", {
+        value: {
+          getData: (type: string) => cutData[type] ?? "",
+          setData: (type: string, value: string) => { cutData[type] = value },
+          clearData: () => { for (const k of Object.keys(cutData)) delete cutData[k] },
+        },
+      })
+      input.dispatchEvent(cutEvent)
+      expect(cutEvent.defaultPrevented).toBe(true)
+      expect(cutData["text/plain"]).toBe("数据所属账户")
+      expect(view.state.doc.line(3).text).toContain("| 授权方")
+      expect(view.state.doc.line(3).text).not.toContain("数据所属账户")
+      expect(transactions.slice(beforeCutCount).some(tr => tr.isUserEvent("delete.cut"))).toBe(true)
+      expect(errors).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
 })

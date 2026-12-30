@@ -8,6 +8,7 @@ import { CELL_LINE_BREAK, trimmedCellLeadingOffset } from "../../tables/edit"
 import { tableCellAt } from "../../tables/model"
 import { tableAt, type TableContext } from "../../tables/navigate"
 import { applyTableToolAt } from "../../tables/tools"
+import { cellContentBounds } from "./tableCellEdit"
 import { stepOverHiddenCellMarks } from "./tableCellProjection"
 
 export type CellKeyIntent =
@@ -242,6 +243,13 @@ export function handleCellKeyDown(event: KeyboardEvent, deps: CellKeyDeps): void
   if (deps.composing() || event.isComposing || event.keyCode === IME_COMPOSITION_KEYCODE) return
   const { view } = deps
   const key = event.key
+  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && key.toLowerCase() === "a") {
+    event.preventDefault()
+    const { from, to } = cellContentBounds(deps.input.value)
+    deps.input.setSelectionRange(from, to)
+    deps.repaint()
+    return
+  }
   if ((event.metaKey || event.ctrlKey) && key.toLowerCase() === "z") {
     event.preventDefault()
     if (event.shiftKey) redo(view)

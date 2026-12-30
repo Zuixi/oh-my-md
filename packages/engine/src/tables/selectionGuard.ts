@@ -290,6 +290,13 @@ export function planPostRenderedTableInsert(
 export const tableSelectionGuard: Extension = [
   EditorState.transactionFilter.of(tr => {
     if (!tr.docChanged || !(tr.isUserEvent("input") || tr.isUserEvent("delete"))) return tr
+    if (
+      tr.isUserEvent("input.format")
+      || tr.isUserEvent("input.image")
+      || tr.isUserEvent("input.complete")
+    ) {
+      return tr
+    }
     if (tr.annotation(Transaction.remote)) return tr
     if (tr.annotation(suppressOrderedRenumberForTableEdit)) return tr
     if (tr.annotation(tableSelectionPlanned)) return tr
@@ -304,7 +311,11 @@ export const tableSelectionGuard: Extension = [
     const annotations = carriedAnnotations(tr)
     if (rawChanges.length === 1) {
       const { from, to, insert } = rawChanges[0]
-      const plan = planTableSelectionEdit(state, from, to, insert)
+      const guardSingleCell = from < to
+        || tr.isUserEvent("input.paste")
+        || tr.isUserEvent("input.drop")
+        || /[|\r\n]/.test(insert)
+      const plan = planTableSelectionEdit(state, from, to, insert, guardSingleCell)
         ?? (tr.isUserEvent("input") ? planPostRenderedTableInsert(state, from, to, insert) : null)
       if (!plan) return tr
       return {

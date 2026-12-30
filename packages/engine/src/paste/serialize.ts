@@ -74,6 +74,74 @@ export function serializePasteDocument(
   }
 }
 
+export function serializePasteForTableCell(
+  document: PasteDocument,
+  options: Omit<SerializePasteOptions, "allowComplexTable">,
+): SerializedPaste {
+  const ctx: Ctx = {
+    mode: options.mode,
+    resolveAsset: options.resolveAsset,
+    allowComplexTable: false,
+    markdownSyntax: normalizeMarkdownSyntax(options.markdownSyntax),
+    cell: true,
+    unresolved: 0,
+    unsupportedTables: 0,
+  }
+  const parts: string[] = []
+  for (const block of document.blocks) {
+    const part = cellHostBlockText(block, ctx)
+    if (part !== "") parts.push(part)
+  }
+  return {
+    text: parts.join("<br>"),
+    boundary: { start: "inline", end: "inline" },
+    diagnostics: diagnosticsOf(ctx),
+  }
+}
+
+function cellHostBlockText(block: PasteBlock, ctx: Ctx): string {
+  switch (block.type) {
+    case "paragraph":
+    case "heading":
+      if (ctx.mode === "minimal" && inlinesEncodable(block.children)) {
+        return inlines(block.children, "paragraph", ctx)
+      }
+      return escapePasteText(inlineVisibleText(block.children), "tableCell", ctx.mode, ctx.markdownSyntax)
+    case "blockquote":
+      return block.children.map(child => cellHostBlockText(child, ctx)).filter(part => part !== "").join("<br>")
+    case "list":
+      return block.items
+        .map(item => item.children.map(child => cellHostBlockText(child, ctx)).filter(part => part !== "").join(" "))
+        .filter(part => part !== "")
+        .join("<br>")
+    case "codeBlock": {
+      const lines = block.value.replace(/\r\n|\r/g, "\n").replace(/\n$/, "").split("\n")
+      return lines
+        .map(line => {
+          if (line === "") return ""
+          if (ctx.mode === "minimal" && encodeCellCode(line) !== null) return cellCodeSpan(line)
+          return escapePasteText(line, "tableCell", ctx.mode, ctx.markdownSyntax)
+        })
+        .filter(part => part !== "")
+        .join("<br>")
+    }
+    case "mathBlock":
+      return inlineMathSpan(block.value, ctx)
+    case "table": {
+      ctx.unsupportedTables++
+      return block.table.rows
+        .map(row => row.cells
+          .map(cell => escapePasteText(visibleText(cell.blocks), "tableCell", ctx.mode, ctx.markdownSyntax))
+          .filter(part => part !== "")
+          .join(" "))
+        .filter(part => part !== "")
+        .join("<br>")
+    }
+    case "horizontalRule":
+      return ""
+  }
+}
+
 // ------------------------------------------------------------------ blocks
 
 function blocks(list: readonly PasteBlock[], ctx: Ctx): string {

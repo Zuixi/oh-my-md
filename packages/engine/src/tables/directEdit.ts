@@ -223,7 +223,7 @@ function cellEditChange(
 export function tableCellInputSpec(
   state: EditorState,
   value: string,
-  kind: "typing" | "composition",
+  kind: "typing" | "composition" | "cut",
 ): TransactionSpec | null {
   const session = getTableEditSession(state)
   if (!session) return null
@@ -235,13 +235,20 @@ export function tableCellInputSpec(
   const cell = tableCellAt(table.data, target.row, target.column)
   if (!targetRow || !cell) return null
 
+  const userEvent = kind === "composition"
+    ? "input.type.compose"
+    : kind === "cut"
+      ? "delete.cut"
+      : "input.type"
   const annotations = [
-    Transaction.userEvent.of(kind === "composition" ? "input.type.compose" : "input.type"),
+    Transaction.userEvent.of(userEvent),
     suppressOrderedRenumberForTableEdit.of(true),
   ]
-  const isolated = session.isolateNext
-    ? [...annotations, isolateHistory.of("before")]
-    : annotations
+  const isolated = kind === "cut"
+    ? [...annotations, isolateHistory.of("full")]
+    : session.isolateNext
+      ? [...annotations, isolateHistory.of("before")]
+      : annotations
   const effects = commitInput.of(null)
 
   const change = cellEditChange(table, targetRow, cell, target.column, value)
