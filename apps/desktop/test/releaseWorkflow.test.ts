@@ -55,7 +55,8 @@ describe("release workflow", () => {
     const windows = jobBlock("windows", "linux")
     const linux = jobBlock("linux", "publish")
 
-    expect(macos).toContain("runs-on: macos-15-intel")
+    expect(macos).toContain("runs-on: macos-15")
+    expect(macos).not.toContain("macos-15-intel")
     expect(macos).not.toContain("runs-on: macos-latest")
     expect(macos).toContain("aarch64-apple-darwin")
     expect(macos).toContain("x86_64-apple-darwin")
