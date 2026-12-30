@@ -64,10 +64,7 @@ jobs:
   macos:
     name: macOS Universal DMG
     needs: [verify, verify-rust]
-    # Pin macos-15-intel (separate x86_64 pool; avoids GitHub-hosted macOS
-    # ARM64 runner starvation while still building universal-apple-darwin
-    # binaries for both Apple Silicon and Intel).
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       RUSTFLAGS: -D warnings

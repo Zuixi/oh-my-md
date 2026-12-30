@@ -46,75 +46,116 @@ describe("CI workflow", () => {
     expect(audit.match(/continue-on-error:\s*true/g)?.length ?? 0).toBeGreaterThanOrEqual(2)
   })
 
-  it("shards desktop and real-browser E2E suites without dropping tsc, build, or Playwright checks", () => {
+  it("shards engine, desktop, and real-browser E2E suites with Playwright browser caching", () => {
+    const engine = jobBlock("engine", "perf")
+    expect(engine).toContain("needs.changes.outputs.engine == 'true'")
+    expect(engine).toContain("shard: [1, 2]")
+    expect(engine).toContain("if: matrix.shard == 1")
+    expect(engine).toContain("pnpm --filter @omd/engine exec tsc --noEmit")
+    expect(engine).toContain("pnpm --filter @omd/engine exec vitest run --shard=${{ matrix.shard }}/2")
+
     const desktop = jobBlock("desktop", "e2e")
+    expect(desktop).toContain("if: ${{ needs.changes.outputs.desktop == 'true' }}")
     expect(desktop).toContain("shard: [1, 2]")
     expect(desktop).toContain("tsc -p tsconfig.test.json")
     expect(desktop).toContain("vitest run --shard=${{ matrix.shard }}/2")
     expect(desktop).toContain("pnpm build:web")
 
     const e2e = jobBlock("e2e", "audit")
+    expect(e2e).toContain("if: ${{ needs.changes.outputs.e2e == 'true' }}")
     expect(e2e).toContain("shard: [1, 2, 3]")
+    expect(e2e).toMatch(/uses: actions\/cache@[0-9a-f]{40}\b/)
+    expect(e2e).toContain("path: ~/.cache/ms-playwright")
+    expect(e2e).toContain("steps.playwright-cache.outputs.cache-hit != 'true'")
     expect(e2e).toContain("playwright install chromium --with-deps")
+    expect(e2e).toContain("steps.playwright-cache.outputs.cache-hit == 'true'")
+    expect(e2e).toContain("playwright install-deps chromium")
     expect(e2e).toContain("test:e2e --shard=${{ matrix.shard }}/3")
     expect(e2e).not.toContain("container:")
   })
 
-  it("pins fixed macOS and Windows runners on the Rust matrix and tiers draft PRs with a fail-closed CI gate", () => {
+  it("delegates change classification to .githooks/classify.py, pins fixed macOS and Windows runners, and gates ci-result fail-closed", () => {
     expect(WORKFLOW).toContain("ready_for_review")
+    expect(WORKFLOW).not.toContain("dorny/paths-filter")
+    expect(WORKFLOW).not.toContain("pull-requests: read")
+    expect(WORKFLOW).not.toContain("macos-latest")
+    expect(WORKFLOW).not.toContain("windows-latest")
+    expect(WORKFLOW).not.toContain("macos-15-intel")
 
-    const changes = jobBlock("changes", "engine")
-    expect(changes).toContain('os=["macos-15-intel","ubuntu-latest","windows-2022"]')
-    expect(changes).toContain('os=["ubuntu-latest"]')
-    expect(changes).not.toContain("macos-latest")
-    expect(changes).not.toContain("windows-latest")
-    expect(changes).toContain("tiered=true")
-    expect(changes).toContain("tiered=false")
+    const changes = jobBlock("changes", "contracts")
+    expect(changes).toContain("fetch-depth: 0")
+    expect(changes).toContain("python3 .githooks/classify.py")
+    expect(changes).toContain('--base "$BASE_SHA"')
+    expect(changes).toContain('--event-name "$EVENT_NAME"')
+    expect(changes).toContain('--draft "$IS_DRAFT"')
+    expect(changes).toContain('--github-output "$GITHUB_OUTPUT"')
+    for (const output of [
+      "engine: ${{ steps.classify.outputs.engine }}",
+      "desktop: ${{ steps.classify.outputs.desktop }}",
+      "contracts: ${{ steps.classify.outputs.contracts }}",
+      "e2e: ${{ steps.classify.outputs.e2e }}",
+      "rust: ${{ steps.classify.outputs.rust }}",
+      "export_smoke: ${{ steps.classify.outputs.export_smoke }}",
+      "rust_deps: ${{ steps.classify.outputs.rust_deps }}",
+      "rust_os: ${{ steps.classify.outputs.rust_os }}",
+      "rust_tiered: ${{ steps.classify.outputs.rust_tiered }}",
+    ]) {
+      expect(changes).toContain(output)
+    }
 
     const rust = jobBlock("rust", "bench")
+    expect(rust).toContain("if: ${{ needs.changes.outputs.rust == 'true' }}")
     expect(rust).toContain("fromJSON(needs.changes.outputs.rust_os")
 
     const ciResult = jobBlock("ci-result")
     expect(ciResult).toContain("name: CI result")
-    expect(ciResult).toContain("needs: [quality, changes, engine, perf, desktop, e2e, rust]")
+    expect(ciResult).toContain("needs: [quality, changes, contracts, engine, perf, desktop, e2e, rust]")
     expect(ciResult).toContain("github.event_name != 'schedule'")
-    expect(ciResult).toContain('RUST_TIERED: ${{ needs.changes.outputs.rust_tiered }}')
+    expect(ciResult).toContain("CONTRACTS: ${{ needs.contracts.result }}")
+    expect(ciResult).toContain('"contracts:$CONTRACTS"')
+    expect(ciResult).toContain("RUST_TIERED: ${{ needs.changes.outputs.rust_tiered }}")
     expect(ciResult).toContain('if [ "$RUST_TIERED" = "true" ]')
   })
 
-  it("runs desktop contract guards on release, Dependabot, cache-cleanup, and Cargo manifest changes without triggering E2E", () => {
-    const changes = jobBlock("changes", "engine")
-    for (const path of [
-      ".github/workflows/release.yml",
-      ".github/workflows/winget.yml",
-      ".github/workflows/export-smoke-manual.yml",
-      ".github/workflows/cache-cleanup.yml",
-      ".github/dependabot.yml",
-      "apps/desktop/src-tauri/Cargo.toml",
-      "apps/desktop/src-tauri/Cargo.lock",
-    ]) {
-      expect(changes).toContain(`"${path}"`)
-    }
+  it("runs cross-layer contract guards in a lightweight job when desktop is skipped without triggering E2E", () => {
+    const contracts = jobBlock("contracts", "engine")
+    expect(contracts).toContain(
+      "if: ${{ needs.changes.outputs.contracts == 'true' && needs.changes.outputs.desktop != 'true' }}",
+    )
+    expect(contracts).toContain("pnpm test:contracts")
+
     const desktop = jobBlock("desktop", "e2e")
-    expect(desktop).toContain("needs.changes.outputs.contracts == 'true'")
+    expect(desktop).not.toContain("outputs.contracts")
+
     const e2e = jobBlock("e2e", "audit")
     expect(e2e).not.toContain("outputs.contracts")
+
+    const audit = jobBlock("audit", "rust")
+    expect(audit).toContain("needs.changes.outputs.contracts == 'true'")
   })
 
-  it("avoids duplicate frontend builds and PR cache uploads in the Rust matrix and warms release caches via tauri-compile", () => {
+  it("path-gates export-smoke with a single-pass dual-binary build in the Rust matrix and warms release caches on macos-15", () => {
     const rust = jobBlock("rust", "bench")
     expect(rust).toContain("shared-key: ci-rust")
     expect(rust).toContain("save-if: ${{ github.ref == 'refs/heads/main' }}")
+    expect(rust).toContain("if: ${{ needs.changes.outputs.export_smoke != 'true' }}")
     expect(rust).toContain("node scripts/task.mjs build rust")
+    expect(rust).toContain("if: ${{ needs.changes.outputs.export_smoke == 'true' }}")
+    expect(rust).toContain(
+      "cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --bins --features export-smoke",
+    )
+    expect(rust).toContain("./apps/desktop/src-tauri/target/debug/export-smoke")
+    expect(rust).not.toContain("cargo run --manifest-path")
     expect(rust).not.toContain("pnpm --filter @omd/desktop build")
 
     const bench = jobBlock("bench", "release-cache")
-    expect(bench).toContain("github.event_name == 'push'")
+    expect(bench).toContain("github.event_name == 'push' && needs.changes.outputs.engine == 'true'")
 
     const releaseCache = jobBlock("release-cache", "ci-result")
     expect(releaseCache).toContain("!cancelled()")
     expect(releaseCache).toContain("github.event_name == 'schedule'")
     expect(releaseCache).toContain("needs.changes.outputs.rust_deps == 'true'")
+    expect(releaseCache).toContain("os: macos-15")
     expect(releaseCache).toContain("RUSTFLAGS: -D warnings")
     expect(releaseCache).toContain("shared-key: release")
     expect(releaseCache).toContain("uses: ./.github/actions/setup-pnpm")
