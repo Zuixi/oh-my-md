@@ -8,6 +8,7 @@ import {
   LINE_HEIGHT_PRESETS,
   sanitizeSettings,
   type DefaultEditorMode,
+  type ImageAlignDefault,
   type TabSize,
   type UserSettings,
 } from "./settings"
@@ -169,6 +170,11 @@ export function SettingsModal(props: SettingsModalProps) {
   const tabSizeOptions: ReadonlyArray<{ readonly value: TabSize; readonly label: string }> = [
     { value: 2, label: t("settings.tabSize.twoSpaces") },
     { value: 4, label: t("settings.tabSize.fourSpaces") },
+  ]
+
+  const imageAlignOptions: ReadonlyArray<{ readonly value: ImageAlignDefault; readonly label: string }> = [
+    { value: "left", label: t("settings.imageAlign.left") },
+    { value: "center", label: t("settings.imageAlign.center") },
   ]
 
   return (
@@ -415,6 +421,19 @@ export function SettingsModal(props: SettingsModalProps) {
                       onChange={markdownSyntax => update({
                         autoPair: { ...settings.autoPair, markdownSyntax },
                       })}
+                    />
+                  )}
+                />
+
+                <SettingsRow
+                  labelId="setting-image-align-label"
+                  label={t("settings.label.imageAlign")}
+                  control={(
+                    <SettingsSegmented
+                      labelledBy="setting-image-align-label"
+                      value={settings.imageAlign}
+                      options={imageAlignOptions}
+                      onChange={imageAlign => update({ imageAlign })}
                     />
                   )}
                 />

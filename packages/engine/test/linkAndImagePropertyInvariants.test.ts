@@ -164,7 +164,7 @@ function projectFoldedRangeText(state: EditorState, specs: readonly DecoSpec[], 
     if (widget instanceof EntityWidget || widget instanceof EmojiWidget) {
       out += widget.ch
     } else if (widget instanceof ImageWidget) {
-      out += widget.alt
+      out += widget.parts.alt
     }
     pos = spec.to
   }
@@ -336,11 +336,13 @@ describe("four-surface differential link and image invariants", () => {
           const widget = (spec.deco.spec as { widget?: WidgetType }).widget
           const inViewport = spec.from >= view.viewport.from && spec.to <= view.viewport.to
           if (widget instanceof ImageWidget) {
-            liveProjectedImageSrcs.push(widget.src)
-            if (inViewport) viewportExpectedImageSrcs.push(widget.src)
+            liveProjectedImageSrcs.push(widget.parts.src)
+            if (inViewport) viewportExpectedImageSrcs.push(widget.parts.src)
           } else if (widget instanceof HtmlImageBlockWidget) {
-            liveProjectedImageSrcs.push(widget.img.src)
-            if (inViewport) viewportExpectedImageSrcs.push(widget.img.src)
+            for (const item of widget.block.items) {
+              liveProjectedImageSrcs.push(item.parts.src)
+              if (inViewport) viewportExpectedImageSrcs.push(item.parts.src)
+            }
           } else if (widget instanceof TableWidget) {
             const probeHost = document.createElement("div")
             const allRows = [widget.table.header, ...widget.table.rows]

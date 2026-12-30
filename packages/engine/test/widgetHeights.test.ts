@@ -15,7 +15,7 @@ import {
   MATH_BLOCK_ESTIMATE_PX,
   MERMAID_BLOCK_CHROME_PX,
   MERMAID_ESTIMATE_PX,
-  estimateHtmlImageBlockHeightPx,
+  estimateHtmlImageBlockItemsHeightPx,
   estimateTableHeightPx,
   estimateComplexTableHeightPx,
   estimateCodeBlockHeightPx,
@@ -23,6 +23,7 @@ import {
   recordMathBlockHeight,
 } from "../src/decorations/widgetHeights"
 import { clearMermaidSvgCache, renderMermaidSvg } from "../src/mermaid/renderer"
+import { parseSafeHtmlImageBlock } from "../src/semantic/htmlImg"
 import { vi } from "vitest"
 
 vi.mock("mermaid", () => ({
@@ -208,10 +209,29 @@ describe("block widget estimatedHeight (scroll performance)", () => {
     expect(warm[0].estimatedHeight).toBe(212)
   })
 
-  it("html image block estimate honors explicit height, scaled cached dimensions, and cold fallback", () => {
-    expect(estimateHtmlImageBlockHeightPx(null)).toBe(HTML_IMAGE_BLOCK_ESTIMATE_PX)
-    expect(estimateHtmlImageBlockHeightPx({ height: 300 })).toBe(300 + HTML_IMAGE_BLOCK_CHROME_PX)
-    expect(estimateHtmlImageBlockHeightPx({ width: 400 }, { width: 800, height: 600 }))
-      .toBe(300 + HTML_IMAGE_BLOCK_CHROME_PX)
+  it("html image block estimate honors explicit height, scaled cached dimensions, multi-image rows, and cold fallback", () => {
+    const bare = parseSafeHtmlImageBlock('<img src="a.png">')!
+    expect(estimateHtmlImageBlockItemsHeightPx(bare, ["a.png"])).toBe(HTML_IMAGE_BLOCK_ESTIMATE_PX)
+
+    const tall = parseSafeHtmlImageBlock('<img src="a.png" height="300">')!
+    expect(estimateHtmlImageBlockItemsHeightPx(tall, ["a.png"])).toBe(300 + HTML_IMAGE_BLOCK_CHROME_PX)
+
+    const scaled = parseSafeHtmlImageBlock('<img src="a.png" width="400">')!
+    expect(
+      estimateHtmlImageBlockItemsHeightPx(scaled, ["resolved://a.png"], src =>
+        src === "resolved://a.png" ? { width: 800, height: 600 } : undefined),
+    ).toBe(300 + HTML_IMAGE_BLOCK_CHROME_PX)
+
+    const sideBySide = parseSafeHtmlImageBlock(
+      '<p align="center"><img src="a.png" height="120"><img src="b.png" height="200"></p>',
+    )!
+    expect(estimateHtmlImageBlockItemsHeightPx(sideBySide, ["a.png", "b.png"]))
+      .toBe(200 + HTML_IMAGE_BLOCK_CHROME_PX)
+
+    const stacked = parseSafeHtmlImageBlock(
+      '<p align="center"><img src="a.png" height="120"><br><img src="b.png" height="200"></p>',
+    )!
+    expect(estimateHtmlImageBlockItemsHeightPx(stacked, ["a.png", "b.png"]))
+      .toBe(120 + 200 + HTML_IMAGE_BLOCK_CHROME_PX)
   })
 })

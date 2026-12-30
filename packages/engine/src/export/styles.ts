@@ -1,7 +1,3 @@
-// Shared, self-contained typography for exported HTML. Inlined as a <style>
-// block so exports are presentable without the desktop stylesheet. Engine has
-// no CSS bundler step, so this is a TS string constant (do NOT `import "./x.css"`).
-
 export const EXPORT_BODY_CSS = `body {
   max-width: 720px;
   margin: 0 auto;
@@ -12,9 +8,6 @@ export const EXPORT_BODY_CSS = `body {
   color: #1f2328;
   word-wrap: break-word;
 }
-/* Dark palette keyed to the document's explicit data-omd-theme attribute
-   (exportRichHtml sets it from options.theme) instead of the OS preference,
-   so exports are deterministic and screenshot-stable. */
 html[data-omd-theme="dark"] { background: #0d1117; }
 html[data-omd-theme="dark"] body { color: #e6edf3; background: #0d1117; }
 html[data-omd-theme="dark"] a { color: #58a6ff; }
@@ -71,6 +64,8 @@ th, td {
   text-align: left;
 }
 img { max-width: 100%; height: auto; }
+.omd-image-line--center { text-align: center; }
+.omd-image-line--right { text-align: right; }
 ul, ol { padding-left: 1.6em; margin: 0 0 1em; }
 hr { border: none; border-top: 1px solid #d0d7de; margin: 2em 0; }
 .omd-task-checkbox { margin: 0 0.4em 0 -1.2em; vertical-align: middle; }

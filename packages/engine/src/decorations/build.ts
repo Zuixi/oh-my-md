@@ -30,9 +30,9 @@ import {
   type RebuildRange,
 } from "./ranges"
 import { isTableSourceRevealed, revealTableSource, tableSourceRevealed } from "../tables/sourceReveal"
-import { editorReferenceContext } from "../semantic/references"
 import { collectOrderedListLabels } from "../lists/ordered"
-import { imageResolver, imageResolverReconfigure } from "./widgets/image"
+import { staleProjectionRanges } from "./projections"
+import { imageResolverReconfigure } from "./widgets/image"
 
 export { type DecoSpec } from "./types"
 export { mergeRanges } from "./ranges"
@@ -257,39 +257,6 @@ function rebuildRanges(tr: Transaction) {
   return mergeRanges(ranges)
 }
 
-// Semantic projection dependencies: spec.tag -> input identity. When an identity changes
-// (reference definitions or host imageResolver), rebuild only already-mounted matching specs
-// without scanning the rest of the document; unbuilt regions in `pending` pick up the new
-// state naturally when drained.
-const semanticProjections: { tag: string; identity: (state: EditorState) => unknown }[] = [
-  { tag: "mark:omd-link", identity: state => editorReferenceContext(state).resolveReference },
-  { tag: "mark:omd-unresolved-ref", identity: state => editorReferenceContext(state).resolveReference },
-  { tag: "widget:image", identity: state => editorReferenceContext(state).resolveReference },
-  { tag: "widget:image", identity: state => state.facet(imageResolver) },
-  { tag: "widget:block:html-image", identity: state => state.facet(imageResolver) },
-  { tag: "widget:block:table", identity: state => editorReferenceContext(state).resolveReference },
-  { tag: "widget:block:table", identity: state => state.facet(imageResolver) },
-  { tag: "widget:block:complex-table", identity: state => state.facet(imageResolver) },
-]
-
-function staleProjectionRanges(tr: Transaction, value: LiveDeco): RebuildRange[] {
-  const stale = new Set(
-    semanticProjections
-      .filter(projection => projection.identity(tr.startState) !== projection.identity(tr.state))
-      .map(projection => projection.tag),
-  )
-  if (stale.size === 0) return []
-  return value.specs
-    .filter(spec => stale.has(spec.tag))
-    .map(spec => ({
-      from: tr.changes.mapPos(spec.from, -1),
-      to: tr.changes.mapPos(spec.to, 1),
-    }))
-    .filter(range => range.from <= range.to)
-}
-
-// 分片驱动 dispatch 的“构建 [from, to]（tr.state 坐标）”信号：
-// 区间并入该交易的重建范围（走既有 map+filter+add 路径），并从 pending 中扣除。
 export const liveBuildChunk = StateEffect.define<{ from: number; to: number }>()
 
 // 安全模式窗口裁剪信号（Task 3）：value 为裁剪窗口（闭区间数组，可多段，tr.state
@@ -377,9 +344,8 @@ function updateLiveDecorations(value: LiveDeco, tr: Transaction): LiveDeco {
 
   const ranges = [...chunkRanges, ...rebuildRanges(tr)]
   if (growth) ranges.push(growth)
-  // Projection dependencies can change on doc edits, tree growth, or targeted facet updates.
   if (tr.docChanged || tr.reconfigured || treeLength !== value.treeLength) {
-    ranges.push(...staleProjectionRanges(tr, value))
+    ranges.push(...staleProjectionRanges(tr, value.specs))
   }
   if (!ranges.length && prunedSpecs.length === 0) {
     return treeLength === value.treeLength && pending === value.pending

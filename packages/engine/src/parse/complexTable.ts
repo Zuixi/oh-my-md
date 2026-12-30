@@ -3,6 +3,7 @@ import { normalizePasteUrl } from "../paste/urlPolicy"
 import {
   parseSafeHtmlImgHeight,
   parseSafeHtmlImgWidth,
+  type ImageParts,
   type SafeHtmlImgSize,
   type SafeHtmlImgWidth,
 } from "../semantic/htmlImg"
@@ -21,13 +22,7 @@ export type ComplexTableInline =
       readonly title: string | null
       readonly children: readonly ComplexTableInline[]
     }
-  | {
-      readonly type: "image"
-      readonly src: string
-      readonly alt: string
-      readonly title: string | null
-      readonly size?: SafeHtmlImgSize
-    }
+  | ({ readonly type: "image" } & ImageParts)
   | { readonly type: "break" }
 
 export interface ComplexTableCell {
@@ -356,14 +351,14 @@ function parseImageElement(el: Element): ComplexTableInline | null {
   if (rawSrc === null || rawSrc !== rawSrc.trim() || rawSrc.startsWith("//")) return null
   const src = normalizePasteUrl(rawSrc, "image")
   if (src === null || src !== rawSrc || src.startsWith("//")) return null
-  const size: SafeHtmlImgSize | undefined =
+  const size: SafeHtmlImgSize | null =
     width !== undefined || height !== undefined
       ? {
           ...(width !== undefined ? { width } : {}),
           ...(height !== undefined ? { height } : {}),
         }
-      : undefined
-  return size ? { type: "image", src, alt, title, size } : { type: "image", src, alt, title }
+      : null
+  return { type: "image", src, alt, title, size, align: null }
 }
 
 /**

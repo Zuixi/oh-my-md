@@ -339,7 +339,7 @@ describe("ImageWidget measure feedback", () => {
 
   it("decodes asynchronously and re-measures only for connected images", () => {
     let measures = 0
-    const wrap = new ImageWidget("a.png", "alt", "/a.png")
+    const wrap = new ImageWidget({ src: "a.png", alt: "alt", title: null, size: null, align: null }, "/a.png")
       .toDOM(fakeView(() => { measures++ }))
     const img = wrap.querySelector("img.omd-image") as HTMLImageElement
     expect(img.decoding).toBe("async")
@@ -358,7 +358,7 @@ describe("ImageWidget measure feedback", () => {
     let measures = 0
     const parent = document.createElement("div")
     document.body.appendChild(parent)
-    const detached = new ImageWidget("missing.png", "alt", "/missing.png")
+    const detached = new ImageWidget({ src: "missing.png", alt: "alt", title: null, size: null, align: null }, "/missing.png")
       .toDOM(fakeView(() => { measures++ }))
     const detachedImg = detached.querySelector("img.omd-image") as HTMLImageElement
 
@@ -366,7 +366,7 @@ describe("ImageWidget measure feedback", () => {
     ;(detachedImg.onerror as ((e: Event) => void) | null)?.(new Event("error"))
     expect(measures).toBe(0)
 
-    const attached = new ImageWidget("missing.png", "alt", "/missing.png")
+    const attached = new ImageWidget({ src: "missing.png", alt: "alt", title: null, size: null, align: null }, "/missing.png")
       .toDOM(fakeView(() => { measures++ }))
     const attachedImg = attached.querySelector("img.omd-image") as HTMLImageElement
     parent.appendChild(attached)

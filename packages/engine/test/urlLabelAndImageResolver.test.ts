@@ -264,7 +264,7 @@ describe("setImageResolver live invalidation (Issue #118)", () => {
         .field(livePreviewField)
         .specs.filter(s => s.tag === "widget:image")
         .map(s => s.deco.spec.widget as ImageWidget)
-        .find(w => w.src === "./far.png")
+        .find(w => w.parts.src === "./far.png")
       expect(farImageBefore?.resolvedSrc).toBe("untitled://./far.png")
 
       setImageResolver(view, src => `asset://saved/${src.replace(/^\.\//, "")}`)
@@ -285,7 +285,7 @@ describe("setImageResolver live invalidation (Issue #118)", () => {
         .field(livePreviewField)
         .specs.filter(s => s.tag === "widget:image")
         .map(s => s.deco.spec.widget as ImageWidget)
-        .find(w => w.src === "./far.png")
+        .find(w => w.parts.src === "./far.png")
       expect(farImageAfter?.resolvedSrc).toBe("asset://saved/far.png")
 
       // Selection and undo history remain completely intact.

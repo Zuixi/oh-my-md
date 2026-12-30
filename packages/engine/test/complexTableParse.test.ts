@@ -101,6 +101,8 @@ describe("parseComplexTableBlock", () => {
                 src: "./assets/pic.png",
                 alt: "diagram",
                 title: "Cap",
+                size: null,
+                align: null,
               },
             ],
           },

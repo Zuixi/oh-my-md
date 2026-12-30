@@ -22,7 +22,7 @@
 
 import type { TableCellData, TableData } from "../tables/model"
 import type { ComplexTableCell, ComplexTableInline, ComplexTableModel } from "../parse/complexTable"
-import type { SafeHtmlImgSize } from "../semantic/htmlImg"
+import type { SafeHtmlImgBlock, SafeHtmlImgSize } from "../semantic/htmlImg"
 export {
   MATH_BLOCK_ESTIMATE_PX,
   estimateMathBlockHeightPx,
@@ -88,20 +88,43 @@ export const HR_ESTIMATE_PX = 34
 export const HTML_IMAGE_BLOCK_ESTIMATE_PX = 180
 export const HTML_IMAGE_BLOCK_CHROME_PX = 16
 
-export function estimateHtmlImageBlockHeightPx(
+function estimateSingleHtmlImageHeightPx(
   size: SafeHtmlImgSize | null | undefined,
   cachedDims?: { readonly width: number; readonly height: number },
 ): number {
   if (typeof size?.height === "number" && size.height > 0) {
-    return size.height + HTML_IMAGE_BLOCK_CHROME_PX
+    return size.height
   }
   if (cachedDims && cachedDims.width > 0 && cachedDims.height > 0) {
-    const renderedHeight = typeof size?.width === "number" && size.width > 0
+    return typeof size?.width === "number" && size.width > 0
       ? Math.max(1, Math.round((cachedDims.height * size.width) / cachedDims.width))
       : cachedDims.height
-    return renderedHeight + HTML_IMAGE_BLOCK_CHROME_PX
   }
-  return HTML_IMAGE_BLOCK_ESTIMATE_PX
+  return HTML_IMAGE_BLOCK_ESTIMATE_PX - HTML_IMAGE_BLOCK_CHROME_PX
+}
+
+export function estimateHtmlImageBlockItemsHeightPx(
+  block: SafeHtmlImgBlock,
+  resolvedSrcs: readonly string[],
+  peekDims?: (resolvedSrc: string) => { readonly width: number; readonly height: number } | undefined,
+): number {
+  if (block.items.length === 0) return HTML_IMAGE_BLOCK_ESTIMATE_PX
+  let total = HTML_IMAGE_BLOCK_CHROME_PX
+  let rowHeight = 0
+  for (let i = 0; i < block.items.length; i++) {
+    const item = block.items[i]
+    const itemHeight = estimateSingleHtmlImageHeightPx(
+      item.parts.size,
+      peekDims?.(resolvedSrcs[i] ?? item.parts.src),
+    )
+    if (item.breakBefore && rowHeight > 0) {
+      total += rowHeight
+      rowHeight = itemHeight
+    } else {
+      rowHeight = Math.max(rowHeight, itemHeight)
+    }
+  }
+  return total + rowHeight
 }
 
 /** 代码块估算高度：内容行 × 行高 + chrome。 */

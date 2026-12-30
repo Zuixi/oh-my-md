@@ -1,17 +1,30 @@
 import { describe, expect, it, vi } from "vitest"
-import { EditorState, type Extension } from "@codemirror/state"
+import { Compartment, EditorState, type Extension } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { collectDecorationSpecs, livePreviewField } from "../src/decorations/build"
 import { makeState } from "./helpers"
 import { editorExtensions, imageBrokenLabel } from "../src/index"
 import { referenceIndexScanStats } from "../src/semantic/references"
 import {
-  applyCachedImageAttributes,
   clearImageDimensionsCacheForTest,
+  imageAlignDefault,
+  imageElement,
+  imageResolverReconfigure,
   ImageWidget,
   MAX_IMAGE_CACHE_KEY_CHARS,
   peekCachedImageDimensions,
 } from "../src/decorations/widgets/image"
+import type { ImageParts } from "../src/semantic/imageLayout"
+
+function imgParts(
+  src: string,
+  alt = "alt",
+  title: string | null = null,
+  size: ImageParts["size"] = null,
+  align: ImageParts["align"] = null,
+): ImageParts {
+  return { src, alt, title, size, align }
+}
 
 it("wires injected imageBrokenLabel into the facet", () => {
   const state = EditorState.create({
@@ -36,7 +49,7 @@ it("toDOM uses the facet label on image error", () => {
   const fakeView = {
     state: { facet: (f: unknown) => (f === imageBrokenLabel ? labelFn : null) },
   } as unknown as EditorView
-  const widget = new ImageWidget("missing.png", "alt", "missing.png")
+  const widget = new ImageWidget(imgParts("missing.png"), "missing.png")
   const wrap = widget.toDOM(fakeView)
   expect(wrap.className).toBe("omd-image-wrap")
   const img = wrap.querySelector("img.omd-image") as HTMLImageElement
@@ -78,7 +91,7 @@ describe("ImageWidget DOM", () => {
   it("sets img.title for a non-empty title and leaves it empty otherwise", () => {
     const fakeView = { state: { facet: () => null } } as unknown as EditorView
     const imgOf = (title: string | null) =>
-      new ImageWidget("a.png", "alt", "a.png", title).toDOM(fakeView).querySelector("img")!
+      new ImageWidget(imgParts("a.png", "alt", title), "a.png").toDOM(fakeView).querySelector("img")!
     expect(imgOf("caption").title).toBe("caption")
     expect(imgOf(null).title).toBe("")
     expect(imgOf("").title).toBe("")
@@ -86,16 +99,18 @@ describe("ImageWidget DOM", () => {
 
   it("configures decoding, loading, cached dimensions, and handlers before assigning img.src", () => {
     clearImageDimensionsCacheForTest()
-    const seedImg = document.createElement("img")
+    const onSeedLoad = vi.fn()
+    const seedImg = imageElement(imgParts("order.png"), {
+      resolvedSrc: "resolved://order.png",
+      cached: true,
+      onLoad: onSeedLoad,
+    })
     Object.defineProperty(seedImg, "naturalWidth", { value: 640, configurable: true })
     Object.defineProperty(seedImg, "naturalHeight", { value: 360, configurable: true })
-    const onSeedLoad = vi.fn()
-    applyCachedImageAttributes(seedImg, "resolved://order.png", onSeedLoad)
     seedImg.onload?.(new Event("load"))
     expect(onSeedLoad).toHaveBeenCalledTimes(1)
     expect(peekCachedImageDimensions("resolved://order.png")).toEqual({ width: 640, height: 360 })
 
-    // Verify property assignment ordering on a fresh <img> before `src` is assigned.
     const img = document.createElement("img")
     const order: string[] = []
     let decodingVal = ""
@@ -155,7 +170,17 @@ describe("ImageWidget DOM", () => {
 
     const onLoad = vi.fn()
     const onError = vi.fn()
-    applyCachedImageAttributes(img, "resolved://order.png", onLoad, onError)
+    const createSpy = vi.spyOn(document, "createElement").mockReturnValueOnce(img)
+    try {
+      imageElement(imgParts("order.png"), {
+        resolvedSrc: "resolved://order.png",
+        cached: true,
+        onLoad,
+        onError,
+      })
+    } finally {
+      createSpy.mockRestore()
+    }
 
     expect(order[order.length - 1]).toBe("src")
     expect(order.slice(0, -1)).toEqual(
@@ -169,15 +194,17 @@ describe("ImageWidget DOM", () => {
 
   it("ignores non-positive natural dimensions and applies lazy loading in ImageWidget.toDOM", () => {
     clearImageDimensionsCacheForTest()
-    const blankImg = document.createElement("img")
+    const blankImg = imageElement(imgParts("empty.png"), {
+      resolvedSrc: "resolved://empty.png",
+      cached: true,
+    })
     Object.defineProperty(blankImg, "naturalWidth", { value: 0, configurable: true })
     Object.defineProperty(blankImg, "naturalHeight", { value: 0, configurable: true })
-    applyCachedImageAttributes(blankImg, "resolved://empty.png")
     blankImg.onload?.(new Event("load"))
     expect(peekCachedImageDimensions("resolved://empty.png")).toBeUndefined()
 
     const fakeView = { state: { facet: () => null } } as unknown as EditorView
-    const wrap = new ImageWidget("pic.png", "alt", "resolved://pic.png").toDOM(fakeView)
+    const wrap = new ImageWidget(imgParts("pic.png"), "resolved://pic.png").toDOM(fakeView)
     const img = wrap.querySelector("img.omd-image") as HTMLImageElement
     expect(wrap.className).toBe("omd-image-wrap")
     expect(img.decoding).toBe("async")
@@ -190,13 +217,11 @@ describe("ImageWidget DOM", () => {
     const longKey = `asset://local/${"x".repeat(MAX_IMAGE_CACHE_KEY_CHARS + 10)}`
 
     for (const src of [dataUri, longKey]) {
-      const img = document.createElement("img")
+      const img = imageElement(imgParts("pic.png"), { resolvedSrc: src, cached: true })
       Object.defineProperty(img, "naturalWidth", { value: 320, configurable: true })
       Object.defineProperty(img, "naturalHeight", { value: 180, configurable: true })
-      applyCachedImageAttributes(img, src)
       img.onload?.(new Event("load"))
       expect(peekCachedImageDimensions(src)).toBeUndefined()
-      // Live img still gets natural dimensions on load without pinning the URI in cache.
       expect(img.width).toBe(320)
       expect(img.height).toBe(180)
     }
@@ -206,18 +231,15 @@ describe("ImageWidget DOM", () => {
     clearImageDimensionsCacheForTest()
     const src = "resolved://overwritten.png"
 
-    const first = document.createElement("img")
+    const first = imageElement(imgParts("overwritten.png"), { resolvedSrc: src, cached: true })
     Object.defineProperty(first, "naturalWidth", { value: 640, configurable: true })
     Object.defineProperty(first, "naturalHeight", { value: 360, configurable: true })
-    applyCachedImageAttributes(first, src)
     first.onload?.(new Event("load"))
     expect(peekCachedImageDimensions(src)).toEqual({ width: 640, height: 360 })
 
-    // Second mount seeds 640x360 from cache, then the overwritten asset decodes at 1024x768.
-    const second = document.createElement("img")
+    const second = imageElement(imgParts("overwritten.png"), { resolvedSrc: src, cached: true })
     Object.defineProperty(second, "naturalWidth", { value: 1024, configurable: true })
     Object.defineProperty(second, "naturalHeight", { value: 768, configurable: true })
-    applyCachedImageAttributes(second, src)
     expect(second.width).toBe(640)
     expect(second.height).toBe(360)
 
@@ -229,15 +251,230 @@ describe("ImageWidget DOM", () => {
 })
 
 describe("ImageWidget eq", () => {
-  const base = () => new ImageWidget("a.png", "alt", "/a.png", "cap")
+  const base = () => new ImageWidget(imgParts("a.png", "alt", "cap"), "/a.png")
 
   it("compares every field it renders", () => {
-    expect(base().eq(new ImageWidget("a.png", "alt", "/a.png", "cap"))).toBe(true)
-    expect(base().eq(new ImageWidget("b.png", "alt", "/a.png", "cap"))).toBe(false)
-    expect(base().eq(new ImageWidget("a.png", "other", "/a.png", "cap"))).toBe(false)
-    expect(base().eq(new ImageWidget("a.png", "alt", "/b.png", "cap"))).toBe(false)
-    expect(base().eq(new ImageWidget("a.png", "alt", "/a.png", "other"))).toBe(false)
-    expect(base().eq(new ImageWidget("a.png", "alt", "/a.png"))).toBe(false)
+    expect(base().eq(new ImageWidget(imgParts("a.png", "alt", "cap"), "/a.png"))).toBe(true)
+    expect(base().eq(new ImageWidget(imgParts("b.png", "alt", "cap"), "/a.png"))).toBe(false)
+    expect(base().eq(new ImageWidget(imgParts("a.png", "other", "cap"), "/a.png"))).toBe(false)
+    expect(base().eq(new ImageWidget(imgParts("a.png", "alt", "cap"), "/b.png"))).toBe(false)
+    expect(base().eq(new ImageWidget(imgParts("a.png", "alt", "other"), "/a.png"))).toBe(false)
+    expect(base().eq(new ImageWidget(imgParts("a.png", "alt", null), "/a.png"))).toBe(false)
+    expect(base().eq(new ImageWidget(imgParts("a.png", "alt", "cap", { width: 200 }), "/a.png"))).toBe(false)
+    expect(base().eq(new ImageWidget(imgParts("a.png", "alt", "cap", null, "center"), "/a.png"))).toBe(false)
+    expect(base().eq(new ImageWidget(imgParts("a.png", "alt", "cap"), "/a.png", "eager"))).toBe(false)
+    expect(base().eq(new ImageWidget(imgParts("a.png", "alt", "cap"), "/a.png", null, "sync"))).toBe(false)
+  })
+})
+
+describe("imageElement size and caching contracts", () => {
+  it("applies all five size variants including aspect-ratio lock for WxH", () => {
+    const wxh = imageElement(imgParts("a.png", "a", null, { width: 400, height: 300 }), {
+      resolvedSrc: "resolved://a.png",
+    })
+    expect(wxh.width).toBe(400)
+    expect(wxh.height).toBe(300)
+    expect(wxh.style.width).toBe("400px")
+    expect(wxh.style.aspectRatio).toBe("400 / 300")
+    expect(wxh.style.height).toBe("auto")
+
+    const px = imageElement(imgParts("b.png", "b", null, { width: 250 }), {
+      resolvedSrc: "resolved://b.png",
+    })
+    expect(px.width).toBe(250)
+    expect(px.style.width).toBe("250px")
+    expect(px.style.height).toBe("auto")
+
+    const pct = imageElement(imgParts("c.png", "c", null, { width: "60%" }), {
+      resolvedSrc: "resolved://c.png",
+    })
+    expect(pct.style.width).toBe("60%")
+    expect(pct.style.height).toBe("auto")
+
+    const pctH = imageElement(imgParts("d.png", "d", null, { width: "50%", height: 180 }), {
+      resolvedSrc: "resolved://d.png",
+    })
+    expect(pctH.style.width).toBe("50%")
+    expect(pctH.height).toBe(180)
+    expect(pctH.style.height).toBe("180px")
+
+    const hOnly = imageElement(imgParts("e.png", "e", null, { height: 120 }), {
+      resolvedSrc: "resolved://e.png",
+    })
+    expect(hOnly.height).toBe(120)
+    expect(hOnly.style.height).toBe("120px")
+  })
+
+  it("honors explicit loading/decoding hints when cached and preserves size past onload", () => {
+    clearImageDimensionsCacheForTest()
+    const img = imageElement(imgParts("x.png", "x", "T", { width: 300 }), {
+      resolvedSrc: "resolved://hint.png",
+      cached: true,
+      loading: "eager",
+      decoding: "sync",
+    })
+    expect(img.loading).toBe("eager")
+    expect(img.decoding).toBe("sync")
+    expect(img.title).toBe("T")
+    Object.defineProperty(img, "naturalWidth", { value: 1600, configurable: true })
+    Object.defineProperty(img, "naturalHeight", { value: 900, configurable: true })
+    img.onload?.(new Event("load"))
+    expect(img.width).toBe(300)
+    expect(img.style.width).toBe("300px")
+    expect(peekCachedImageDimensions("resolved://hint.png")).toEqual({ width: 1600, height: 900 })
+  })
+})
+
+describe("image paragraph alignment and staleProjectionRanges invalidation", () => {
+  it("applies center/right line classes, emits nothing for left, and keeps list-marker lines left while aligning continuation paragraphs", () => {
+    const doc = [
+      "![a|center](a.png)",
+      "",
+      "![b|right](b.png)",
+      "",
+      "![c|left](c.png)",
+      "",
+      "- ![in-item|center](d.png)",
+      "",
+      "  ![continuation|center](e.png)",
+      "",
+      "tail",
+    ].join("\n")
+    const state = makeState(doc)
+    const final = state.update({ selection: { anchor: doc.length } }).state
+    const specs = collectDecorationSpecs(final, 0, final.doc.length)
+    const alignLines = specs
+      .filter(s => s.tag.startsWith("line:omd-image-line--"))
+      .map(s => ({ line: final.doc.lineAt(s.from).number, tag: s.tag }))
+    expect(alignLines).toEqual([
+      { line: 1, tag: "line:omd-image-line--center" },
+      { line: 3, tag: "line:omd-image-line--right" },
+      { line: 9, tag: "line:omd-image-line--center" },
+    ])
+  })
+
+  it("keeps alignment class when caret enters an image and refreshes quoted, caret-revealed, and HtmlImageBlockWidget images in place on imageAlignDefault change", () => {
+    const alignCompartment = new Compartment()
+    const doc = [
+      "> ![](quoted.png)",
+      "",
+      "![](caret.png)",
+      "",
+      '<img src="block.png" width="200">',
+      "",
+      "tail",
+    ].join("\n")
+    const caretPos = doc.indexOf("caret.png")
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: caretPos },
+        extensions: [
+          alignCompartment.of(imageAlignDefault.of("left")),
+          editorExtensions({}),
+        ],
+      }),
+      parent,
+    })
+    try {
+      expect(view.state.field(livePreviewField).pending).toEqual([])
+      expect(view.dom.querySelectorAll(".omd-image-line--center")).toHaveLength(0)
+
+      view.dispatch({
+        effects: alignCompartment.reconfigure(imageAlignDefault.of("center")),
+        annotations: imageResolverReconfigure.of(true),
+      })
+
+      expect(view.state.field(livePreviewField).pending).toEqual([])
+      const centerLines = view.state.field(livePreviewField).specs
+        .filter(s => s.tag === "line:omd-image-line--center")
+        .map(s => view.state.doc.lineAt(s.from).number)
+      expect(centerLines).toEqual([1, 3])
+      expect(view.dom.querySelector(".omd-html-image.omd-image-line--center")).toBeTruthy()
+      expect(view.state.selection.main.head).toBe(caretPos)
+
+      view.dispatch({
+        effects: alignCompartment.reconfigure(imageAlignDefault.of("left")),
+        annotations: imageResolverReconfigure.of(true),
+      })
+
+      expect(view.state.field(livePreviewField).pending).toEqual([])
+      expect(
+        view.state.field(livePreviewField).specs.filter(s => s.tag.startsWith("line:omd-image-line--")),
+      ).toEqual([])
+      expect(view.dom.querySelector(".omd-html-image.omd-image-line--center")).toBeNull()
+      expect(view.dom.querySelector(".omd-html-image")).toBeTruthy()
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("widens staleProjectionRanges across hard-break lines inside a multi-line image paragraph", () => {
+    const alignCompartment = new Compartment()
+    const doc = "![](a.png)\n\\\n![](b.png)\n\ntail"
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.length },
+        extensions: [
+          alignCompartment.of(imageAlignDefault.of("left")),
+          editorExtensions({}),
+        ],
+      }),
+      parent,
+    })
+    try {
+      view.dispatch({
+        effects: alignCompartment.reconfigure(imageAlignDefault.of("center")),
+        annotations: imageResolverReconfigure.of(true),
+      })
+      const centerLines = view.state.field(livePreviewField).specs
+        .filter(s => s.tag === "line:omd-image-line--center")
+        .map(s => view.state.doc.lineAt(s.from).number)
+      expect(centerLines).toEqual([1, 2, 3])
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it("widens staleProjectionRanges across sibling lines when a reference definition resolves a multi-line image paragraph", () => {
+    const doc = "![a][r]\n![b][r]\n\n[other]: x.png"
+    const line2Pos = doc.indexOf("![b][r]") + 2
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: line2Pos },
+        extensions: [
+          imageAlignDefault.of("center"),
+          editorExtensions({}),
+        ],
+      }),
+      parent,
+    })
+    try {
+      expect(
+        view.state.field(livePreviewField).specs.filter(s => s.tag === "line:omd-image-line--center"),
+      ).toEqual([])
+      const otherFrom = doc.indexOf("other")
+      view.dispatch({
+        changes: { from: otherFrom, to: otherFrom + "other".length, insert: "r" },
+      })
+      const centerLines = view.state.field(livePreviewField).specs
+        .filter(s => s.tag === "line:omd-image-line--center")
+        .map(s => view.state.doc.lineAt(s.from).number)
+      expect(centerLines).toEqual([1, 2])
+    } finally {
+      view.destroy()
+      parent.remove()
+    }
   })
 })
 
@@ -245,24 +482,24 @@ describe("inline image decoration", () => {
   it("renders a plain inline image (regression)", () => {
     const widget = imageWidget("![alt](pic.png)")
     expect(widget).toBeInstanceOf(ImageWidget)
-    expect(widget!.src).toBe("pic.png")
-    expect(widget!.alt).toBe("alt")
-    expect(widget!.title).toBeNull()
+    expect(widget!.parts.src).toBe("pic.png")
+    expect(widget!.parts.alt).toBe("alt")
+    expect(widget!.parts.title).toBeNull()
   })
 
   it("projects formatted and entity-decoded alt text with the title", () => {
     const widget = imageWidget('![a *b* &amp; c](a.png "caption")')
-    expect(widget!.alt).toBe("a b & c")
-    expect(widget!.src).toBe("a.png")
-    expect(widget!.title).toBe("caption")
+    expect(widget!.parts.alt).toBe("a b & c")
+    expect(widget!.parts.src).toBe("a.png")
+    expect(widget!.parts.title).toBe("caption")
   })
 
   it("resolves a reference image from the indexed context", () => {
     const widget = imageWidget('![ref][id]\n\n[id]: img.png "title"')
     expect(widget).toBeInstanceOf(ImageWidget)
-    expect(widget!.src).toBe("img.png")
-    expect(widget!.alt).toBe("ref")
-    expect(widget!.title).toBe("title")
+    expect(widget!.parts.src).toBe("img.png")
+    expect(widget!.parts.alt).toBe("ref")
+    expect(widget!.parts.title).toBe("title")
   })
 
   it("keeps an unresolved reference image source-visible", () => {
@@ -317,22 +554,22 @@ describe("reference definition edits", () => {
 
   it("reprojects a mounted reference image when the definition target changes", () => {
     const { view, parent } = mountLive(doc)
-    expect(imageOf(view)?.src).toBe("a.png")
-    expect(imageOf(view)?.title).toBe("one")
+    expect(imageOf(view)?.parts.src).toBe("a.png")
+    expect(imageOf(view)?.parts.title).toBe("one")
     expect(imgDom(view)?.getAttribute("src")).toBe("a.png")
     expect(imgDom(view)?.getAttribute("title")).toBe("one")
     const before = imageOf(view)
 
     replace(view, "a.png", "b.png")
 
-    expect(imageOf(view)?.src).toBe("b.png")
-    expect(imageOf(view)?.title).toBe("one")
+    expect(imageOf(view)?.parts.src).toBe("b.png")
+    expect(imageOf(view)?.parts.title).toBe("one")
     expect(imageOf(view)).not.toBe(before)
     expect(imgDom(view)?.getAttribute("src")).toBe("b.png")
 
     replace(view, '"one"', '"two"')
 
-    expect(imageOf(view)?.title).toBe("two")
+    expect(imageOf(view)?.parts.title).toBe("two")
     expect(imgDom(view)?.getAttribute("title")).toBe("two")
     view.destroy()
     parent.remove()
@@ -413,7 +650,7 @@ describe("reference definition edits", () => {
       state: { facet: () => (src: string) => `broken:${src}` },
       requestMeasure: () => { measures++ },
     } as unknown as EditorView
-    const widget = new ImageWidget("missing.png", "alt", "missing.png")
+    const widget = new ImageWidget(imgParts("missing.png"), "missing.png")
     const wrap1 = widget.toDOM(fakeView)
     const img1 = wrap1.querySelector("img.omd-image") as HTMLImageElement
     const host = document.createElement("div")

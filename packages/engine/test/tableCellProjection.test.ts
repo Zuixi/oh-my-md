@@ -274,7 +274,10 @@ describe("existing cell semantics stay on the sole parser", () => {
       children: [{ type: "text", text: "text" }],
     }])
     expect(parseCell('![alt](a.png "C")')).toEqual([
-      { type: "image", src: "a.png", alt: "alt", title: "C" },
+      { type: "image", src: "a.png", alt: "alt", title: "C", size: null, align: null },
+    ])
+    expect(parseCell("![alt\\|200](a.png)", GFM)).toEqual([
+      { type: "image", src: "a.png", alt: "alt", title: null, size: { width: 200 }, align: null },
     ])
   })
 

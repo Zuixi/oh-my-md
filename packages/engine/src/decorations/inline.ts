@@ -1,13 +1,13 @@
 import type { SyntaxNodeRef } from "@lezer/common"
 import type { EditorState } from "@codemirror/state"
 import { Decoration } from "@codemirror/view"
-import { cursorInside, type DecoSpec } from "./types"
+import { cursorInside, lineDeco, type DecoSpec } from "./types"
 import { EntityWidget, EmojiWidget } from "./widgets"
 import { InlineMathWidget } from "./widgets/math"
-import { imageResolver, ImageWidget } from "./widgets/image"
+import { imageAlignDefault, imageResolver, ImageWidget } from "./widgets/image"
 import { isEffectiveHeading } from "../semantic/heading"
 import { parseSafeHtmlImgTag } from "../semantic/htmlImg"
-import { imageParts } from "../semantic/image"
+import { imageParagraph, imageParts } from "../semantic/image"
 import { linkParts } from "../semantic/link"
 import { labelRange } from "../semantic/inlineText"
 import { editorReferenceContext } from "../semantic/references"
@@ -157,13 +157,7 @@ export function inlineRules(node: SyntaxNodeRef, state: EditorState, out: DecoSp
       to: node.to,
       tag: "widget:image",
       deco: Decoration.replace({
-        widget: new ImageWidget(
-          img.src,
-          img.alt,
-          state.facet(imageResolver)(img.src),
-          img.title,
-          img.size,
-        ),
+        widget: new ImageWidget(img, state.facet(imageResolver)(img.src), img.loading, img.decoding),
       }),
     })
     return
@@ -243,10 +237,24 @@ export function inlineRules(node: SyntaxNodeRef, state: EditorState, out: DecoSp
     case "InlineCode":     return foldPair(node, out, "CodeMark", "omd-inline-code")
     case "Link":
     case "Autolink":       return foldLink(node, state, out)
+    case "Paragraph": {
+      const info = imageParagraph(node.node, editorReferenceContext(state))
+      if (!info) return
+      const align = info.explicitAlign ?? state.facet(imageAlignDefault)
+      if (align !== "center" && align !== "right") return
+      const cssClass = `omd-image-line--${align}`
+      const tag = `line:${cssClass}`
+      const deco = lineDeco(cssClass)
+      const firstLine = state.doc.lineAt(node.from).number
+      const lastLine = state.doc.lineAt(node.to).number
+      for (let lineNum = firstLine; lineNum <= lastLine; lineNum++) {
+        const line = state.doc.line(lineNum)
+        out.push({ from: line.from, to: line.from, tag, deco })
+      }
+      return
+    }
     case "Image": {
       if (cursorInside(state, node.from, node.to)) return
-      // Shared semantics via `imageParts`; unresolved references or empty inline
-      // destinations (`![alt]()`) keep raw source visible instead of mounting an empty widget.
       const parts = imageParts(node.node, editorReferenceContext(state))
       if (!parts) {
         out.push({
@@ -261,12 +269,7 @@ export function inlineRules(node: SyntaxNodeRef, state: EditorState, out: DecoSp
       out.push({
         from: node.from, to: node.to, tag: "widget:image",
         deco: Decoration.replace({
-          widget: new ImageWidget(
-            parts.src,
-            parts.alt,
-            state.facet(imageResolver)(parts.src),
-            parts.title,
-          ),
+          widget: new ImageWidget(parts, state.facet(imageResolver)(parts.src)),
         }),
       })
       return

@@ -3,15 +3,14 @@ import { resolveEmoji } from "../parse/emoji"
 import { decodeHtmlEntity } from "../parse/entities"
 import { escapeParts, hardBreakParts } from "./breaks"
 import { parseSafeHtmlImgTag } from "./htmlImg"
+import { splitImageLabel } from "./imageLayout"
 import type { MarkdownReferenceContext, MarkdownSlice } from "./references"
 
-/** The visible label interval of a `Link`/`Image` node (brackets excluded). */
 export interface LabelRange {
   readonly from: number
   readonly to: number
 }
 
-/** A resolved destination, as the reference resolver hands it back. */
 export interface LinkTarget {
   readonly href: string
   readonly title: string | null
@@ -30,8 +29,6 @@ function isReferenceContext(
   return "resolveReference" in source
 }
 
-// Syntax marks (`LinkMark`, `EmphasisMark`, `CodeMark`, …) are structure, not
-// visible text; Lezer names every one of them `*Mark`.
 function isSyntaxMark(name: string): boolean {
   return name.endsWith("Mark")
 }
@@ -50,15 +47,15 @@ function appendLinkOrImage(
   }
   const resolved = inlineTarget(child, source, label.to) !== null
     || (isReferenceContext(source) && referenceTarget(child, source, label) !== null)
+  const labelEnd = resolved && imageLabelSupportsModifiers(child, source, label)
+    ? label.from + splitImageLabel(source.sliceString(label.from, label.to)).altEnd
+    : label.to
   const innerFrom = Math.max(label.from, start)
-  const innerTo = Math.min(label.to, end)
+  const innerTo = Math.min(labelEnd, end)
   if (resolved) {
     if (innerTo > innerFrom) appendRange(source, child, innerFrom, innerTo, out)
     return
   }
-  // Unresolved shortcut/reference brackets (e.g. `[WIP]`, `array[0]`) are literal
-  // prose delimiters, not links; keep the outer brackets/suffix while still
-  // projecting escapes, entities, and inline marks inside.
   const prefixEnd = Math.min(label.from, end)
   if (prefixEnd > start) out.push(source.sliceString(start, prefixEnd))
   if (innerTo > innerFrom) appendRange(source, child, innerFrom, innerTo, out)
@@ -167,11 +164,6 @@ function appendRange(
   if (pos < to) out.push(source.sliceString(pos, to))
 }
 
-/**
- * Visible text of an inline subtree: syntax marks dropped, escapes/entities/emoji
- * decoded, resolved links/images reduced to their labels, everything else kept.
- * Reads only `[from, to)` (plus optional reference resolution via `source`).
- */
 export function visibleInlineText(
   source: MarkdownSlice | MarkdownReferenceContext,
   node: SyntaxNode,
@@ -184,13 +176,11 @@ export function visibleInlineText(
   return out.join("")
 }
 
-/** Destination text without CommonMark's `<…>` wrapper. */
 export function destinationOf(raw: string): string {
   const text = raw.trim()
   return text.length >= 2 && text.startsWith("<") && text.endsWith(">") ? text.slice(1, -1) : text
 }
 
-/** Title text without its `"…"` / `'…'` / `(…)` delimiters. */
 export function titleOf(node: SyntaxNode | null, source: MarkdownSlice): string | null {
   if (!node) return null
   const raw = source.sliceString(node.from, node.to).trim()
@@ -201,10 +191,6 @@ export function titleOf(node: SyntaxNode | null, source: MarkdownSlice): string 
   return raw
 }
 
-/**
- * The label interval of a `Link`/`Image`: after its opening bracket mark, up to
- * the last closing `]` mark (a reference `LinkLabel` is a separate node).
- */
 export function labelRange(node: SyntaxNode, source: MarkdownSlice): LabelRange | null {
   const open = node.firstChild
   if (!open || open.name !== "LinkMark") return null
@@ -216,7 +202,6 @@ export function labelRange(node: SyntaxNode, source: MarkdownSlice): LabelRange 
   return close ? { from: open.to, to: close.from } : null
 }
 
-/** Direct `URL` child of a `Link`/`Image` located at or after `afterPos` (past its label). */
 export function destinationUrl(node: SyntaxNode, afterPos: number): SyntaxNode | null {
   for (let child = node.firstChild; child; child = child.nextSibling) {
     if (child.name === "URL" && child.from >= afterPos) return child
@@ -224,11 +209,6 @@ export function destinationUrl(node: SyntaxNode, afterPos: number): SyntaxNode |
   return null
 }
 
-/**
- * Inline `( ... )` destination and title past `afterPos` (`label.to`), including
- * empty destinations (`[docs]()`, `[docs]( "title")`) that omit a `URL` node and
- * must never fall back to shortcut reference lookup.
- */
 function inlineTarget(
   node: SyntaxNode,
   source: MarkdownSlice,
@@ -254,11 +234,18 @@ function inlineTarget(
   }
 }
 
-/**
- * Destination and title of a `Link`/`Image`: inline `( ... )` tail (`URL` and/or
- * `LinkTitle`, or empty `""`), or a reference label resolved through the bounded
- * lookup. `null` when a reference does not resolve.
- */
+export function imageLabelSupportsModifiers(
+  node: SyntaxNode,
+  source: MarkdownSlice,
+  label: LabelRange,
+): boolean {
+  if (node.name !== "Image") return false
+  if (inlineTarget(node, source, label.to) !== null) return true
+  const reference = node.getChild("LinkLabel")
+  if (!reference || reference.from < label.to) return false
+  return source.sliceString(reference.from, reference.to) !== "[]"
+}
+
 export function referenceTarget(
   node: SyntaxNode,
   source: MarkdownReferenceContext,
@@ -270,7 +257,6 @@ export function referenceTarget(
   const key = reference
     ? source.sliceString(reference.from, reference.to)
     : source.sliceString(label.from, label.to)
-  // `[]` is a collapsed reference: it resolves by its own label text.
   const lookup = key === "[]" ? source.sliceString(label.from, label.to) : key
   if (!lookup) return null
   return source.resolveReference(lookup)

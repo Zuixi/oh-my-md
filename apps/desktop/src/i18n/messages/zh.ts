@@ -370,6 +370,9 @@ export const zh: Record<string, string> = {
   "settings.label.autoPairBrackets": "自动闭合括号",
   "settings.label.autoPairQuotes": "自动闭合引号",
   "settings.label.autoPairMarkdown": "自动闭合 Markdown 标记",
+  "settings.label.imageAlign": "独立行图片默认对齐",
+  "settings.imageAlign.left": "左对齐",
+  "settings.imageAlign.center": "居中",
   "settings.label.syntaxSubscript": "下标（~text~）",
   "settings.note.syntaxSubscript": "默认关闭，避免与 4~6 等范围符号冲突。标准 <sub> 标签始终生效。",
   "settings.label.syntaxSuperscript": "上标（^text^）",
@@ -492,4 +495,11 @@ export const zh: Record<string, string> = {
   "table.menu.clearCell": "清空单元格",
   "table.menu.viewSource": "查看源码",
   "table.menu.exitSource": "返回预览",
+
+  "imageMenu.aria": "图片操作",
+  "imageMenu.originalSize": "原始尺寸",
+  "imageMenu.alignLeft": "左对齐",
+  "imageMenu.alignCenter": "居中",
+  "imageMenu.alignRight": "右对齐",
+  "imageMenu.viewSource": "查看源码",
 }
