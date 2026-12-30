@@ -3,7 +3,7 @@ import { history, isolateHistory } from "@codemirror/commands"
 import { forceParsing } from "@codemirror/language"
 import { EditorSelection, EditorState, Transaction, type Extension } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
-import { editorExtensions } from "../src/index"
+import { editorExtensions, toggleBold } from "../src/index"
 import { tableAt } from "../src/tables/navigate"
 import { planTableSelectionEdit } from "../src/tables/selectionGuard"
 
@@ -337,6 +337,40 @@ describe("planTableSelectionEdit", () => {
         userEvent: "delete.selection",
       })
       expect(view.state.doc.toString()).toBe("| A | B |\n| --- | --- |\n| hello |  |")
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it("sanitizes single-cell rendered paste transactions while leaving inline formatting commands untouched", () => {
+    const tableDoc = [
+      "| 配置项               | 说明                       |",
+      "| -------------------- | -------------------------- |",
+      "| 授权方               | 数据所属账户               |",
+      "| 被授权方             | 获得访问数据               |",
+      "| 组织架构             | 双方的组织架构关系，是或否 |",
+      "| 授权内容（数据范围） | 允许访问的数据归属细类；   |",
+    ].join("\n")
+    const view = mount(tableDoc)
+    try {
+      const from = tableDoc.indexOf("访问数据")
+      const to = from + "访问数据".length
+      view.dispatch({
+        changes: { from, to, insert: "| 授权方               | 数据所属账户               |\n第二行" },
+        selection: { anchor: from },
+        userEvent: "input.paste",
+      })
+      expect(view.state.doc.lines).toBe(6)
+      expect(tableAt(view.state, 0)?.data.rows).toHaveLength(4)
+      expect(view.state.doc.line(4).text).toContain("获得\\| 授权方               \\| 数据所属账户               \\|<br>第二行")
+
+      const boldFrom = view.state.doc.toString().indexOf("授权方")
+      const boldTo = boldFrom + "授权方".length
+      view.dispatch({ selection: { anchor: boldFrom, head: boldTo } })
+      expect(toggleBold(view)).toBe(true)
+      expect(view.state.selection.ranges).toHaveLength(1)
+      expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("授权方")
+      expect(view.state.doc.line(3).text).toContain("**授权方**")
     } finally {
       view.destroy()
     }

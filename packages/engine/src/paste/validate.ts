@@ -36,6 +36,7 @@ export interface PasteValidationRange {
  */
 export type PasteCandidateIntent =
   | { readonly kind: "literal" }
+  | { readonly kind: "tableCell" }
   | { readonly kind: "structured"; readonly document: PasteDocument }
 
 export interface PasteValidationRequest {
@@ -123,6 +124,10 @@ export function validatePasteCandidate(request: PasteValidationRequest): PasteVa
   const suffix = doc.sliceString(to, window.end)
   const syntax = request.markdownSyntax ?? request.state.facet(markdownSyntaxFacet)
   const parsed = parseOnce(prefix + text + suffix, syntax)
+  const hostTable = partialHostTable(tree, from, to)
+  if (hostTable !== null && !preservesHostTable(parsed, hostTable, window.start, from, to, text.length)) {
+    return { kind: "rejected", reason: "boundary" }
+  }
   const reason = inspectSyntheticTree(parsed, prefix.length, prefix.length + text.length, request)
   return reason === null ? { kind: "accepted" } : { kind: "rejected", reason }
 }
@@ -185,7 +190,7 @@ export function enclosingTopBlock(tree: Tree, pos: number): SyntaxNode | null {
 // ------------------------------------------------------------- checks
 
 /** 信封边界节点：跨边界即意味着候选被宿主吸收或拆断了既有边界。 */
-const BOUNDARY_NODES = new Set(["Paragraph", "HardBreak"])
+const BOUNDARY_NODES = new Set(["Paragraph", "HardBreak", "Table", "TableHeader", "TableRow"])
 
 /** 被逐类计数的行内语义节点（结构化候选按 `PasteDocument` 的期望值对齐）。 */
 const COUNTED_INLINE = new Set([
@@ -254,7 +259,7 @@ function inspectSyntheticTree(
       }
       if (INLINE_SEMANTIC.has(name)) {
         if (crossesStart || crossesEnd) return fail("crossingNode")
-        if (inside && !inTableCell(ref.node)) {
+        if (inside && !inEnclosedTable(ref.node, start, end)) {
           if (literal) return fail("unrequestedNode")
           if (COUNTED_INLINE.has(name)) counts.set(name, (counts.get(name) ?? 0) + 1)
         }
@@ -271,7 +276,7 @@ function inspectSyntheticTree(
       return true
     },
   })
-  if (reason !== null || literal) return reason
+  if (reason !== null || literal || request.intent.kind === "tableCell") return reason
 
   const document = request.intent.kind === "structured" ? request.intent.document : null
   if (document === null) return null
@@ -296,11 +301,81 @@ function isTopLevel(node: SyntaxNode): boolean {
   return parent !== null && parent.type.isTop
 }
 
-function inTableCell(node: SyntaxNode): boolean {
+function inEnclosedTable(node: SyntaxNode, start: number, end: number): boolean {
   for (let parent = node.parent; parent !== null; parent = parent.parent) {
-    if (parent.name === "Table") return true
+    if (parent.name === "Table") return parent.from >= start && parent.to <= end
   }
   return false
+}
+
+function partialHostTable(tree: Tree, from: number, to: number): SyntaxNode | null {
+  const probe = from < to ? from : (from > 0 ? from : -1)
+  if (probe < 0) return null
+  const startBlock = enclosingTopBlock(tree, from)
+  const endBlock = to > from ? enclosingTopBlock(tree, to - 1) : startBlock
+  const table = startBlock?.name === "Table"
+    ? startBlock
+    : endBlock?.name === "Table"
+      ? endBlock
+      : null
+  if (!table) return null
+  if (from === to && (from <= table.from || from >= table.to)) return null
+  if (from <= table.from && to >= table.to) return null
+  return table
+}
+
+function tableRowChildren(table: SyntaxNode): SyntaxNode[] {
+  const rows: SyntaxNode[] = []
+  for (let child = table.firstChild; child !== null; child = child.nextSibling) {
+    if (child.name === "TableHeader" || child.name === "TableDelimiter" || child.name === "TableRow") {
+      rows.push(child)
+    }
+  }
+  return rows
+}
+
+function rowPipeCount(row: SyntaxNode): number {
+  let pipes = 0
+  for (let child = row.firstChild; child !== null; child = child.nextSibling) {
+    if (child.name === "TableDelimiter") pipes++
+  }
+  return pipes
+}
+
+function rangeTouchesRowPipe(row: SyntaxNode, from: number, to: number): boolean {
+  for (let child = row.firstChild; child !== null; child = child.nextSibling) {
+    if (child.name === "TableDelimiter" && child.from < to && child.to > from) return true
+  }
+  return false
+}
+
+function preservesHostTable(
+  parsed: Tree,
+  origTable: SyntaxNode,
+  windowStart: number,
+  from: number,
+  to: number,
+  insertLen: number,
+): boolean {
+  if (from < origTable.from || to > origTable.to) return false
+  const delta = insertLen - (to - from)
+  const expectedFrom = origTable.from - windowStart
+  const expectedTo = origTable.to - windowStart + delta
+  const parsedTable = enclosingTopBlock(parsed, expectedFrom)
+  if (!parsedTable || parsedTable.name !== "Table") return false
+  if (parsedTable.from !== expectedFrom || parsedTable.to !== expectedTo) return false
+  const origRows = tableRowChildren(origTable)
+  const parsedRows = tableRowChildren(parsedTable)
+  const singleRowIndex = origRows.findIndex(row => from >= row.from && to <= row.to)
+  if (singleRowIndex >= 0) {
+    if (parsedRows.length !== origRows.length) return false
+    const origRow = origRows[singleRowIndex]
+    const parsedRow = parsedRows[singleRowIndex]
+    if (!rangeTouchesRowPipe(origRow, from, to) && rowPipeCount(parsedRow) !== rowPipeCount(origRow)) {
+      return false
+    }
+  }
+  return true
 }
 
 function sameKinds(expected: readonly string[], observed: readonly string[]): boolean {

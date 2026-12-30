@@ -376,6 +376,53 @@ describe("planSmartPaste: strict fallback", () => {
   })
 })
 
+describe("planSmartPaste: table cell host", () => {
+  const HOST_TABLE = [
+    "| 配置项               | 说明                       |",
+    "| -------------------- | -------------------------- |",
+    "| 授权方               | 数据所属账户               |",
+    "| 被授权方             | 获得访问数据               |",
+    "| 组织架构             | 双方的组织架构关系，是或否 |",
+    "| 授权内容（数据范围） | 允许访问的数据归属细类；   |",
+  ].join("\n")
+
+  it("keeps the host table intact when pasting inline rich HTML into a cell", () => {
+    const state = makeState(HOST_TABLE)
+    const from = HOST_TABLE.indexOf("访问数据")
+    const to = from + "访问数据".length
+    const prepared = plain(
+      '<p><strong>加粗</strong> 和 <a href="https://example.com/a|b">链接</a></p>',
+      "加粗 和 链接",
+    )
+    let plan: SmartPastePlan | undefined
+    expect(parsesOf(() => { plan = planSmartPaste(prepared, state, { from, to }) })).toBe(1)
+    expect(plan).toEqual({
+      kind: "markdown",
+      text: "**加粗** 和 [链接](https://example.com/a%7Cb)",
+      diagnostics: [],
+    })
+    const next = state.update({ changes: { from, to, insert: plan!.text } }).state.doc.toString()
+    expect(topLevelKinds(next)).toEqual(["Table"])
+  })
+
+  it("flattens block HTML into single-line cell content without splitting the host table", () => {
+    const state = makeState(HOST_TABLE)
+    const from = HOST_TABLE.indexOf("访问数据")
+    const to = from + "访问数据".length
+    const codePrepared = plain("<pre><code>    | 数据所属账户</code></pre>", "    | 数据所属账户")
+    const codePlan = planSmartPaste(codePrepared, state, { from, to })
+    expect(codePlan.text).not.toContain("\n")
+    const afterCode = state.update({ changes: { from, to, insert: codePlan.text } }).state.doc.toString()
+    expect(topLevelKinds(afterCode)).toEqual(["Table"])
+
+    const multiPrepared = plain("<h1>标题</h1><p>第一行 | 第二列</p>", "标题\n第一行 | 第二列")
+    const multiPlan = planSmartPaste(multiPrepared, state, { from, to })
+    expect(multiPlan.text).toBe("标题<br>第一行 \\| 第二列")
+    const afterMulti = state.update({ changes: { from, to, insert: multiPlan.text } }).state.doc.toString()
+    expect(topLevelKinds(afterMulti)).toEqual(["Table"])
+  })
+})
+
 describe("planSmartPaste: determinism", () => {
   it("returns identical plans for repeated calls", () => {
     const first = prepareSmartPaste({ html: "<h2>Title</h2><p>text</p>", plainText: "Title\ntext" })

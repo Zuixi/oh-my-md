@@ -13,7 +13,7 @@
 
 import { EditorState } from "@codemirror/state"
 import type { Extension } from "@codemirror/state"
-import { EditorView } from "@codemirror/view"
+import { EditorView, ViewPlugin } from "@codemirror/view"
 import {
   exportHtml,
   inVerbatim,
@@ -32,20 +32,69 @@ export const OMD_INTERNAL_COPY_ATTR = "data-omd-markdown-copy"
  */
 export const MAX_RICH_COPY_CHARS = 200_000
 
-// Built from the attribute name so the wrapper and the detector cannot drift.
-const INTERNAL_COPY_HTML = new RegExp(`^<div\\s+${OMD_INTERNAL_COPY_ATTR}="1">`, "i")
+const INTERNAL_COPY_OPEN = new RegExp(`^<div\\s+${OMD_INTERNAL_COPY_ATTR}="1">`, "i")
+const LEADING_HTML_ENVELOPE = /^(?:\s+|<!doctype[^>]*>|<html(?:\s[^>]*)?>|<head(?:\s[^>]*)?>[\s\S]*?<\/head>|<meta(?:\s[^>]*)?\/?>|<body(?:\s[^>]*)?>|<!--StartFragment-->)/i
+const TRAILING_HTML_ENVELOPE = /(?:<!--EndFragment-->|<\/body>|<\/html>|\s+)$/i
+const TABLE_CELL_INPUT_CLASS = "omd-table-cell-input"
 const EXPORT_BODY = /<body>([\s\S]*)<\/body>/i
 
-/** True when `html` is an oh-my-md copy wrapper, i.e. its `text/plain` is the source. */
 export function isInternalMarkdownCopyHtml(html: string | null): boolean {
-  return html !== null && INTERNAL_COPY_HTML.test(html.trim())
+  if (html === null || !html.includes(OMD_INTERNAL_COPY_ATTR)) return false
+  let start = 0
+  while (start < html.length) {
+    const match = LEADING_HTML_ENVELOPE.exec(html.slice(start))
+    if (!match || match[0].length === 0) break
+    start += match[0].length
+  }
+  const openMatch = INTERNAL_COPY_OPEN.exec(html.slice(start))
+  if (!openMatch) return false
+  let end = html.length
+  const minEnd = start + openMatch[0].length
+  while (end > minEnd) {
+    const match = TRAILING_HTML_ENVELOPE.exec(html.slice(start, end))
+    if (!match || match[0].length === 0) break
+    end -= match[0].length
+  }
+  return html.slice(start, end).toLowerCase().endsWith("</div>")
 }
 
 export function clipboardCopyExtension(): Extension {
-  return EditorView.domEventHandlers({
-    copy: (event, view) => writeRichCopy(event, view, false),
-    cut: (event, view) => writeRichCopy(event, view, true),
-  })
+  return [
+    EditorView.domEventHandlers({
+      copy: (event, view) => writeRichCopy(event, view, false),
+      cut: (event, view) => writeRichCopy(event, view, true),
+    }),
+    ViewPlugin.fromClass(class {
+      private readonly onCaptureClipboard = (event: ClipboardEvent) => {
+        enrichCellInputCopy(event, this.view)
+      }
+
+      constructor(private readonly view: EditorView) {
+        view.dom.addEventListener("copy", this.onCaptureClipboard, true)
+        view.dom.addEventListener("cut", this.onCaptureClipboard, true)
+      }
+
+      destroy() {
+        this.view.dom.removeEventListener("copy", this.onCaptureClipboard, true)
+        this.view.dom.removeEventListener("cut", this.onCaptureClipboard, true)
+      }
+    }),
+  ]
+}
+
+function enrichCellInputCopy(event: ClipboardEvent, view: EditorView): void {
+  const target = event.target
+  if (!(target instanceof HTMLInputElement) || !target.classList.contains(TABLE_CELL_INPUT_CLASS)) return
+  if (target.closest(".cm-editor") !== view.dom) return
+  const transfer = event.clipboardData
+  if (!transfer) return
+  if (view.state.field(isLivePreview, false) !== true) return
+  const start = target.selectionStart ?? 0
+  const end = target.selectionEnd ?? start
+  if (end <= start || end - start > MAX_RICH_COPY_CHARS) return
+  const markdown = target.value.slice(start, end)
+  const html = richCopyHtml(markdown, view.state.facet(markdownSyntaxFacet))
+  if (html !== null) transfer.setData("text/html", html)
 }
 
 /**

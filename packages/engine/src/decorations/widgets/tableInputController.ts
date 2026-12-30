@@ -108,7 +108,7 @@ export function createTableInputController(
 
   const commit = (
     value: string,
-    kind: "typing" | "composition",
+    kind: "typing" | "composition" | "cut",
     extraEffects?: readonly StateEffect<unknown>[],
   ) => {
     const spec = tableCellInputSpec(view.state, value, kind)
@@ -165,6 +165,27 @@ export function createTableInputController(
     const detail = event as InputEvent
     if (detail.isComposing || detail.inputType === "insertCompositionText") return
     commit(input.value, "typing")
+  }
+
+  const onCopy = (event: ClipboardEvent) => {
+    const start = input.selectionStart ?? 0
+    const end = input.selectionEnd ?? start
+    event.preventDefault()
+    if (start >= end) return
+    event.clipboardData?.setData("text/plain", input.value.slice(start, end))
+  }
+
+  const onCut = (event: ClipboardEvent) => {
+    const start = input.selectionStart ?? 0
+    const end = input.selectionEnd ?? start
+    event.preventDefault()
+    if (start >= end) return
+    event.clipboardData?.setData("text/plain", input.value.slice(start, end))
+    if (view.state.readOnly) return
+    const nextValue = `${input.value.slice(0, start)}${input.value.slice(end)}`
+    input.value = nextValue
+    input.setSelectionRange(start, start)
+    commit(nextValue, "cut")
   }
 
   const onPaste = (event: ClipboardEvent) => {
@@ -225,6 +246,8 @@ export function createTableInputController(
       document.removeEventListener("selectionchange", onSelectionChange)
       input.removeEventListener("keydown", onKeyDown)
       input.removeEventListener("input", onInput)
+      input.removeEventListener("copy", onCopy)
+      input.removeEventListener("cut", onCut)
       input.removeEventListener("paste", onPaste)
       input.removeEventListener("compositionstart", onCompositionStart)
       input.removeEventListener("compositionend", onCompositionEnd)
@@ -241,6 +264,8 @@ export function createTableInputController(
 
   input.addEventListener("keydown", onKeyDown)
   input.addEventListener("input", onInput)
+  input.addEventListener("copy", onCopy)
+  input.addEventListener("cut", onCut)
   input.addEventListener("paste", onPaste)
   input.addEventListener("compositionstart", onCompositionStart)
   input.addEventListener("compositionend", onCompositionEnd)

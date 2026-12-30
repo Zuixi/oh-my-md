@@ -114,6 +114,14 @@ export function syncEditableCell(
   lastSyncSnapshots.set(projection, snapshot)
 }
 
+export function cellContentBounds(value: string): { from: number; to: number } {
+  const from = trimmedCellLeadingOffset(value)
+  const to = value.trimEnd().length
+  if (from < to) return { from, to }
+  const collapsed = Math.min(from, value.length)
+  return { from: collapsed, to: collapsed }
+}
+
 function wordRangeAt(text: string, offset: number): { from: number; to: number } {
   if (text.length === 0) return { from: 0, to: 0 }
   const clamped = Math.min(Math.max(offset, 0), text.length)
@@ -159,7 +167,8 @@ export function focusEditableCell(
     ?? (cellCaret !== undefined ? Math.min(Math.max(cellCaret, 0), input.value.length) : null)
     ?? trimmedCellLeadingOffset(input.value)
   if (clickDetail >= 3) {
-    input.setSelectionRange(0, input.value.length)
+    const { from, to } = cellContentBounds(input.value)
+    input.setSelectionRange(from, to)
   } else if (clickDetail === 2) {
     const { from, to } = wordRangeAt(input.value, caret)
     input.setSelectionRange(from, to)

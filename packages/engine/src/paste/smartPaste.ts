@@ -33,7 +33,7 @@ import type {
 } from "./model"
 import { normalizeHtmlPaste } from "./normalizeHtml"
 import { collectDiagnostics, preparePlainTextFallback, type DiagnosticCounts } from "./normalizeHtmlData"
-import { serializePasteDocument } from "./serialize"
+import { serializePasteDocument, serializePasteForTableCell } from "./serialize"
 import { escapePasteText, type PasteTextContext } from "./triggerPolicy"
 import { validatePasteCandidate } from "./validate"
 
@@ -70,14 +70,19 @@ export function planSmartPaste(
   const doc = state.doc
   const from = Math.min(Math.max(range.from, 0), doc.length)
   const safeRange: PasteRange = { from, to: Math.min(Math.max(range.to, from), doc.length) }
+  const tableCellHost = isTableCellPaste(state, safeRange)
   if (prepared.policy === "literalFallback") {
-    return strictPlan(prepared, safeRange, doc, resolveAsset, markdownSyntax, false)
+    return tableCellHost
+      ? strictTableCellPlan(prepared, resolveAsset, markdownSyntax, false)
+      : strictPlan(prepared, safeRange, doc, resolveAsset, markdownSyntax, false)
   }
 
   const plainText = prepared.plainText
   if (canUsePlainCandidate(prepared.document, plainText, state, from, markdownSyntax)) {
     const boundary = INLINE
-    const text = normalizeBlockPaste(doc, safeRange.from, safeRange.to, plainText, boundary).text
+    const text = tableCellHost
+      ? plainText
+      : normalizeBlockPaste(doc, safeRange.from, safeRange.to, plainText, boundary).text
     const result = validatePasteCandidate({
       state,
       range: safeRange,
@@ -89,7 +94,33 @@ export function planSmartPaste(
     if (result.kind === "accepted") {
       return { kind: "plain", text, diagnostics: aggregate(prepared.diagnostics) }
     }
-    return strictPlan(prepared, safeRange, doc, resolveAsset, markdownSyntax, true)
+    return tableCellHost
+      ? strictTableCellPlan(prepared, resolveAsset, markdownSyntax, true)
+      : strictPlan(prepared, safeRange, doc, resolveAsset, markdownSyntax, true)
+  }
+
+  if (tableCellHost) {
+    const serialized = serializePasteForTableCell(prepared.document, {
+      mode: "minimal",
+      resolveAsset,
+      markdownSyntax,
+    })
+    const result = validatePasteCandidate({
+      state,
+      range: safeRange,
+      text: serialized.text,
+      boundary: INLINE,
+      intent: { kind: "tableCell" },
+      markdownSyntax,
+    })
+    if (result.kind === "accepted") {
+      return {
+        kind: "markdown",
+        text: serialized.text,
+        diagnostics: aggregate(prepared.diagnostics, serialized.diagnostics),
+      }
+    }
+    return strictTableCellPlan(prepared, resolveAsset, markdownSyntax, true)
   }
 
   const allowComplexTable = canHostComplexTable(state, safeRange)
@@ -196,6 +227,11 @@ function hostTextContext(state: EditorState, pos: number): PasteTextContext {
       case "Subscript":
       case "Superscript":
         return "emphasis"
+      case "Table":
+      case "TableHeader":
+      case "TableRow":
+      case "TableCell":
+        return "tableCell"
       case "Document":
         return "paragraph"
       default:
@@ -209,6 +245,47 @@ function hostTextContext(state: EditorState, pos: number): PasteTextContext {
  * 整段 strict 回退：strict 序列化 + 宿主边界规整一次，**不再解析**。
  * `addDiagnostic` 为 false 时沿用 prepared 已带的 `strictFallback`（literalFallback）。
  */
+function strictTableCellPlan(
+  prepared: PreparedSmartPaste,
+  resolveAsset: ResolveAsset,
+  markdownSyntax: MarkdownSyntaxOptions,
+  addDiagnostic: boolean,
+): SmartPastePlan {
+  const serialized = serializePasteForTableCell(prepared.document, {
+    mode: "strict",
+    resolveAsset,
+    markdownSyntax,
+  })
+  return {
+    kind: "markdown",
+    text: serialized.text,
+    diagnostics: aggregate(
+      prepared.diagnostics,
+      serialized.diagnostics,
+      addDiagnostic ? [{ kind: "strictFallback", count: 1 }] : [],
+    ),
+  }
+}
+
+function isTableCellPaste(state: EditorState, range: PasteRange): boolean {
+  const tree = syntaxTree(state)
+  if (state.doc.length === 0 || tree.length === 0) return false
+  if (range.from > tree.length || range.to > tree.length) return false
+  const findTable = (pos: number, side: -1 | 1): SyntaxNode | null => {
+    let node: SyntaxNode | null = tree.resolveInner(pos, side)
+    while (node !== null && node.name !== "Table") node = node.parent
+    return node
+  }
+  if (range.from === range.to) {
+    const table = findTable(range.from, 1) ?? (range.from > 0 ? findTable(range.from, -1) : null)
+    return Boolean(table && range.from > table.from && range.from < table.to)
+  }
+  const table = findTable(range.from, 1) ?? findTable(range.to, -1)
+  if (!table) return false
+  if (range.from <= table.from && range.to >= table.to) return false
+  return range.to > table.from && range.from < table.to
+}
+
 function strictPlan(
   prepared: PreparedSmartPaste,
   range: PasteRange,

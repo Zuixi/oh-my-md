@@ -7,10 +7,17 @@ import { renderCellSlot, tableCellElements, type ResolveSrc } from "./tableCell"
 export type ResolveReference = CellParseOptions["resolveReference"]
 
 export const TABLE_INPUT_CLASS = "omd-table-cell-input"
-export const TABLE_INPUT_EVENT_TYPES = new Set([
-  "keydown", "keyup", "keypress", "beforeinput", "input", "paste", "click",
-  "compositionstart", "compositionupdate", "compositionend",
-])
+
+export function isActiveTableInputEventTarget(target: EventTarget | null): boolean {
+  const element = target instanceof Element
+    ? target
+    : target instanceof Node
+      ? target.parentElement
+      : null
+  const input = element?.closest(`.${TABLE_INPUT_CLASS}`)
+  const host = input?.closest(".omd-block-body")
+  return Boolean(input && host instanceof HTMLElement && tableInputControllers.get(host)?.input === input)
+}
 
 export interface TableWidgetHost {
   readonly table: TableData
