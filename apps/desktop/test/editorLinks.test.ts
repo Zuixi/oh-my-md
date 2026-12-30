@@ -264,8 +264,8 @@ describe("editorLinks mousedown -> mouseup -> click lifecycle", () => {
     }
   })
 
-  it("tracks modifier state on ONLY the single hovered host with zero window listeners while unhovered and zero background-view churn", () => {
-    initLocale("en")
+  it("tracks modifier state on ONLY the single hovered host with zero window listeners while unhovered and zero background-view churn", async () => {
+    await initLocale("en")
     const addSpy = vi.spyOn(window, "addEventListener")
     const removeSpy = vi.spyOn(window, "removeEventListener")
 
@@ -336,7 +336,7 @@ describe("editorLinks mousedown -> mouseup -> click lifecycle", () => {
       }))
       expect(hosts[0]!.getAttribute("data-omd-link-mod")).toBeNull()
 
-      setLocale("zh")
+      await setLocale("zh")
       link0.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
       expect(hosts[0]!.getAttribute("title")).toContain("打开链接")
 
@@ -345,7 +345,7 @@ describe("editorLinks mousedown -> mouseup -> click lifecycle", () => {
     } finally {
       for (const v of views) v.destroy()
       for (const h of hosts) h.remove()
-      initLocale("en")
+      await initLocale("en")
     }
 
     expect(removeSpy.mock.calls.length).toBeGreaterThanOrEqual(addSpy.mock.calls.length)

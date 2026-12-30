@@ -12,7 +12,7 @@ import {
   type TabSize,
   type UserSettings,
 } from "./settings"
-import { localeOptions, useT, type StoredLocale } from "./i18n"
+import { isStoredLocale, localeOptions, useT } from "./i18n"
 import type { LogStateView } from "./logging"
 import { ExportSettingsSection } from "./ExportSettingsSection"
 import { FontFamilyPicker } from "./FontFamilyPicker"
@@ -259,7 +259,9 @@ export function SettingsModal(props: SettingsModalProps) {
                       id="setting-locale"
                       className="settings-select"
                       value={settings.locale}
-                      onChange={e => update({ locale: e.target.value as StoredLocale })}
+                      onChange={e => update({
+                        locale: isStoredLocale(e.target.value) ? e.target.value : "auto",
+                      })}
                     >
                       {localeOptions.map(o => (
                         <option key={o.value} value={o.value}>

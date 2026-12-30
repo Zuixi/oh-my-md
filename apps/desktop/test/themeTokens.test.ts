@@ -55,4 +55,17 @@ describe("custom property definitions", () => {
     expect([...runtimeCustomProperties(ts)].sort()).toEqual(["--omd-keyed", "--omd-templated", "--omd-written"])
     expect([...referencedCustomProperties(ts)]).toEqual(["--omd-css-read"])
   })
+
+  it("defines locale-ordered CJK font stacks and Windows Kana fallback", () => {
+    expect(STYLES_CSS).toContain('font-family: "OMD Windows Kana";')
+    expect(STYLES_CSS).toContain("unicode-range: U+3040-30FF, U+31F0-31FF, U+FF66-FF9F;")
+    expect(STYLES_CSS).toContain('html[lang="ja"],\nhtml[lang^="ja-"] {\n  --omd-cjk-font-family: "Hiragino Sans"')
+    expect(STYLES_CSS).toContain('html[lang="ko"],\nhtml[lang^="ko-"] {\n  --omd-cjk-font-family: "Apple SD Gothic Neo"')
+    expect(STYLES_CSS).toContain(
+      '--omd-ui-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "OMD Windows Kana", var(--omd-cjk-font-family), sans-serif;',
+    )
+    expect(STYLES_CSS).toContain(
+      'font-family: var(--omd-font-family, -apple-system, "Segoe UI", "OMD Windows Kana", var(--omd-cjk-font-family), sans-serif);',
+    )
+  })
 })

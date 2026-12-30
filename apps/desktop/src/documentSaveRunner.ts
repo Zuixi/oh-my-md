@@ -37,7 +37,6 @@ import {
   type SaveTrigger,
 } from "./normalizationCoordinator"
 import type { NormalizationByTab } from "./normalizationState"
-import { SAVE_COPY_SAME_PATH_MESSAGE } from "./conflictActions"
 import { markSaved, recoveryKey, sessionAssetToken, sessionContentLoaded, sessionDirty, sessionPath, sessionVersion, type EditorSession } from "./session"
 import { replaceTabSession, revokeDocumentAssetsIfClosed, samePath, type Workspace } from "./workspace"
 import { setEditorDocumentContext } from "./Editor"
@@ -51,6 +50,7 @@ export type SaveMode =
 
 export const DURABILITY_WARNING =
   "save.durabilityWarning"
+export const SAVE_COPY_SAME_PATH_KEY = "conflict.saveCopy.samePath"
 
 export type SaveStatusLabel = "idle" | "saving" | "save failed" | "conflict"
 
@@ -496,7 +496,7 @@ export function createSaveCopy(host: Pick<
 
     const resolvedPath = sessionVersion(tab)?.resolvedPath ?? null
     if (resolvedPath !== null && samePath(resolvedPath, pickedPath)) {
-      host.reportStatus(SAVE_COPY_SAME_PATH_MESSAGE)
+      host.reportStatus(t(SAVE_COPY_SAME_PATH_KEY))
       return
     }
 
@@ -517,10 +517,10 @@ export function createSaveCopy(host: Pick<
         try {
           const result = await host.saveDocument(pickedPath, contents, expected, { retainGrant: false })
           if (result.status === "saved") {
-            host.reportStatus(`Saved copy to ${pickedPath}`)
+            host.reportStatus(t("saveCopy.saved", { path: pickedPath }))
             return
           }
-          host.reportStatus("Save copy failed")
+          host.reportStatus(t("saveCopy.failed"))
         } catch (error) {
           const cmd = toDocumentCommandError(error)
           host.reportStatus(userFacingSaveError(cmd))

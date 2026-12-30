@@ -7,7 +7,7 @@
 
 [**下载最新版本 →**](https://github.com/Zuixi/oh-my-md/releases/latest) · [功能](#功能) · [性能](#性能) · [快捷键](#键盘快捷键) · [文档](#文档) · [路线图](#路线图)
 
-[English](./README.md) · 简体中文
+[English](./README.md) · 简体中文 · [日本語](./README-ja.md) · [한국어](./README-ko.md)
 
 [![CI](https://github.com/Zuixi/oh-my-md/actions/workflows/ci.yml/badge.svg)](https://github.com/Zuixi/oh-my-md/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Zuixi/oh-my-md)](https://github.com/Zuixi/oh-my-md/releases/latest)
@@ -65,7 +65,7 @@ Markdown 编辑器大多在两种妥协里选一个：分栏，源码和结果�
 - **高清 PNG** —— 可在设置中配置导出宽度（640–1920 CSS px）与 1x/2x/3x 清晰度
 
 **外观与本地化**
-- 亮色 / 暗色 / 跟随系统主题（原生标题栏与代码主题同步），内置 English / 简体中文界面
+- 亮色 / 暗色 / 跟随系统主题（原生标题栏与代码主题同步），内置 English / 简体中文 / 日本語 / 한국어 界面
 - 支持通过公开 CSS 变量自定义主题 —— 可在 `html[data-theme="dark"|"light"]` 上覆写 `--omd-bg`、`--omd-fg`、`--omd-link`、`--omd-cursor`、`--omd-selection-bg`、`--omd-selection-bg-unfocused` 以及 `--omd-syn-*` 语法调色板
 
 ## 性能

@@ -11,7 +11,7 @@ function openTab(name: "General" | "Editor" | "Export" | "Logging") {
 }
 
 describe("SettingsModal", () => {
-  afterEach(() => initLocale("en"))
+  afterEach(() => { void initLocale("en") })
 
   it("does not render when closed", () => {
     render(

@@ -85,8 +85,8 @@ describe("SettingsModal standalone image alignment", () => {
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ imageAlign: "center" }))
   })
 
-  it("renders localized labels in Chinese", () => {
-    initLocale("zh")
+  it("renders localized labels in Chinese", async () => {
+    await initLocale("zh")
     render(
       <SettingsModal
         isOpen={true}

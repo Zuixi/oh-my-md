@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }))
 vi.mock("react-toastify", () => ({ toast }))
 
 import { defaultServices } from "../src/desktopServices"
+import { setLocale, t } from "../src/i18n"
 import { useSpyLogger } from "./setup"
 
 describe("desktop document IPC", () => {
@@ -230,7 +231,8 @@ describe("export diagnostics", () => {
     expect(invoke).toHaveBeenNthCalledWith(1, "pick_export_path", {
       format: "zip",
       defaultPath: "oh-my-md-diagnostics.zip",
-      filterLabel: expect.any(String),
+      filterLabel: t("dialog.filter.diagnostics"),
+      locale: "en",
     })
     expect(invoke).toHaveBeenNthCalledWith(2, "export_diagnostics", {
       path: "/tmp/omd.zip",
@@ -258,8 +260,28 @@ describe("export diagnostics", () => {
     expect(invoke).toHaveBeenCalledWith("pick_export_path", {
       format: "zip",
       defaultPath: "oh-my-md-diagnostics.zip",
-      filterLabel: expect.any(String),
+      filterLabel: t("dialog.filter.diagnostics"),
+      locale: "en",
     })
+  })
+
+  it("forwards the active locale and localized diagnostics filter label", async () => {
+    await setLocale("ko")
+    try {
+      invoke.mockResolvedValueOnce(null)
+      answerNotice(true)
+
+      await defaultServices.exportDiagnostics?.()
+
+      expect(invoke).toHaveBeenCalledWith("pick_export_path", {
+        format: "zip",
+        defaultPath: "oh-my-md-diagnostics.zip",
+        filterLabel: t("dialog.filter.diagnostics"),
+        locale: "ko",
+      })
+    } finally {
+      await setLocale("en")
+    }
   })
 })
 
@@ -287,7 +309,10 @@ describe("native pickers", () => {
   it("asks Rust for the save dialog, the folder picker, and the CSS picker", async () => {
     invoke.mockResolvedValueOnce("/notes/b.md")
     await defaultServices.pickSavePath()
-    expect(invoke).toHaveBeenCalledWith("pick_save_markdown", { filterLabel: expect.any(String) })
+    expect(invoke).toHaveBeenCalledWith("pick_save_markdown", {
+      filterLabel: t("dialog.filter.file"),
+      locale: "en",
+    })
 
     invoke.mockResolvedValueOnce("/notes")
     await defaultServices.pickFolder?.()
@@ -298,13 +323,14 @@ describe("native pickers", () => {
     expect(invoke).toHaveBeenCalledWith("pick_custom_css", { filterLabel: expect.any(String) })
   })
 
-  it("hands the export dialog its format, default path, and filter", async () => {
+  it("hands the export dialog its format, default path, localized filter, and locale", async () => {
     invoke.mockResolvedValueOnce("/notes/a.png")
     await expect(defaultServices.pickExportPath?.("png", "/notes/a.md")).resolves.toBe("/notes/a.png")
     expect(invoke).toHaveBeenCalledWith("pick_export_path", {
       format: "png",
       defaultPath: "/notes/a.png",
-      filterLabel: "PNG",
+      filterLabel: t("dialog.filter.exportPng"),
+      locale: "en",
     })
 
     invoke.mockResolvedValueOnce("export.html")
@@ -312,8 +338,50 @@ describe("native pickers", () => {
     expect(invoke).toHaveBeenCalledWith("pick_export_path", {
       format: "html",
       defaultPath: "export.html",
-      filterLabel: "HTML",
+      filterLabel: t("dialog.filter.exportHtml"),
+      locale: "en",
     })
+  })
+
+  it("forwards localized filter labels and active locale on save and export pickers", async () => {
+    await setLocale("ja")
+    try {
+      invoke.mockResolvedValueOnce("/notes/ja.md")
+      await defaultServices.pickSavePath()
+      expect(invoke).toHaveBeenCalledWith("pick_save_markdown", {
+        filterLabel: t("dialog.filter.file"),
+        locale: "ja",
+      })
+
+      invoke.mockResolvedValueOnce("/notes/ja.pdf")
+      await defaultServices.pickExportPath?.("pdf", "/notes/ja.md")
+      expect(invoke).toHaveBeenCalledWith("pick_export_path", {
+        format: "pdf",
+        defaultPath: "/notes/ja.pdf",
+        filterLabel: t("dialog.filter.exportPdf"),
+        locale: "ja",
+      })
+
+      invoke.mockResolvedValueOnce("/notes/ja.html")
+      await defaultServices.pickExportPath?.("html", "/notes/ja.md")
+      expect(invoke).toHaveBeenCalledWith("pick_export_path", {
+        format: "html",
+        defaultPath: "/notes/ja.html",
+        filterLabel: t("dialog.filter.exportHtml"),
+        locale: "ja",
+      })
+
+      invoke.mockResolvedValueOnce("/notes/ja.png")
+      await defaultServices.pickExportPath?.("png", "/notes/ja.md")
+      expect(invoke).toHaveBeenCalledWith("pick_export_path", {
+        format: "png",
+        defaultPath: "/notes/ja.png",
+        filterLabel: t("dialog.filter.exportPng"),
+        locale: "ja",
+      })
+    } finally {
+      await setLocale("en")
+    }
   })
 })
 

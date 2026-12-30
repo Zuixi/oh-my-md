@@ -265,6 +265,9 @@ export const zh: Record<string, string> = {
   "dialog.filter.file": "文件",
   "dialog.filter.files": "文件",
   "dialog.filter.diagnostics": "诊断信息",
+  "dialog.filter.exportHtml": "HTML 文件",
+  "dialog.filter.exportPdf": "PDF 文件",
+  "dialog.filter.exportPng": "PNG 图片",
 
   "conflict.bannerLabel": "保存冲突",
   "conflict.action.compare": "比较",
@@ -288,6 +291,9 @@ export const zh: Record<string, string> = {
   "conflict.msg.createdAtMissingTarget": "此路径下创建了另一个文件。",
   "conflict.msg.pathChanged": "文件路径已在磁盘上更改。",
   "conflict.msg.unexpectedSymlinkAtTarget": "保存目标处出现了符号链接。",
+  "conflict.saveCopy.samePath": "请为副本选择不同的文件。",
+  "saveCopy.saved": "已保存副本到 {path}",
+  "saveCopy.failed": "保存副本失败",
 
   "normalization.headline": "有序列表编号已规范化。",
   "normalization.single": "已重新编号 1 项。",
@@ -422,6 +428,8 @@ export const zh: Record<string, string> = {
   "settings.language.auto": "跟随系统",
   "settings.language.en": "English",
   "settings.language.zh": "中文",
+  "settings.language.ja": "日本語",
+  "settings.language.ko": "한국어",
 
   "confirm.discard": "放弃未保存的更改并打开另一个文档？",
   "confirm.close": "关闭此标签页并放弃未保存的更改？",

@@ -10,6 +10,7 @@ interface AppTestHandle {
   setDiskExternal(path: string, contents: string): void
   notifyWorkspaceChange(): void
   savedHistory(): readonly { readonly path: string; readonly contents: string }[]
+  exportedHtmlHistory(): readonly { readonly path: string; readonly contents: string }[]
   runMenuCommand(id: string): void
   errors(): readonly string[]
 }
@@ -39,6 +40,9 @@ const runMenuCommand = (page: Page, id: string): Promise<void> =>
 
 const appErrors = (page: Page): Promise<readonly string[]> =>
   page.evaluate(() => (window as unknown as AppTestWindow).__omdAppTest.errors())
+
+const exportedHtmlHistory = (page: Page): Promise<readonly { readonly path: string; readonly contents: string }[]> =>
+  page.evaluate(() => (window as unknown as AppTestWindow).__omdAppTest.exportedHtmlHistory())
 
 type AxeResults = Awaited<ReturnType<AxeBuilder["analyze"]>>
 const wcagScan = (builder: AxeBuilder): Promise<AxeResults> =>
@@ -486,5 +490,54 @@ test("auto-indexes a >2MiB deferred document when the outline panel is already o
 
   await expect(outlinePanel.getByRole("button", { name: "Deferred Opening" })).toBeVisible({ timeout: 15_000 })
   await expect(outlinePanel.getByRole("button", { name: "Deferred Ending" })).toBeVisible({ timeout: 15_000 })
+  expect(await appErrors(page)).toEqual([])
+})
+
+test("switches language to Japanese and Korean in Settings, updates html lang and UI copy, and exports HTML with matching lang", async ({ page }) => {
+  await openHarness(page)
+  await openRoadmap(page)
+  await expect(page.locator("html")).toHaveAttribute("lang", "en")
+
+  await runMenuCommand(page, "preferences")
+  const settingsDialog = page.locator(".settings-modal")
+  await expect(settingsDialog).toBeVisible()
+  const localeSelect = settingsDialog.locator("#setting-locale")
+  await expect(localeSelect).toBeVisible()
+
+  await localeSelect.selectOption("ja")
+  await expect(page.locator("html")).toHaveAttribute("lang", "ja")
+  await expect(settingsDialog.locator(".settings-title")).toHaveText("設定")
+  await expect(settingsDialog.locator(".settings-section-title")).toHaveText("一般")
+  await page.keyboard.press("Escape")
+  await expect(settingsDialog).toHaveCount(0)
+
+  await runMenuCommand(page, "export-html")
+  await expect.poll(async () => (await exportedHtmlHistory(page)).length).toBe(1)
+  const jaExport = (await exportedHtmlHistory(page))[0]!
+  expect(jaExport.contents).toContain('<html lang="ja"')
+
+  await runMenuCommand(page, "preferences")
+  await expect(settingsDialog).toBeVisible()
+  await localeSelect.selectOption("ko")
+  await expect(page.locator("html")).toHaveAttribute("lang", "ko")
+  await expect(settingsDialog.locator(".settings-title")).toHaveText("환경설정")
+  await expect(settingsDialog.locator(".settings-section-title")).toHaveText("일반")
+  await page.keyboard.press("Escape")
+  await expect(settingsDialog).toHaveCount(0)
+
+  await runMenuCommand(page, "export-html")
+  await expect.poll(async () => (await exportedHtmlHistory(page)).length).toBe(2)
+  const koExport = (await exportedHtmlHistory(page))[1]!
+  expect(koExport.contents).toContain('<html lang="ko"')
+
+  await runMenuCommand(page, "preferences")
+  await expect(settingsDialog).toBeVisible()
+  await localeSelect.selectOption("en")
+  await expect(page.locator("html")).toHaveAttribute("lang", "en")
+  await expect(settingsDialog.locator(".settings-title")).toHaveText("Preferences")
+  await expect(settingsDialog.locator(".settings-section-title")).toHaveText("General")
+  await page.keyboard.press("Escape")
+  await expect(settingsDialog).toHaveCount(0)
+
   expect(await appErrors(page)).toEqual([])
 })

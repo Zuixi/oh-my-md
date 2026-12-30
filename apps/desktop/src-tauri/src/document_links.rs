@@ -27,41 +27,9 @@ use crate::auth_scope::{
     is_windows_drive_segment, is_windows_reserved_stem, reject_untrusted_reparse_to_unc,
 };
 
-struct TrustedLinkDialogCopy {
-    open_markdown_title: &'static str,
-    open_markdown_body: &'static str,
-    open_external_title: &'static str,
-    open_external_body: &'static str,
-    confirm_label: &'static str,
-    cancel_label: &'static str,
-}
+mod copy;
 
-const COPY_EN: TrustedLinkDialogCopy = TrustedLinkDialogCopy {
-    open_markdown_title: "Open Linked Markdown Document",
-    open_markdown_body:
-        "This link points to a Markdown document outside the current folder. Open it in oh-my-md?",
-    open_external_title: "Open Linked File",
-    open_external_body: "Open this linked file with the default system application?",
-    confirm_label: "Open",
-    cancel_label: "Cancel",
-};
-
-const COPY_ZH: TrustedLinkDialogCopy = TrustedLinkDialogCopy {
-    open_markdown_title: "打开链接的 Markdown 文档",
-    open_markdown_body: "此链接指向当前文件夹范围之外的 Markdown 文档，是否在 oh-my-md 中打开？",
-    open_external_title: "打开链接的文件",
-    open_external_body: "是否使用系统默认应用程序打开此链接文件？",
-    confirm_label: "打开",
-    cancel_label: "取消",
-};
-
-fn trusted_dialog_copy(locale: Option<&str>) -> &'static TrustedLinkDialogCopy {
-    if locale.is_some_and(|code| code.trim().to_ascii_lowercase().starts_with("zh")) {
-        &COPY_ZH
-    } else {
-        &COPY_EN
-    }
-}
+use copy::trusted_dialog_copy;
 
 const BLOCKED_EXTERNAL_EXTENSIONS: &[&str] = &[
     "action",

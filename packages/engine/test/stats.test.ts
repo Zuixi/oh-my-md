@@ -1,6 +1,8 @@
+import { ChangeSet, Text, type TextIterator } from "@codemirror/state"
 import { describe, expect, it } from "vitest"
+import { resolveIncrementalStats, updateIncrementalStats } from "../src/documentIndex/incrementalStats"
 import { markdownLanguageSupport } from "../src/parse/markdown"
-import { documentStats } from "../src/stats"
+import { countWordsInTextRange, documentStats, documentStatsForText } from "../src/stats"
 
 describe("documentStats", () => {
   it("counts latin words and trimmed chars", () => {
@@ -15,8 +17,19 @@ describe("documentStats", () => {
   it("mixes CJK and latin", () => {
     expect(documentStats("写 hello 文档")).toEqual({ words: 4, chars: 10 })
   })
-  it("counts Latin runs, Han, Hangul and Katakana as separate words", () => {
-    expect(documentStats("abc123 中文 한글 カナ")).toEqual({ words: 7, chars: 15 })
+  it("counts Latin and Hangul runs alongside per-character Han and Kana", () => {
+    expect(documentStats("abc123 中文 한글 カナ")).toEqual({ words: 6, chars: 15 })
+  })
+  it.each([
+    ["안녕하세요", 1],
+    ["한국어 문장입니다", 2],
+    ["한글 테스트 123", 3],
+    ["React로 3개 작성", 3],
+    ["ㅎㅏㄴㄱㅡㄹ", 1],
+    ["abc123 中文 한글 カナ", 6],
+    ["こんにちは 世界", 7],
+  ] as const)("counts Korean and Japanese word-count table case %s as %i words", (text, expectedWords) => {
+    expect(documentStats(text)).toEqual({ words: expectedWords, chars: text.length })
   })
   it("splits words on an em dash without counting it", () => {
     expect(documentStats("hello—world")).toEqual({ words: 2, chars: 11 })
@@ -53,7 +66,7 @@ describe("documentStats", () => {
 // trimmed end is exactly `---`, and an unclosed block swallows the document.
 // (The old `\n---` prefix regex closed on `----`, which the parser does not.)
 const LEGACY_WORD =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[A-Za-z0-9]+/gu
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{Script=Hangul}A-Za-z0-9]+/gu
 
 function stripFrontMatter(text: string): string {
   const lines = text.split("\n")
@@ -100,6 +113,12 @@ describe("documentStats bounds parity", () => {
     "𠀀",
     "写 hello 文档",
     "abc123 中文 한글 カナ",
+    "안녕하세요",
+    "한국어 문장입니다",
+    "한글 테스트 123",
+    "React로 3개 작성",
+    "ㅎㅏㄴㄱㅡㄹ",
+    "こんにちは 世界",
     "hello—world",
     "a@b.co and https://example.com",
     "trailing spaces   ",
@@ -136,5 +155,109 @@ describe("documentStats bounds parity", () => {
       words: 20_000,
       chars: body.trimEnd().length,
     })
+  })
+})
+
+function chunkedText(chunks: readonly string[]): Text {
+  const full = chunks.join("")
+  const textLike: Pick<Text, "length" | "iterRange"> = {
+    length: full.length,
+    iterRange(from: number, to = full.length): TextIterator {
+      const slices: string[] = []
+      let offset = 0
+      for (const chunk of chunks) {
+        const chunkEnd = offset + chunk.length
+        const sliceStart = Math.max(from, offset)
+        const sliceEnd = Math.min(to, chunkEnd)
+        if (sliceStart < sliceEnd) {
+          slices.push(chunk.slice(sliceStart - offset, sliceEnd - offset))
+        }
+        offset = chunkEnd
+      }
+      let index = -1
+      const iterator: TextIterator = {
+        value: "",
+        done: false,
+        lineBreak: false,
+        next(): TextIterator {
+          index += 1
+          if (index >= slices.length) {
+            iterator.value = ""
+            iterator.done = true
+            return iterator
+          }
+          iterator.value = slices[index]
+          iterator.done = false
+          return iterator
+        },
+        [Symbol.iterator](): Iterator<string> {
+          return {
+            next: () => {
+              iterator.next()
+              return iterator.done
+                ? { value: undefined, done: true }
+                : { value: iterator.value, done: false }
+            },
+          }
+        },
+      }
+      return iterator
+    },
+  }
+  return textLike as Text
+}
+
+describe("Hangul and ASCII Rope chunk boundary parity", () => {
+  it("deduplicates Hangul and mixed React로 runs split across chunk boundaries", () => {
+    const splitCases: ReadonlyArray<readonly string[]> = [
+      ["한", "국", "어"],
+      ["한국어", " 문장", "입니다"],
+      ["React", "로 3", "개 작", "성"],
+      ["React", "", "로"],
+      ["ㅎㅏㄴ", "ㄱㅡㄹ"],
+      ["中文", "한글"],
+      ["한글", "中文"],
+      ["こんにちは", "한국어", "世界"],
+    ]
+
+    for (const chunks of splitCases) {
+      const full = chunks.join("")
+      const doc = chunkedText(chunks)
+      expect(countWordsInTextRange(doc, 0, doc.length)).toBe(documentStats(full).words)
+    }
+  })
+
+  it("matches documentStats across Text.of ropes and incrementalStats edits", () => {
+    const lines = [
+      "안녕하세요",
+      "한국어 문장입니다",
+      "한글 테스트 123",
+      "React로 3개 작성",
+      "ㅎㅏㄴㄱㅡㄹ",
+      "こんにちは 世界",
+      ...Array.from({ length: 120 }, (_, i) => `문단${i} React로 ${i}개 작성`),
+    ]
+    let doc = Text.of(lines)
+    expect(documentStatsForText(doc, 0)).toEqual(documentStats(doc.toString()))
+
+    let resolved = resolveIncrementalStats(null, doc, 0)
+    expect(resolved.stats).toEqual(documentStats(doc.toString()))
+
+    const reactPos = doc.toString().indexOf("React로")
+    const splitChange = ChangeSet.of({ from: reactPos + 5, insert: " " }, doc.length)
+    const nextAfterSplit = splitChange.apply(doc)
+    const splitState = updateIncrementalStats(resolved.state, doc, nextAfterSplit, splitChange)
+    expect(splitState).not.toBeNull()
+    doc = nextAfterSplit
+    resolved = resolveIncrementalStats(splitState, doc, 0)
+    expect(resolved.stats).toEqual(documentStats(doc.toString()))
+
+    const mergeChange = ChangeSet.of({ from: reactPos + 5, to: reactPos + 6 }, doc.length)
+    const nextAfterMerge = mergeChange.apply(doc)
+    const mergeState = updateIncrementalStats(resolved.state, doc, nextAfterMerge, mergeChange)
+    expect(mergeState).not.toBeNull()
+    doc = nextAfterMerge
+    resolved = resolveIncrementalStats(mergeState, doc, 0)
+    expect(resolved.stats).toEqual(documentStats(doc.toString()))
   })
 })

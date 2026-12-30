@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
-import { SAVE_COPY_SAME_PATH_MESSAGE } from "../src/conflictActions"
-import { createSaveCopy } from "../src/documentSaveRunner"
+import { createSaveCopy, SAVE_COPY_SAME_PATH_KEY } from "../src/documentSaveRunner"
+import { setLocale, t } from "../src/i18n"
 import { createFileSession } from "../src/session"
 
 describe("save copy path identity", () => {
@@ -28,8 +28,65 @@ describe("save copy path identity", () => {
 
     await saveCopy(1)
 
-    expect(reportStatus).toHaveBeenCalledWith(SAVE_COPY_SAME_PATH_MESSAGE)
+    expect(reportStatus).toHaveBeenCalledWith(t(SAVE_COPY_SAME_PATH_KEY))
     expect(saveDocument).not.toHaveBeenCalled()
+  })
+
+  it("reports localized save-copy status messages for same path, success, and failure", async () => {
+    const tab = createFileSession(1, "C:\\notes\\a.md", "mine", {
+      resolvedPath: "C:\\notes\\a.md",
+      fingerprint: "v1:aa",
+    })
+    await setLocale("ja")
+    try {
+      const samePathStatus = vi.fn()
+      const saveSame = createSaveCopy({
+        getTab: () => tab,
+        getContents: () => "mine",
+        pickSavePath: async () => "C:\\notes\\a.md",
+        readDocumentVersion: async () => ({ kind: "missing" as const }),
+        saveDocument: vi.fn(),
+        enqueue: async (_tabId, work) => work(),
+        reportStatus: samePathStatus,
+      })
+      await saveSame(1)
+      expect(samePathStatus).toHaveBeenCalledWith(t(SAVE_COPY_SAME_PATH_KEY))
+
+      const savedStatus = vi.fn()
+      const saveOk = createSaveCopy({
+        getTab: () => tab,
+        getContents: () => "mine",
+        pickSavePath: async () => "C:\\outside\\copy.md",
+        readDocumentVersion: async () => ({ kind: "missing" as const }),
+        saveDocument: async () => ({
+          status: "saved" as const,
+          version: { resolvedPath: "C:\\outside\\copy.md", fingerprint: "v1:bb" },
+          durability: "durable" as const,
+        }),
+        enqueue: async (_tabId, work) => work(),
+        reportStatus: savedStatus,
+      })
+      await saveOk(1)
+      expect(savedStatus).toHaveBeenCalledWith(t("saveCopy.saved", { path: "C:\\outside\\copy.md" }))
+
+      const failedStatus = vi.fn()
+      const saveFail = createSaveCopy({
+        getTab: () => tab,
+        getContents: () => "mine",
+        pickSavePath: async () => "C:\\outside\\copy2.md",
+        readDocumentVersion: async () => ({ kind: "missing" as const }),
+        saveDocument: async () => ({
+          status: "deletedConflict" as const,
+          requestedPath: "C:\\outside\\copy2.md",
+        }),
+        enqueue: async (_tabId, work) => work(),
+        reportStatus: failedStatus,
+      })
+      await saveFail(1)
+      expect(failedStatus).toHaveBeenCalledWith(t("saveCopy.failed"))
+    } finally {
+      await setLocale("en")
+    }
   })
 
   it("revokes picker pre-authorization even when probe or save fails or conflicts", async () => {

@@ -218,6 +218,8 @@ describe("settings model", () => {
 
   it("keeps valid locale", () => {
     expect(sanitizeSettings({ ...DEFAULT_SETTINGS, locale: "zh" }).locale).toBe("zh")
+    expect(sanitizeSettings({ ...DEFAULT_SETTINGS, locale: "ja" }).locale).toBe("ja")
+    expect(sanitizeSettings({ ...DEFAULT_SETTINGS, locale: "ko" }).locale).toBe("ko")
     expect(sanitizeSettings({ ...DEFAULT_SETTINGS, locale: "en" }).locale).toBe("en")
   })
 

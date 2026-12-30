@@ -191,7 +191,7 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
         if (host.mountedRef.current) host.setThemeSyncReady()
         if (!localeInitRef.current) {
           localeInitRef.current = true
-          initLocale(initial.locale, locale => { void services.setMenuLocale?.(locale) })
+          await initLocale(initial.locale, locale => { void services.setMenuLocale?.(locale) })
         }
         let claimedRecoveryKeys: ReadonlySet<string> = new Set()
         if (pendingOpen.length > 0) {

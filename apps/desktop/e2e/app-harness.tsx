@@ -66,6 +66,7 @@ export interface AppTestHandle {
   setDiskExternal(path: string, contents: string): void
   notifyWorkspaceChange(): void
   savedHistory(): readonly SavedEntry[]
+  exportedHtmlHistory(): readonly SavedEntry[]
   runMenuCommand(id: string): void
   errors(): readonly string[]
   allowAssetCalls(): readonly string[]
@@ -178,6 +179,7 @@ if (isWindowsNestedScenario) {
   disk.seed(ROADMAP_PATH, ROADMAP_DOC)
 }
 const savedHistory: SavedEntry[] = []
+const exportedHtmlHistory: SavedEntry[] = []
 const errors: string[] = []
 const allowAssetCalls: string[] = []
 const revokedAssetCalls: { documentPath: string; activePaths: readonly string[] }[] = []
@@ -342,6 +344,11 @@ const services: DesktopServices = {
   clearSnapshots: async path => { snapshotsByPath.delete(path) },
   pickOpenPath: async () => null,
   pickSavePath: async () => (isWindowsNestedScenario ? WIN_SAVE_PATH : COPY_PATH),
+  pickExportPath: async format => `${WORKSPACE}/exported.${format}`,
+  writeExportedHtml: async (path, html) => {
+    exportedHtmlHistory.push({ path, contents: html })
+    disk.disk(path).set(html)
+  },
   confirmDiscard: () => true,
   confirmClose: () => true,
   appVersion: async () => "0.1.5",
@@ -395,6 +402,7 @@ window.__omdAppTest = {
   setDiskExternal: (path, contents) => { disk.disk(path).set(contents) },
   notifyWorkspaceChange: () => { listeners.workspace?.() },
   savedHistory: () => savedHistory,
+  exportedHtmlHistory: () => exportedHtmlHistory,
   runMenuCommand: id => { listeners.menu?.(id) },
   errors: () => errors,
   allowAssetCalls: () => allowAssetCalls,

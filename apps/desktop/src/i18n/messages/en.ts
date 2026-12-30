@@ -265,6 +265,9 @@ export const en: Record<string, string> = {
   "dialog.filter.file": "File",
   "dialog.filter.files": "Files",
   "dialog.filter.diagnostics": "Diagnostics",
+  "dialog.filter.exportHtml": "HTML",
+  "dialog.filter.exportPdf": "PDF",
+  "dialog.filter.exportPng": "PNG",
 
   "conflict.bannerLabel": "Save conflict",
   "conflict.action.compare": "Compare",
@@ -288,6 +291,9 @@ export const en: Record<string, string> = {
   "conflict.msg.createdAtMissingTarget": "Another file was created at this path.",
   "conflict.msg.pathChanged": "The file path changed on disk.",
   "conflict.msg.unexpectedSymlinkAtTarget": "A symlink appeared at the save target.",
+  "conflict.saveCopy.samePath": "Choose a different file for the copy.",
+  "saveCopy.saved": "Saved copy to {path}",
+  "saveCopy.failed": "Save copy failed",
 
   "normalization.headline": "Ordered list numbers were normalized.",
   "normalization.single": "1 item was renumbered.",
@@ -422,6 +428,8 @@ export const en: Record<string, string> = {
   "settings.language.auto": "Auto",
   "settings.language.en": "English",
   "settings.language.zh": "中文",
+  "settings.language.ja": "日本語",
+  "settings.language.ko": "한국어",
 
   "confirm.discard": "Discard unsaved changes and open another document?",
   "confirm.close": "Close this tab and discard unsaved changes?",

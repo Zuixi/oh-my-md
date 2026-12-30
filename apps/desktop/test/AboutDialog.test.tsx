@@ -23,7 +23,7 @@ function makeServices(overrides: Partial<DesktopServices> = {}): DesktopServices
 }
 
 describe("AboutDialog", () => {
-  beforeEach(() => initLocale("en"))
+  beforeEach(() => { void initLocale("en") })
 
   it("shows the title, icon, version, build date, and project address", async () => {
     const { container } = render(

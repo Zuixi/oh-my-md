@@ -456,3 +456,114 @@ fn blocks_untrusted_unc_schemes_dotfiles_directories_and_executables_while_confi
 
     crate::auth_scope::revoke_window(&label);
 }
+
+#[test]
+fn trusted_link_dialog_copy_routes_all_four_locales_and_rejects_partial_subtags() {
+    let en = trusted_dialog_copy(Some("en"));
+    let zh = trusted_dialog_copy(Some("zh-CN"));
+    let ja = trusted_dialog_copy(Some("ja"));
+    let ja_jp = trusted_dialog_copy(Some("ja-JP"));
+    let ko = trusted_dialog_copy(Some("ko"));
+    let ko_kr = trusted_dialog_copy(Some("ko-KR"));
+
+    assert_eq!(zh.open_markdown_title, "打开链接的 Markdown 文档");
+    assert_eq!(zh.confirm_label, "打开");
+    assert_eq!(zh.cancel_label, "取消");
+
+    assert_eq!(
+        ja.open_markdown_title,
+        "リンク先のMarkdownドキュメントを開く"
+    );
+    assert_eq!(ja.open_external_title, "リンク先のファイルを開く");
+    assert_eq!(ja.confirm_label, "開く");
+    assert_eq!(ja.cancel_label, "キャンセル");
+    assert_eq!(ja_jp.open_markdown_title, ja.open_markdown_title);
+    assert_eq!(ja_jp.open_external_body, ja.open_external_body);
+
+    assert_eq!(ko.open_markdown_title, "연결된 Markdown 문서 열기");
+    assert_eq!(ko.open_external_title, "연결된 파일 열기");
+    assert_eq!(ko.confirm_label, "열기");
+    assert_eq!(ko.cancel_label, "취소");
+    assert_eq!(ko_kr.open_markdown_title, ko.open_markdown_title);
+    assert_eq!(ko_kr.open_external_body, ko.open_external_body);
+
+    for fallback in [None, Some(""), Some("jam"), Some("kok"), Some("fr-FR")] {
+        let copy = trusted_dialog_copy(fallback);
+        assert_eq!(copy.open_markdown_title, en.open_markdown_title);
+        assert_eq!(copy.open_markdown_body, en.open_markdown_body);
+        assert_eq!(copy.open_external_title, en.open_external_title);
+        assert_eq!(copy.open_external_body, en.open_external_body);
+        assert_eq!(copy.confirm_label, en.confirm_label);
+        assert_eq!(copy.cancel_label, en.cancel_label);
+    }
+
+    let outer = tempfile::tempdir().unwrap();
+    let book = outer.path().join("book");
+    let ch1 = book.join("ch1");
+    fs::create_dir_all(&ch1).unwrap();
+    let parent_readme = book.join("README.md");
+    let doc_ch1 = ch1.join("01.md");
+    fs::write(&parent_readme, "# Book").unwrap();
+    fs::write(&doc_ch1, "# Ch1").unwrap();
+
+    let label = unique_label("locale-prompts");
+    crate::auth_scope::authorize_workspace_root(&label, &ch1).unwrap();
+
+    for (code, expected_title, expected_confirm, expected_cancel) in [
+        (
+            "ja",
+            ja.open_markdown_title,
+            ja.confirm_label,
+            ja.cancel_label,
+        ),
+        (
+            "ko",
+            ko.open_markdown_title,
+            ko.confirm_label,
+            ko.cancel_label,
+        ),
+        (
+            "zh-CN",
+            zh.open_markdown_title,
+            zh.confirm_label,
+            zh.cancel_label,
+        ),
+        (
+            "jam",
+            en.open_markdown_title,
+            en.confirm_label,
+            en.cancel_label,
+        ),
+        (
+            "kok",
+            en.open_markdown_title,
+            en.confirm_label,
+            en.cancel_label,
+        ),
+        (
+            "de-DE",
+            en.open_markdown_title,
+            en.confirm_label,
+            en.cancel_label,
+        ),
+    ] {
+        let outcome = resolve_document_link_with(
+            &label,
+            &doc_ch1,
+            "../README.md",
+            Some(code),
+            |title, _, confirm, cancel| {
+                assert_eq!(title, expected_title, "locale={code}");
+                assert_eq!(confirm, expected_confirm, "locale={code}");
+                assert_eq!(cancel, expected_cancel, "locale={code}");
+                false
+            },
+            |_, _, _, _| panic!("unexpected external prompt"),
+            |_| panic!("unexpected external open"),
+        )
+        .unwrap();
+        assert_eq!(outcome, ResolvedDocumentLink::Cancelled);
+    }
+
+    crate::auth_scope::revoke_window(&label);
+}

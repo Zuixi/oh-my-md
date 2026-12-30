@@ -25,7 +25,7 @@ import {
   type SearchWorkerClient,
   type WorkerFactory,
 } from "./searchWorkerClient"
-import { t } from "./i18n"
+import { getDocumentLang, t } from "./i18n"
 
 /**
  * Host state injection for find/replace: reads live refs via getters so
@@ -425,7 +425,9 @@ export function useFindReplace(options: FindReplaceHost): FindReplaceHandle {
       setActiveMatch(null)
       try { view.dispatch({ changes }) } catch { /* mock views */ }
       if (result.capped) {
-        onNotice?.(t("find.replaceAllCapped", { max: MAX_REPLACE_ALL_MATCHES.toLocaleString() }))
+        onNotice?.(t("find.replaceAllCapped", {
+          max: MAX_REPLACE_ALL_MATCHES.toLocaleString(getDocumentLang()),
+        }))
       }
     })
   }
@@ -450,7 +452,9 @@ export function useFindReplace(options: FindReplaceHost): FindReplaceHandle {
       setActiveMatch(null)
       try { view.dispatch({ changes: result.changes }) } catch { /* mock views */ }
       if (result.capped) {
-        onNotice?.(t("find.replaceAllCapped", { max: MAX_REPLACE_ALL_MATCHES.toLocaleString() }))
+        onNotice?.(t("find.replaceAllCapped", {
+          max: MAX_REPLACE_ALL_MATCHES.toLocaleString(getDocumentLang()),
+        }))
       }
       return
     }

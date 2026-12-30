@@ -1,8 +1,19 @@
-export const EXPORT_BODY_CSS = `body {
+export const EXPORT_BODY_CSS = `:root {
+  --omd-export-cjk-font: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR";
+}
+html[lang="ja"],
+html[lang^="ja-"] {
+  --omd-export-cjk-font: "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR";
+}
+html[lang="ko"],
+html[lang^="ko-"] {
+  --omd-export-cjk-font: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP";
+}
+body {
   max-width: 720px;
   margin: 0 auto;
   padding: 24px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, var(--omd-export-cjk-font), sans-serif;
   font-size: 16px;
   line-height: 1.6;
   color: #1f2328;

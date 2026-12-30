@@ -1,4 +1,4 @@
-import { useT } from "./i18n"
+import { getDocumentLang, useT } from "./i18n"
 import { Dialog } from "./Dialog"
 import type { SnapshotEntry } from "./desktopServices"
 
@@ -43,7 +43,7 @@ export function VersionHistoryModal(props: {
               className="version-history-item"
               onClick={() => props.onRestore(entry)}
             >
-              <span>{new Date(entry.mtimeMs).toLocaleString()}</span>
+              <span>{new Date(entry.mtimeMs).toLocaleString(getDocumentLang())}</span>
               <kbd>{Math.max(1, Math.round(entry.sizeBytes / 1024))} KB</kbd>
             </button>
             {props.onRestoreInPlace ? (

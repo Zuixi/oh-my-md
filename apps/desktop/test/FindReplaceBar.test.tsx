@@ -32,7 +32,7 @@ function renderBar(overrides: Partial<Parameters<typeof FindReplaceBar>[0]> = {}
 }
 
 describe("FindReplaceBar", () => {
-  afterEach(() => initLocale("en"))
+  afterEach(() => { void initLocale("en") })
 
   it("calls onQuery when the find input changes", () => {
     const { onQuery } = renderBar()
@@ -57,8 +57,8 @@ describe("FindReplaceBar", () => {
     }
   })
 
-  it("renders Chinese placeholders and aria-labels when locale is zh", () => {
-    setLocale("zh")
+  it("renders Chinese placeholders and aria-labels when locale is zh", async () => {
+    await setLocale("zh")
     renderBar({ matchCount: 2, activeIndex: 0 })
     expect(screen.getByPlaceholderText("在文档中查找…")).toBeTruthy()
     expect(screen.getByLabelText("查找")).toBeTruthy()

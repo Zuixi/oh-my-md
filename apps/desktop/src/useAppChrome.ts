@@ -225,7 +225,7 @@ export function useAppChrome(input: {
     setSettings(sanitized)
     settingsRef.current = sanitized
     setTheme(sanitized.theme)
-    if (localeChanged) setLocale(sanitized.locale)
+    if (localeChanged) void setLocale(sanitized.locale)
   }
 
   return {

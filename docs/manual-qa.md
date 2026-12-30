@@ -441,7 +441,17 @@ External edits, deletes, symlinks, permissions, and multi-tab conflicts need `pn
 - 切换后 `Cmd+S` / 打开 / 导出 等菜单操作正常。
 - broken 图片在 `zh` 显示中文「加载失败」、`en` 显示英文等价。
 
-**已知限制（i18n）**：错误 toast 的错误详情后缀（errorMessage 拼接的 error message，如 `File not found`）、保存冲突横幅动作标签（Compare/Overwrite/Save copy…）、以及持久化/跳过标记状态横幅（DURABILITY_WARNING/SKIPPED_MARKERS_STATUS）在 zh 下仍为英文——这些是模块级常量、Rust/JS 异常文本或测试断言钉住的文案，需独立重构，不在本次 i18n 范围内。（toast 前缀与 notify.* 成功文案均随 i18n 提供 zh。）
+**Known ceilings (i18n):** Conflict banner action labels (`conflict.action.*`), save-copy prompts and statuses, durability and normalization banners (`save.durabilityWarning`, `normalization.skippedMarkers`), and export file filter labels are localized across `zh`, `ja`, and `ko`. Remaining unlocalized items are error detail suffixes appended from Rust/JS exceptions in error toasts (e.g. `File not found`), the raw `live`/`source` mode indicator in the status bar, Windows font picker family names (en-US), and already-mounted Mermaid/broken-image widgets until they re-render after a live locale switch.
+
+### Japanese and Korean Localization (`ja` / `ko`)
+
+- [ ] **Auto detection:** Launch with OS/WebView locale set to `ja-JP` or `ko-KR` (Language = Auto) → UI copy, `<html lang>` (`ja` / `ko`), and native menus (macOS) open directly in Japanese or Korean without flashing English first; an unsupported locale (`fr-FR`, `jam`, `kok`) falls back to English.
+- [ ] **Settings switch:** Open Settings → General → Language and switch across `Auto`, `English`, `中文`, `日本語`, and `한국어` → UI copy, `<html lang>`, native menus, and localized date/number formatting update immediately without restart; rapid consecutive switches settle on the latest choice.
+- [ ] **Find (voiced kana & Hangul):** Searching `か` does not match `が`, `は` does not match `ぱ`, and halfwidth `ｶﾞ` matches fullwidth `ガ` in both directions; searching `하` does not match `한`, while composed and decomposed `한` match each other; Latin accent folding (`e` matching `é`) remains intact.
+- [ ] **Korean word count:** Status bar counts space-separated Hangul/ASCII runs (*eojeol*) as single words (`한국어 문장입니다` = 2, `React로 3개 작성` = 3), while Chinese and Japanese keep per-character counting.
+- [ ] **HTML export (`lang`, heading IDs, CJK fonts):** Export HTML under `ja` and `ko` → output contains `<html lang="ja"` / `<html lang="ko"`, heading IDs preserve kana voicing and composed Hangul, and locale-ordered CJK font stacks (`Hiragino Sans` / `Yu Gothic UI` / `Noto Sans CJK JP` for `ja`; `Apple SD Gothic Neo` / `Malgun Gothic` / `Noto Sans CJK KR` for `ko`) take precedence over Simplified Chinese fallbacks.
+- [ ] **Overwrite prompt, save copy & export filters:** Save-As overwrite confirmation, conflict Save copy (same-path prompt and saved/failed statuses), and HTML/PDF/PNG export dialog filters display in Japanese or Korean when active.
+- [ ] **NSIS installer language selector (Windows):** Launch `*-setup.exe` → language selector lists `English`, `SimpChinese`, `Japanese`, and `Korean` (defaulting to English for unsupported OS locales); selecting Japanese or Korean displays localized welcome, finish, MSI-remnant, and Tauri setup pages.
 
 ## 可访问性与键盘（A11Y / UX-01，2026-11）
 

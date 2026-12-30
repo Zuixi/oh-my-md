@@ -4,13 +4,13 @@ import { mermaidLabels } from "@omd/engine"
 import { createEditor } from "../src/Editor"
 import { setLocale } from "../src/i18n"
 
-afterEach(() => {
-  setLocale("en")
+afterEach(async () => {
+  await setLocale("en")
 })
 
 describe("desktop Mermaid host contract", () => {
-  it("injects localized Mermaid widget labels into the engine facet", () => {
-    setLocale("zh")
+  it("injects localized Mermaid widget labels into the engine facet", async () => {
+    await setLocale("zh")
     const parent = document.createElement("div")
     document.body.appendChild(parent)
     const view = createEditor(parent, {
@@ -38,7 +38,7 @@ describe("desktop Mermaid host contract", () => {
 
       // Switching locale after EditorState creation updates every label dynamically
       // so existing tabs never show mixed-language error cards.
-      setLocale("en")
+      await setLocale("en")
       expect(labels.empty).toBe("Empty Mermaid diagram")
       expect(labels.loading).toBe("Rendering diagram…")
       expect(labels.errorTitle).toBe("Mermaid syntax error")

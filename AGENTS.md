@@ -105,7 +105,7 @@ pnpm verify                                                        # full test +
 ### Language
 - **English is the source language for documentation.** All new or modified Markdown/AGENTS/README/spec text must be written in English, so search, review, and agent context stay consistent (code files must contain no comments).
 - **Do not mass-translate unrelated files.** Translate the section you are already editing; leave untouched non-English text for a dedicated cleanup. New files must be English from the start.
-- **Localized user-facing content is exempt:** `README-zh.md`, Chinese guides under `docs/guides/`, i18n message tables, and user-visible UI copy stay in their target language. Chinese text quoted as data, fixtures, or test inputs is also exempt.
+- **Localized user-facing content is exempt:** `README-*.md` (`README-zh.md`, `README-ja.md`, `README-ko.md`), Chinese guides under `docs/guides/`, i18n message tables, and user-visible UI copy stay in their target language. Chinese text quoted as data, fixtures, or test inputs is also exempt.
 
 ### Operational Safety
 - Inspect the working-tree diff before editing. Preserve unrelated WIP, including changes in files you touch; never switch branches, stash, revert, or clean up someone else's work without permission.
