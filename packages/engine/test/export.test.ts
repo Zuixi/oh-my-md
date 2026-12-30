@@ -373,3 +373,55 @@ describe("rich html export", () => {
     expect(syntaxTree(state).length).toBe(liveBefore)
   })
 })
+
+describe("export html lang and locale-ordered CJK fonts", () => {
+  it.each(["en", "zh-CN", "ja", "ko"] as const)(
+    "emits valid BCP 47 lang=%s in sync and rich HTML exports",
+    async (lang) => {
+      const syncHtml = exportHtml(makeState("# Hello"), undefined, { lang })
+      const richHtml = await exportRichHtml(makeState("# Hello"), { lang })
+      expect(syncHtml).toContain(`<!doctype html><html lang="${lang}">`)
+      expect(richHtml).toContain(`<!doctype html><html lang="${lang}" data-omd-theme="light" data-theme="light">`)
+    },
+  )
+
+  it.each([
+    "",
+    "   ",
+    'en" onclick="x',
+    "invalid_tag!",
+    "a",
+    "en-",
+    "-en",
+  ])("omits invalid lang attribute %j in sync and rich HTML exports", async (lang) => {
+    const syncHtml = exportHtml(makeState("# Hello"), undefined, { lang })
+    const richHtml = await exportRichHtml(makeState("# Hello"), { lang })
+    expect(syncHtml).toContain("<!doctype html><html>")
+    expect(richHtml).toContain('<!doctype html><html data-omd-theme="light" data-theme="light">')
+    expect(syncHtml).not.toContain("onclick=")
+    expect(richHtml).not.toContain("onclick=")
+  })
+
+  it("orders CJK fallback fonts by html lang in EXPORT_BODY_CSS", () => {
+    expect(EXPORT_BODY_CSS).toContain("--omd-export-cjk-font:")
+    expect(EXPORT_BODY_CSS).toContain("var(--omd-export-cjk-font), sans-serif")
+
+    const rootBlock = /:root\s*\{([^}]*)\}/.exec(EXPORT_BODY_CSS)?.[1] ?? ""
+    const jaBlock = /html\[lang="ja"\][^{]*\{([^}]*)\}/.exec(EXPORT_BODY_CSS)?.[1] ?? ""
+    const koBlock = /html\[lang="ko"\][^{]*\{([^}]*)\}/.exec(EXPORT_BODY_CSS)?.[1] ?? ""
+
+    expect(rootBlock.indexOf('"PingFang SC"')).toBeGreaterThan(-1)
+    expect(rootBlock.indexOf('"PingFang SC"')).toBeLessThan(rootBlock.indexOf('"Hiragino Sans"'))
+    expect(rootBlock.indexOf('"Hiragino Sans"')).toBeLessThan(rootBlock.indexOf('"Apple SD Gothic Neo"'))
+
+    expect(jaBlock.indexOf('"Hiragino Sans"')).toBeGreaterThan(-1)
+    expect(jaBlock.indexOf('"Hiragino Sans"')).toBeLessThan(jaBlock.indexOf('"PingFang SC"'))
+    expect(jaBlock.indexOf('"Yu Gothic UI"')).toBeLessThan(jaBlock.indexOf('"PingFang SC"'))
+    expect(jaBlock.indexOf('"Noto Sans CJK JP"')).toBeLessThan(jaBlock.indexOf('"PingFang SC"'))
+
+    expect(koBlock.indexOf('"Apple SD Gothic Neo"')).toBeGreaterThan(-1)
+    expect(koBlock.indexOf('"Apple SD Gothic Neo"')).toBeLessThan(koBlock.indexOf('"PingFang SC"'))
+    expect(koBlock.indexOf('"Malgun Gothic"')).toBeLessThan(koBlock.indexOf('"PingFang SC"'))
+    expect(koBlock.indexOf('"Noto Sans CJK KR"')).toBeLessThan(koBlock.indexOf('"PingFang SC"'))
+  })
+})

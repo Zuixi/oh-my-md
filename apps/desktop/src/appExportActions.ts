@@ -2,7 +2,7 @@ import { DEFAULT_PRINT_SETUP, exportRichHtml, type ExportRichHtmlOptions, type P
 import type { EditorView } from "@codemirror/view"
 import { errorMessage, type DesktopServices, type ExportWarning } from "./desktopServices"
 import { ExportImageError } from "./exportImages"
-import { t } from "./i18n"
+import { getDocumentLang, t } from "./i18n"
 import { documentTitle, resolveExportTheme } from "./exportPolicy"
 import { baseName } from "./workspace"
 
@@ -120,6 +120,7 @@ export async function exportCurrent(
     }
     const html = await exportRichHtml(view.state, {
       ...resolvedOptions,
+      lang: getDocumentLang(),
       customCss,
       theme: exportTheme,
       print: page,

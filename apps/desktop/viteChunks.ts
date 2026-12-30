@@ -10,8 +10,6 @@
  * asked for on first paint.
  */
 
-/** Rollup warning budget. Above the largest lazy grammar chunk (cpp ~793 kB),
- * while the eager `index-*.js` entry stays strictly below 700 kB. */
 export const CHUNK_SIZE_WARNING_LIMIT = 800
 
 export interface VendorChunkRule {
@@ -72,9 +70,6 @@ export const VENDOR_CHUNK_RULES: readonly VendorChunkRule[] = [
       id.includes("/node_modules/scheduler/"),
   },
   {
-    // IPC bindings and the toast layer are eager but version-stable; keeping
-    // them out of the entry chunk is what holds the startup graph under the
-    // 700 kB eager budget.
     name: "vendor-tauri",
     matches: id => id.includes("/node_modules/@tauri-apps/"),
   },
@@ -87,8 +82,6 @@ export const VENDOR_CHUNK_RULES: readonly VendorChunkRule[] = [
     matches: id => id.includes("/node_modules/lucide-react/"),
   },
   {
-    // Static emoji alias table (~77 kB raw) used only by `:emoji:` completion;
-    // split out of `index-*.js` so the eager entry stays below 700 kB.
     name: "engine-emoji",
     matches: id => id.endsWith("/packages/engine/src/parse/emoji.json"),
   },

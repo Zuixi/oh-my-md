@@ -37,7 +37,7 @@ import { AppStatusBar } from "./AppStatusBar"
 import { TopBar } from "./TopBar"
 import { visibleRows } from "./fileTreeState"
 import { clampSidebarWidth, writeSidebarWidth } from "./sidebarResize"
-import { useT } from "./i18n"
+import { t as localeT, useT } from "./i18n"
 import { SAFE_MODE_BYTES, SAFE_MODE_LINES, SIDEBAR_DEFAULT_WIDTH } from "./constants"
 import "./styles.css"
 
@@ -73,7 +73,7 @@ export default function App(props: AppProps) {
     safeModeBytes: SAFE_MODE_BYTES,
   }))
   const [documentIndex] = useState(() => createDocumentIndexClient({
-    onError: event => services.reportError(errorMessage(t("outline.error"), event.message)),
+    onError: event => services.reportError(errorMessage(localeT("outline.error"), event.message)),
   }))
   const [outlineController] = useState(() => createOutlineController({
     store, documentIndex,

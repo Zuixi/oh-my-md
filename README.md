@@ -7,7 +7,7 @@
 
 [**Download the latest release →**](https://github.com/Zuixi/oh-my-md/releases/latest) · [Features](#features) · [Performance](#performance) · [Shortcuts](#keyboard-shortcuts) · [Docs](#documentation) · [Roadmap](#roadmap)
 
-[English](./README.md) · [简体中文](./README-zh.md)
+[English](./README.md) · [简体中文](./README-zh.md) · [日本語](./README-ja.md) · [한국어](./README-ko.md)
 
 [![CI](https://github.com/Zuixi/oh-my-md/actions/workflows/ci.yml/badge.svg)](https://github.com/Zuixi/oh-my-md/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Zuixi/oh-my-md)](https://github.com/Zuixi/oh-my-md/releases/latest)
@@ -65,7 +65,7 @@ Markdown editors usually pick one of two compromises: a split pane that separate
 - **High-DPI PNG** — configurable width (640–1920 CSS px) and 1x/2x/3x scale in Settings
 
 **Appearance & Localization**
-- Light, Dark, and System themes (matching native window chrome and code themes), plus English and 简体中文 UI
+- Light, Dark, and System themes (matching native window chrome and code themes), plus English, 简体中文, 日本語, and 한국어 UI
 - Custom CSS themes the editor through public tokens — override `--omd-bg`, `--omd-fg`, `--omd-link`, `--omd-cursor`, `--omd-selection-bg`, `--omd-selection-bg-unfocused`, or the `--omd-syn-*` syntax palette on `html[data-theme="dark"|"light"]`
 
 ## Performance

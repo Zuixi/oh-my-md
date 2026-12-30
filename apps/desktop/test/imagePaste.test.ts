@@ -479,7 +479,7 @@ describe("image paste pipeline", () => {
   })
 
   it("emits localized Chinese error messages when locale is zh", async () => {
-    initLocale("zh")
+    await initLocale("zh")
     const { view } = makeView()
     const untitled = makeOptions({ getDocPath: () => null })
     await insertImageFile(new File(["png"], "clip.png", { type: "image/png" }), view, untitled, "image/png")

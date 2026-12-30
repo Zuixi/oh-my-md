@@ -28,7 +28,6 @@ apps/desktop/
 │   ├── FileTreeContextMenu.tsx  # `role=menu` with roving focus and viewport clamping
 │   ├── fileTreeKeyboard.ts      # Pure key → tree intent mapping
 │   ├── useFileTreeScroll.ts     # Tree virtualization viewport, reveal and row-focus plumbing
-│   ├── viteChunks.ts            # Vendor chunk routing for `vite.config.ts` (tested)
 │   ├── fileTreeActions.ts       # File-tree operations bridge (host-injected; cross-render refs via host)
 │   ├── documentOpen.ts          # Open coordinator: tiers, streaming read, request token (own state)
 │   ├── appSessionInit.ts        # One-shot startup flows (settings load, shard restore, draft prompt)
@@ -52,6 +51,7 @@ apps/desktop/
 │   ├── findReplace.ts · currentDocumentSearch.ts · searchCountJob.ts · searchHighlight.ts · searchWorkerClient.ts · searchRegex.worker.ts · useWorkspaceSearch.ts
 │   ├── session.ts · sessionRestore.ts · workspace.ts · recoveryWriter.ts · recoveryAdoption.ts · fileTreeState.ts
 │   └── *.tsx                    # Focused UI components (App* shell regions, TopBar, StatusBar, FileTree, Modals)
+├── viteChunks.ts                # Vendor chunk routing for `vite.config.ts` (tested)
 ├── e2e/                         # Playwright specs, harness pages, standalone browser audits
 │   ├── processReaper.mjs        # Run-scoped process/group reaper (node:* imports only)
 │   ├── browserLifecycle.mjs     # withManagedChromium(): tagged launch + guaranteed teardown
@@ -127,7 +127,7 @@ pnpm build:web
 PW_PORT=9431 pnpm test:e2e
 ```
 
-- `pnpm build:web` must finish with zero Rollup warnings: `viteChunks.ts` keeps the eager graph (`index`, `vendor-react`, `vendor-codemirror`, `vendor-tauri`, `vendor-toastify`, `vendor-icons`, `engine-emoji`) under the 700 KiB budget and leaves Shiki grammars, CodeMirror language packs, KaTeX CSS/fonts (`math/service.ts::ensureKatexCss()`), and gated modals lazy (`test/viteChunks.test.ts`).
+- `pnpm build:web` must finish with zero Rollup warnings: `viteChunks.ts` keeps the eager graph (`index`, `vendor-react`, `vendor-codemirror`, `vendor-tauri`, `vendor-toastify`, `vendor-icons`, `engine-emoji`) under the 800 kB Rollup warning limit (`index-*.js` is ~775 kB) and leaves non-English i18n catalogs (`zh`, `ja`, `ko`), Shiki grammars, CodeMirror language packs, KaTeX CSS/fonts (`math/service.ts::ensureKatexCss()`), and gated modals lazy (`test/viteChunks.test.ts`).
 - Keyboard, overlay, IME and full-shell user journeys have real-browser coverage: `e2e/app-flows.spec.ts` (`e2e/app-harness.html` mounting the real `<App>` for open/edit/save, external conflict diffing, snapshot restore via `Mod+Shift+P`, `MediaLightbox` top-layer modal inspection, structural WCAG/ARIA checks, and `@axe-core/playwright` WCAG 2.1 AA audits across light/dark shells, Settings modal, and `MediaLightbox`), `e2e/a11y-ergonomics.spec.ts` (focus trap, `inert`, palette IME Enter guard, tree navigation, menu clamping), `e2e/topbar-tabs.spec.ts` (tablist semantics, sibling close button geometry, arrow navigation) and `e2e/ime-and-inline-boundaries.spec.ts` (CJK composition inside a heading/bold, caret geometry and Backspace across inline marks).
 
 - When UI projects a closed Markdown domain (heading levels 1–6, Setext H1/H2, blockquote depth), test every value of the domain with real-browser geometry on every surface that renders it (e.g. outline panel and hover peek), not a sample of the first levels (`e2e/outline-indent.spec.ts`).

@@ -15,8 +15,6 @@ import type { ReconcileIntent, ReconcileOutcome } from "./externalSync"
 import type { SaveTrigger } from "./normalizationCoordinator"
 import { sessionPath, sessionVersion, type EditorSession } from "./session"
 
-export const SAVE_COPY_SAME_PATH_MESSAGE = "Choose a different file for the copy."
-
 export function diskSnapshotFromDivergence(
   divergence: DiskDivergence,
 ): ExistingDiskSnapshot | null {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { getLocale, useT } from "./i18n"
+import { getDocumentLang, useT } from "./i18n"
 import type { UserSettings } from "./settings"
 import { SettingsRow, SettingsSwitch } from "./SettingsControls"
 import type { UpdateState, UpdateUiStatus } from "./updateCoordinator"
@@ -19,14 +19,14 @@ export interface SettingsUpdatesSectionProps {
 
 function formatLastChecked(timestampMs: number | null, neverLabel: string): string {
   if (timestampMs === null) return neverLabel
+  const locale = getDocumentLang()
   try {
-    const locale = getLocale() === "zh" ? "zh-CN" : "en"
     return new Intl.DateTimeFormat(locale, {
       dateStyle: "medium",
       timeStyle: "short",
     }).format(new Date(timestampMs))
   } catch {
-    return new Date(timestampMs).toLocaleString()
+    return new Date(timestampMs).toLocaleString(locale)
   }
 }
 

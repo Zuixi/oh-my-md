@@ -9,7 +9,7 @@ import type { LogStateView } from "../src/logging"
 const off: LogStateView = { degraded: false, dir: "", destination: { kind: "off" } }
 const running: LogStateView = { degraded: false, dir: "/logs", destination: { kind: "directory" } }
 
-afterEach(() => initLocale("en"))
+afterEach(() => { void initLocale("en") })
 
 function renderPanel(overrides: {
   loggingEnabled?: boolean

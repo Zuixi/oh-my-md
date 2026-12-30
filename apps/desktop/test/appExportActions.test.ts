@@ -74,22 +74,37 @@ describe("exportCurrent", () => {
     )
   })
 
-  it("forwards localized Mermaid fallback labels to exportRichHtml", async () => {
-    setLocale("zh")
+  it("forwards localized Mermaid fallback labels and document lang to exportRichHtml", async () => {
+    await setLocale("zh")
     try {
       const services = makeServices()
       await exportCurrent(services, makeView(), "html")
       expect(vi.mocked(exportRichHtml)).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({
+          lang: "zh-CN",
           mermaidLabels: {
             empty: t("mermaid.empty"),
             error: t("mermaid.errorTitle"),
           },
         }),
       )
+
+      await setLocale("ja")
+      await exportCurrent(services, makeView(), "html")
+      expect(vi.mocked(exportRichHtml)).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ lang: "ja" }),
+      )
+
+      await setLocale("ko")
+      await exportCurrent(services, makeView(), "html")
+      expect(vi.mocked(exportRichHtml)).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ lang: "ko" }),
+      )
     } finally {
-      setLocale("en")
+      await setLocale("en")
     }
   })
 
@@ -467,6 +482,7 @@ describe("exportCurrent document hardening", () => {
 
   it("writes a CSP-locked standalone document without the native ready script", async () => {
     const html = firstWriteFileArgument(await exportWithRealEngine("html"))
+    expect(html).toContain('<html lang="en"')
     expect(html).toContain("Content-Security-Policy")
     expect(html).not.toContain("__omdExportReady")
   })

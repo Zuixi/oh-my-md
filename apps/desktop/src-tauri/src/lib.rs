@@ -8,6 +8,7 @@ mod document_links;
 mod documents;
 pub mod export;
 mod fonts;
+mod locale;
 #[cfg(test)]
 mod log_capture;
 mod logging;

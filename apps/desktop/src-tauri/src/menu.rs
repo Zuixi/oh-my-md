@@ -8,6 +8,8 @@ use tauri::menu::{
 };
 use tauri::{App, AppHandle, Emitter, Manager, Runtime, State};
 
+use crate::locale::Locale;
+
 mod labels;
 pub use labels::{menu_strings, MenuLabels};
 
@@ -31,7 +33,7 @@ pub struct ViewMenuState {
 
 pub struct MenuState {
     pub recents: Vec<String>,
-    pub locale: String,
+    pub locale: Locale,
     /// Latest View-mode state reported by each window. macOS has ONE global
     /// menubar, so the checkmarks must show the focused window's toggles
     /// instead of whichever window happened to push last.
@@ -46,7 +48,7 @@ impl Default for MenuState {
     fn default() -> Self {
         Self {
             recents: Vec::new(),
-            locale: "en".to_string(),
+            locale: Locale::En,
             view_states: HashMap::new(),
             focused: None,
         }
@@ -62,7 +64,7 @@ impl Default for MenuState {
 /// the registry's MRU decides. With zero windows the command is dropped.
 pub fn install<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
     let state = MenuState::default();
-    rebuild_from_state(app.handle(), &state.recents, &state.locale)?;
+    rebuild_from_state(app.handle(), &state.recents, state.locale)?;
     app.manage(Mutex::new(state));
     app.on_menu_event(|handle, event| {
         let id = event.id().as_ref();
@@ -174,7 +176,7 @@ fn handle_window_command<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
 fn rebuild_from_state<R: Runtime>(
     app: &AppHandle<R>,
     recents: &[String],
-    locale: &str,
+    locale: Locale,
 ) -> tauri::Result<()> {
     // The native app menu only renders as a global menubar on macOS; on
     // Windows/Linux the frontend serves an in-app menu instead (spec D2).
@@ -186,12 +188,12 @@ fn rebuild_from_state<R: Runtime>(
     let previous_checked = app.menu().as_ref().map(read_view_checks);
     let l = menu_strings(locale);
     let menu = MenuBuilder::new(app)
-        .item(&app_submenu(app, &l)?)
-        .item(&file_submenu(app, recents, &l)?)
-        .item(&edit_submenu(app, &l)?)
-        .item(&format_submenu(app, &l)?)
-        .item(&view_submenu(app, &l)?)
-        .item(&window_submenu(app, &l)?)
+        .item(&app_submenu(app, l)?)
+        .item(&file_submenu(app, recents, l)?)
+        .item(&edit_submenu(app, l)?)
+        .item(&format_submenu(app, l)?)
+        .item(&view_submenu(app, l)?)
+        .item(&window_submenu(app, l)?)
         .build()?;
     app.set_menu(menu)?;
     if let Some(checked) = previous_checked {
@@ -239,11 +241,11 @@ pub fn set_recent_files(app: &AppHandle, paths: &[String]) -> Result<(), String>
     if let Some(state) = app.try_state::<Mutex<MenuState>>() {
         let mut g = state.lock().map_err(|e| e.to_string())?;
         g.recents = paths.to_vec();
-        let locale = g.locale.clone();
+        let locale = g.locale;
         drop(g);
-        return rebuild_from_state(app, paths, &locale).map_err(|e| e.to_string());
+        return rebuild_from_state(app, paths, locale).map_err(|e| e.to_string());
     }
-    rebuild_from_state(app, paths, "en").map_err(|e| e.to_string())
+    rebuild_from_state(app, paths, Locale::En).map_err(|e| e.to_string())
 }
 
 /// Mirror the frontend view-mode state into the checkable View menu items.
@@ -330,15 +332,13 @@ pub fn set_menu_locale(
     locale: String,
     state: State<'_, Mutex<MenuState>>,
 ) -> Result<(), String> {
-    {
+    let parsed = Locale::from_code(Some(&locale));
+    let recents = {
         let mut g = state.lock().map_err(|e| e.to_string())?;
-        g.locale = locale.clone();
-    }
-    let recents = state
-        .lock()
-        .map(|g| g.recents.clone())
-        .map_err(|e| e.to_string())?;
-    rebuild_from_state(&app, &recents, &locale).map_err(|e| e.to_string())
+        g.locale = parsed;
+        g.recents.clone()
+    };
+    rebuild_from_state(&app, &recents, parsed).map_err(|e| e.to_string())
 }
 
 fn app_submenu<R: Runtime, M: Manager<R>>(app: &M, l: &MenuLabels) -> tauri::Result<Submenu<R>> {

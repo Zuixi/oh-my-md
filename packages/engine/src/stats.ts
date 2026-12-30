@@ -1,22 +1,10 @@
 import type { Text } from "@codemirror/state"
 
 const WORD =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[A-Za-z0-9]+/gu
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{Script=Hangul}A-Za-z0-9]+/gu
 
-const CODE_DIGIT_0 = 0x30
-const CODE_DIGIT_9 = 0x39
-const CODE_UPPER_A = 0x41
-const CODE_UPPER_Z = 0x5a
-const CODE_LOWER_A = 0x61
-const CODE_LOWER_Z = 0x7a
-
-function isAsciiAlnum(code: number): boolean {
-  return (
-    (code >= CODE_DIGIT_0 && code <= CODE_DIGIT_9)
-    || (code >= CODE_UPPER_A && code <= CODE_UPPER_Z)
-    || (code >= CODE_LOWER_A && code <= CODE_LOWER_Z)
-  )
-}
+const WORD_RUN_START = /^[\p{Script=Hangul}A-Za-z0-9]/u
+const WORD_RUN_END = /[\p{Script=Hangul}A-Za-z0-9]$/u
 
 function isFrontMatterFence(text: string, from: number, to: number): boolean {
   let end = to
@@ -79,17 +67,17 @@ export function countWordsInTextRange(doc: Text, from: number, to: number): numb
   if (start >= end) return 0
 
   let words = 0
-  let prevEndedAlnum = false
+  let prevEndedWordRun = false
   const cursor = doc.iterRange(start, end)
   while (!cursor.next().done) {
     const chunk = cursor.value
     const len = chunk.length
     if (len === 0) continue
-    const startsAlnum = isAsciiAlnum(chunk.charCodeAt(0))
+    const startsWordRun = WORD_RUN_START.test(chunk)
     const chunkWords = countWordsIn(chunk, 0, len)
     words += chunkWords
-    if (prevEndedAlnum && startsAlnum && chunkWords > 0) words -= 1
-    prevEndedAlnum = isAsciiAlnum(chunk.charCodeAt(len - 1))
+    if (prevEndedWordRun && startsWordRun && chunkWords > 0) words -= 1
+    prevEndedWordRun = WORD_RUN_END.test(chunk.slice(-2))
   }
   return words
 }

@@ -84,7 +84,12 @@ export {
   type OutlineHeading,
 } from "./documentIndex/index"
 export { codeHighlightStyle } from "./highlight/codeHighlight"
-export { exportHtml, exportRichHtml, type ExportRichHtmlOptions } from "./export/html"
+export {
+  exportHtml,
+  exportRichHtml,
+  type ExportHtmlOptions,
+  type ExportRichHtmlOptions,
+} from "./export/html"
 export {
   DEFAULT_PRINT_SETUP,
   MARGIN_MAX_MM,

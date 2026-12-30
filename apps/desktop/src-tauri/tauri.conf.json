@@ -66,13 +66,18 @@
         "displayLanguageSelector": true,
         "languages": [
           "English",
-          "SimpChinese"
+          "SimpChinese",
+          "Japanese",
+          "Korean"
         ],
         "installerIcon": "icons/icon.ico",
         "sidebarImage": "icons/nsis-sidebar.bmp",
         "installerHooks": "windows/installer-text.nsh",
         "customLanguageFiles": {
-          "SimpChinese": "windows/nsis-languages/SimpChinese.nsh"
+          "English": "windows/nsis-languages/English.nsh",
+          "SimpChinese": "windows/nsis-languages/SimpChinese.nsh",
+          "Japanese": "windows/nsis-languages/Japanese.nsh",
+          "Korean": "windows/nsis-languages/Korean.nsh"
         }
       },
       "wix": {

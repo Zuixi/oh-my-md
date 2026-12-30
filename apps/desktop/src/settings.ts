@@ -13,7 +13,7 @@ import {
   type PageOrientation,
   type PaperName,
 } from "@omd/engine"
-import type { StoredLocale } from "./i18n"
+import { isStoredLocale, type StoredLocale } from "./i18n"
 
 export { pageSetupFromSettings } from "./exportPolicy"
 export { sameMarkdownSyntax, type ImageAlignDefault }
@@ -183,8 +183,7 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
 
   const imageAlign: ImageAlignDefault = raw.imageAlign === "center" ? "center" : "left"
 
-  const locale: StoredLocale =
-    raw.locale === "auto" || raw.locale === "en" || raw.locale === "zh" ? raw.locale : "auto"
+  const locale: StoredLocale = isStoredLocale(raw.locale) ? raw.locale : "auto"
 
   const exportWidth = typeof raw.exportWidth === "number" && Number.isFinite(raw.exportWidth)
     ? Math.max(EXPORT_WIDTH_MIN, Math.min(EXPORT_WIDTH_MAX, Math.round(raw.exportWidth)))

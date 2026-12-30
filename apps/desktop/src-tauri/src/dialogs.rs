@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+mod copy;
+
 /// Extensions the open picker offers: the same list the engine treats as
 /// documents.
 const MARKDOWN_EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
@@ -124,21 +126,21 @@ fn confirm_appended_overwrite(
     app: &tauri::AppHandle,
     window: &tauri::WebviewWindow,
     final_path: &Path,
+    locale: crate::locale::Locale,
 ) -> bool {
     let file_name = final_path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| final_path.to_string_lossy().into_owned());
+    let copy = copy::overwrite_copy(locale);
     app.dialog()
-        .message(format!(
-            "\"{file_name}\" already exists. Do you want to replace it?"
-        ))
-        .title("Confirm Overwrite")
+        .message(copy.body(&file_name))
+        .title(copy.title)
         .parent(window)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "Replace".to_string(),
-            "Cancel".to_string(),
+            copy.replace_label.to_string(),
+            copy.cancel_label.to_string(),
         ))
         .blocking_show()
 }
@@ -172,8 +174,10 @@ pub async fn pick_save_markdown(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     filter_label: Option<String>,
+    locale: Option<String>,
 ) -> Result<Option<String>, String> {
     let label = filter_label.unwrap_or_else(|| "Markdown".to_string());
+    let locale = crate::locale::Locale::from_code(locale.as_deref());
     let window_label = window.label().to_string();
     let picked = pick_with_dialog(move || {
         let picked = app
@@ -193,7 +197,7 @@ pub async fn pick_save_markdown(
         // before any authorization grant is recorded.
         let final_path = ensure_markdown_save_extension(&picked);
         Some(resolve_picked_save_target(&picked, final_path, |target| {
-            confirm_appended_overwrite(&app, &window, target)
+            confirm_appended_overwrite(&app, &window, target, locale)
         }))
     })
     .await?;
@@ -265,10 +269,12 @@ pub async fn pick_export_path(
     format: String,
     default_path: Option<String>,
     filter_label: Option<String>,
+    locale: Option<String>,
 ) -> Result<Option<String>, String> {
     let extension = export_extension(&format)
         .ok_or_else(|| "export format must be html, pdf, png or zip".to_string())?;
     let label = filter_label.unwrap_or_else(|| format.to_ascii_uppercase());
+    let locale = crate::locale::Locale::from_code(locale.as_deref());
     let window_label = window.label().to_string();
     let picked = pick_with_dialog(move || {
         let mut builder = app
@@ -292,7 +298,7 @@ pub async fn pick_export_path(
         // never warned about; confirm before authorizing the export target.
         let final_path = ensure_export_extension(&picked, extension);
         Some(resolve_picked_save_target(&picked, final_path, |target| {
-            confirm_appended_overwrite(&app, &window, target)
+            confirm_appended_overwrite(&app, &window, target, locale)
         }))
     })
     .await?;

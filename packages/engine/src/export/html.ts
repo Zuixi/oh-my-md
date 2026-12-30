@@ -260,14 +260,24 @@ function exportTitleHtml(setup?: PrintSetup): string {
 }
 
 const EXPORT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: https: http:; style-src 'unsafe-inline'; script-src 'none'; font-src data:; base-uri 'none'; form-action 'none'">`
+const EXPORT_LANG_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/
 
-export function exportHtml(state: EditorState, print?: PrintSetup): string {
+function htmlLangAttr(lang?: string): string {
+  return lang && EXPORT_LANG_RE.test(lang) ? ` lang="${lang}"` : ""
+}
+
+export interface ExportHtmlOptions {
+  readonly lang?: string
+}
+
+export function exportHtml(state: EditorState, print?: PrintSetup, options?: ExportHtmlOptions): string {
   const ctx = prepareExportDocument(state)
   const body = exportDocumentBody(render(ctx.topNode, state, ctx))
-  return `<!doctype html><html><head><meta charset="utf-8">${EXPORT_CSP_META}<title>${exportTitleHtml(print)}</title><style>${EXPORT_BODY_CSS}</style>${printStyleTag(print)}</head><body>${body}</body></html>`
+  return `<!doctype html><html${htmlLangAttr(options?.lang)}><head><meta charset="utf-8">${EXPORT_CSP_META}<title>${exportTitleHtml(print)}</title><style>${EXPORT_BODY_CSS}</style>${printStyleTag(print)}</head><body>${body}</body></html>`
 }
 
 export interface ExportRichHtmlOptions extends RichImageOptions {
+  lang?: string
   print?: PrintSetup
   theme?: "light" | "dark"
   fullWidth?: boolean
@@ -478,5 +488,5 @@ export async function exportRichHtml(
   const customStyle = options.customCss
     ? `<style>${escapeStyleText(options.customCss)}</style>`
     : ""
-  return `<!doctype html><html data-omd-theme="${theme}" data-theme="${theme}"><head><meta charset="utf-8">${csp}<title>${exportTitleHtml(options.print)}</title>${katexStyle}${baseStyle}${widthStyle}${printStyle}${customStyle}${SHIKI_DARK_CSS}</head><body>${body}${readyScript}</body></html>`
+  return `<!doctype html><html${htmlLangAttr(options.lang)} data-omd-theme="${theme}" data-theme="${theme}"><head><meta charset="utf-8">${csp}<title>${exportTitleHtml(options.print)}</title>${katexStyle}${baseStyle}${widthStyle}${printStyle}${customStyle}${SHIKI_DARK_CSS}</head><body>${body}${readyScript}</body></html>`
 }

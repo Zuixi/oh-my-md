@@ -310,19 +310,19 @@ describe("error boundary", () => {
 
   // The crash surface is the last thing a user sees before deciding to trust the
   // app again; an English-only copy there is a visible defect for zh locales.
-  it("localizes the recovery surface", () => {
+  it("localizes the recovery surface", async () => {
     const { logger } = fakeLogger()
     const restore = silenceReactReporter()
     const reload = vi.spyOn(window.location, "reload").mockImplementation(() => {})
     try {
-      initLocale("zh")
+      await initLocale("zh")
       const Boom = () => { throw new Error("render failed") }
       render(<ErrorBoundary logger={logger}><Boom /></ErrorBoundary>)
       expect(screen.getByText("编辑器遇到了意外错误。")).toBeTruthy()
       expect(screen.getByRole("button", { name: "导出诊断信息" })).toBeTruthy()
       expect(screen.getByRole("button", { name: "重新加载" })).toBeTruthy()
     } finally {
-      initLocale("en")
+      await initLocale("en")
       reload.mockRestore()
       restore()
     }

@@ -69,6 +69,93 @@ test("commits a CJK composition inside bold without duplicating text", async ({ 
   expect(await head(page)).toBe(4)
 })
 
+test("commits a Japanese composition inside a heading without duplicating text", async ({ page }) => {
+  await open(page, "# ")
+  await caretAt(page, 2)
+  const client = await page.context().newCDPSession(page)
+
+  await client.send("Input.imeSetComposition", { text: "nihon", selectionStart: 5, selectionEnd: 5 })
+  expect(await docText(page)).toBe("# nihon")
+  await expect(page.locator(".cm-line.omd-h1")).toHaveCount(1)
+
+  await client.send("Input.imeSetComposition", { text: "にほん", selectionStart: 3, selectionEnd: 3 })
+  expect(await docText(page)).toBe("# にほん")
+  await expect(page.locator(".cm-line.omd-h1")).toHaveCount(1)
+
+  await client.send("Input.imeSetComposition", { text: "日本語", selectionStart: 3, selectionEnd: 3 })
+  expect(await docText(page)).toBe("# 日本語")
+
+  await client.send("Input.insertText", { text: "日本語" })
+  expect(await docText(page)).toBe("# 日本語")
+  await expect(page.locator(".cm-line.omd-h1")).toHaveCount(1)
+  expect(await head(page)).toBe(5)
+})
+
+test("commits a Japanese composition inside bold without duplicating text", async ({ page }) => {
+  await open(page, "**abcd** tail")
+  await caretAt(page, 2)
+  const client = await page.context().newCDPSession(page)
+
+  await client.send("Input.imeSetComposition", { text: "nihon", selectionStart: 5, selectionEnd: 5 })
+  expect(await docText(page)).toBe("**nihonabcd** tail")
+
+  await client.send("Input.imeSetComposition", { text: "にほん", selectionStart: 3, selectionEnd: 3 })
+  expect(await docText(page)).toBe("**にほんabcd** tail")
+
+  await client.send("Input.imeSetComposition", { text: "日本語", selectionStart: 3, selectionEnd: 3 })
+  expect(await docText(page)).toBe("**日本語abcd** tail")
+
+  await client.send("Input.insertText", { text: "日本語" })
+  expect(await docText(page)).toBe("**日本語abcd** tail")
+  expect(await head(page)).toBe(5)
+})
+
+test("commits a Korean composition inside a heading without duplicating text", async ({ page }) => {
+  await open(page, "# ")
+  await caretAt(page, 2)
+  const client = await page.context().newCDPSession(page)
+
+  await client.send("Input.imeSetComposition", { text: "ㅎ", selectionStart: 1, selectionEnd: 1 })
+  expect(await docText(page)).toBe("# ㅎ")
+  await expect(page.locator(".cm-line.omd-h1")).toHaveCount(1)
+
+  await client.send("Input.imeSetComposition", { text: "하", selectionStart: 1, selectionEnd: 1 })
+  expect(await docText(page)).toBe("# 하")
+
+  await client.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 })
+  expect(await docText(page)).toBe("# 한")
+
+  await client.send("Input.imeSetComposition", { text: "한글", selectionStart: 2, selectionEnd: 2 })
+  expect(await docText(page)).toBe("# 한글")
+
+  await client.send("Input.insertText", { text: "한글" })
+  expect(await docText(page)).toBe("# 한글")
+  await expect(page.locator(".cm-line.omd-h1")).toHaveCount(1)
+  expect(await head(page)).toBe(4)
+})
+
+test("commits a Korean composition inside bold without duplicating text", async ({ page }) => {
+  await open(page, "**abcd** tail")
+  await caretAt(page, 2)
+  const client = await page.context().newCDPSession(page)
+
+  await client.send("Input.imeSetComposition", { text: "ㅎ", selectionStart: 1, selectionEnd: 1 })
+  expect(await docText(page)).toBe("**ㅎabcd** tail")
+
+  await client.send("Input.imeSetComposition", { text: "하", selectionStart: 1, selectionEnd: 1 })
+  expect(await docText(page)).toBe("**하abcd** tail")
+
+  await client.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 })
+  expect(await docText(page)).toBe("**한abcd** tail")
+
+  await client.send("Input.imeSetComposition", { text: "한글", selectionStart: 2, selectionEnd: 2 })
+  expect(await docText(page)).toBe("**한글abcd** tail")
+
+  await client.send("Input.insertText", { text: "한글" })
+  expect(await docText(page)).toBe("**한글abcd** tail")
+  expect(await head(page)).toBe(4)
+})
+
 test("keeps the caret visible and ordered while walking hidden syntax", async ({ page }) => {
   const doc = "**bold** [link](https://example.com) `code`"
   await open(page, doc)

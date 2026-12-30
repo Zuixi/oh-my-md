@@ -96,8 +96,8 @@ describe("SettingsModal Markdown Extensions section", () => {
     }))
   })
 
-  it("renders Chinese copy for Markdown Extensions when locale is zh", () => {
-    initLocale("zh")
+  it("renders Chinese copy for Markdown Extensions when locale is zh", async () => {
+    await initLocale("zh")
     render(
       <SettingsModal
         isOpen={true}

@@ -25,6 +25,30 @@ const SEMVER_RE = /^\d+\.\d+\.\d+$/
 const SHA256_RE = /^[0-9a-fA-F]{64}$/
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
+const SECONDARY_LOCALES = [
+  {
+    locale: "zh-CN",
+    shortDescription: "快速、源码保真的本地优先 Markdown 编辑器",
+    description:
+      "免费开源的本地优先、源码保真 Markdown 编辑器，支持实时预览、表格单元格内编辑、KaTeX 公式、Mermaid 图表以及原生 HTML/PDF/PNG 导出。",
+    tags: ["markdown", "编辑器", "笔记", "写作"],
+  },
+  {
+    locale: "ja-JP",
+    shortDescription: "高速でソース忠実なローカルファーストMarkdownエディター",
+    description:
+      "ライブプレビュー、セル内テーブル編集、KaTeX数式、Mermaid図表、ネイティブHTML/PDF/PNGエクスポートを備えた、無料のローカルファースト・ソース忠実Markdownエディターです。",
+    tags: ["markdown", "エディター", "ノート", "執筆"],
+  },
+  {
+    locale: "ko-KR",
+    shortDescription: "빠르고 원본에 충실한 로컬 우선 Markdown 편집기",
+    description:
+      "실시간 미리보기, 셀 내 표 편집, KaTeX 수식, Mermaid 다이어그램 및 네이티브 HTML/PDF/PNG 내보내기를 지원하는 무료 로컬 우선 원본 충실 Markdown 편집기입니다.",
+    tags: ["markdown", "편집기", "노트", "글쓰기"],
+  },
+]
+
 export function readTauriMetadata(confPath = TAURI_CONF_PATH) {
   const conf = JSON.parse(readFileSync(confPath, "utf8"))
   const productName = conf.productName
@@ -136,12 +160,43 @@ export function buildWingetManifests({
     "",
   ].join("\n")
 
-  const zhLocaleYaml = [
+  const files = {
+    [`${WINGET_PACKAGE_ID}.yaml`]: versionYaml,
+    [`${WINGET_PACKAGE_ID}.installer.yaml`]: installerYaml,
+    [`${WINGET_PACKAGE_ID}.locale.en-US.yaml`]: enLocaleYaml,
+  }
+
+  for (const entry of SECONDARY_LOCALES) {
+    files[`${WINGET_PACKAGE_ID}.locale.${entry.locale}.yaml`] = buildSecondaryLocaleYaml({
+      schemaBase,
+      version,
+      tag,
+      publisher,
+      productName,
+      ...entry,
+    })
+  }
+
+  return files
+}
+
+function buildSecondaryLocaleYaml({
+  schemaBase,
+  version,
+  tag,
+  publisher,
+  productName,
+  locale,
+  shortDescription,
+  description,
+  tags,
+}) {
+  return [
     `# yaml-language-server: $schema=${schemaBase}.locale.${WINGET_MANIFEST_VERSION}.schema.json`,
     "",
     `PackageIdentifier: ${WINGET_PACKAGE_ID}`,
     `PackageVersion: ${version}`,
-    "PackageLocale: zh-CN",
+    `PackageLocale: ${locale}`,
     `Publisher: ${publisher}`,
     `PublisherUrl: ${WINGET_REPO_URL}`,
     `PublisherSupportUrl: ${WINGET_REPO_URL}/issues`,
@@ -149,25 +204,15 @@ export function buildWingetManifests({
     `PackageUrl: ${WINGET_REPO_URL}`,
     "License: Apache-2.0",
     `LicenseUrl: ${WINGET_REPO_URL}/blob/main/LICENSE`,
-    "ShortDescription: 快速、源码保真的本地优先 Markdown 编辑器",
-    "Description: 免费开源的本地优先、源码保真 Markdown 编辑器，支持实时预览、表格单元格内编辑、KaTeX 公式、Mermaid 图表以及原生 HTML/PDF/PNG 导出。",
+    `ShortDescription: ${shortDescription}`,
+    `Description: ${description}`,
     "Tags:",
-    "- markdown",
-    "- 编辑器",
-    "- 笔记",
-    "- 写作",
+    ...tags.map((item) => `- ${item}`),
     `ReleaseNotesUrl: ${WINGET_REPO_URL}/releases/tag/${tag}`,
     "ManifestType: locale",
     `ManifestVersion: ${WINGET_MANIFEST_VERSION}`,
     "",
   ].join("\n")
-
-  return {
-    [`${WINGET_PACKAGE_ID}.yaml`]: versionYaml,
-    [`${WINGET_PACKAGE_ID}.installer.yaml`]: installerYaml,
-    [`${WINGET_PACKAGE_ID}.locale.en-US.yaml`]: enLocaleYaml,
-    [`${WINGET_PACKAGE_ID}.locale.zh-CN.yaml`]: zhLocaleYaml,
-  }
 }
 
 export function writeWingetManifests(options) {

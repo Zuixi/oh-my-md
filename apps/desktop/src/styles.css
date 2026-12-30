@@ -1,7 +1,28 @@
+@font-face {
+  font-family: "OMD Windows Kana";
+  src: local("Yu Gothic UI Regular"), local("YuGothicUI-Regular"), local("Meiryo UI");
+  font-weight: 400;
+  unicode-range: U+3040-30FF, U+31F0-31FF, U+FF66-FF9F;
+}
+@font-face {
+  font-family: "OMD Windows Kana";
+  src: local("Yu Gothic UI Bold"), local("YuGothicUI-Bold"), local("Meiryo UI Bold");
+  font-weight: 700;
+  unicode-range: U+3040-30FF, U+31F0-31FF, U+FF66-FF9F;
+}
 :root {
   --omd-content-width: clamp(54em, 76%, 76em);
-  --omd-ui-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --omd-cjk-font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR";
+  --omd-ui-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "OMD Windows Kana", var(--omd-cjk-font-family), sans-serif;
   --omd-tool-btn-size: 26px;
+}
+html[lang="ja"],
+html[lang^="ja-"] {
+  --omd-cjk-font-family: "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR";
+}
+html[lang="ko"],
+html[lang^="ko-"] {
+  --omd-cjk-font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP";
 }
 :root,
 html[data-theme="light"] {
@@ -123,7 +144,7 @@ html, body, #root {
 }
 button, input, select, textarea { font-family: inherit; }
 .editor-host .cm-content {
-  font-family: var(--omd-font-family, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif);
+  font-family: var(--omd-font-family, -apple-system, "Segoe UI", "OMD Windows Kana", var(--omd-cjk-font-family), sans-serif);
   font-size: var(--omd-font-size, 16px);
   line-height: var(--omd-line-height, 1.6);
   color: var(--omd-fg);

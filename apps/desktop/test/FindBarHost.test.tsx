@@ -63,7 +63,7 @@ function renderHost(find: FindReplaceHandle, store: DocumentStore) {
 }
 
 describe("FindBarHost document subscription", () => {
-  afterEach(() => initLocale("en"))
+  afterEach(() => { void initLocale("en") })
 
   it("does not re-render a closed find bar when the document materializes", () => {
     setLocale("en")

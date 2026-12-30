@@ -22,7 +22,7 @@ function makeActions(overrides: Partial<UpdateActions> = {}): UpdateActions {
 }
 
 describe("Settings > Updates section", () => {
-  afterEach(() => initLocale("en"))
+  afterEach(() => { void initLocale("en") })
 
   it("renders current version, auto-check switch, last checked, and Check now button", async () => {
     const onSave = vi.fn()

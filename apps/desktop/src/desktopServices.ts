@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { toast } from "react-toastify"
 import type { Text } from "@codemirror/state"
-import { exportSaveOptions } from "./exportPath"
+import { exportSaveOptions, type ExportFormat } from "./exportPath"
 import { notifyExportProgress } from "./exportProgressToast"
 import { parseRecents } from "./recents"
 import {
@@ -20,7 +20,7 @@ import { parseSessionState, type SavedSessionState } from "./sessionRestore"
 import type { TreeEntry } from "./FileTree"
 import type { SearchHit } from "./SearchPanel"
 import type { PrintSetup } from "@omd/engine"
-import { t } from "./i18n"
+import { getLocale, t } from "./i18n"
 import { isWindows } from "./platform"
 import { baseName, parentDir, plainPath, rebaseToDir } from "./workspace"
 import type { PasteAssetBatch, PasteAssetWrite } from "./pasteAssets"
@@ -340,16 +340,26 @@ async function invokeDocument<T>(command: string, args: Record<string, unknown>)
 const ERROR_TOAST_AUTO_CLOSE_MS = 8000
 const SUCCESS_TOAST_AUTO_CLOSE_MS = 3000
 
+const EXPORT_FILTER_KEYS: Record<ExportFormat, string> = {
+  html: "dialog.filter.exportHtml",
+  pdf: "dialog.filter.exportPdf",
+  png: "dialog.filter.exportPng",
+}
+
 export const defaultServices: DesktopServices = {
   pickOpenPath: () => invoke<string | null>("pick_open_markdown", { filterLabel: t("dialog.filter.files") }),
-  pickSavePath: () => invoke<string | null>("pick_save_markdown", { filterLabel: t("dialog.filter.file") }),
+  pickSavePath: () => invoke<string | null>("pick_save_markdown", {
+    filterLabel: t("dialog.filter.file"),
+    locale: getLocale(),
+  }),
   pickFolder: () => invoke<string | null>("pick_workspace_folder"),
   pickExportPath: async (format = "html", sourcePath) => {
     const options = exportSaveOptions(format, sourcePath)
     return invoke<string | null>("pick_export_path", {
       format,
       defaultPath: options.defaultPath,
-      filterLabel: options.filters[0]?.name ?? format.toUpperCase(),
+      filterLabel: t(EXPORT_FILTER_KEYS[format]),
+      locale: getLocale(),
     })
   },
   pickCssPath: () => invoke<string | null>("pick_custom_css", { filterLabel: t("dialog.filter.files") }),
@@ -441,6 +451,7 @@ export const defaultServices: DesktopServices = {
       format: "zip",
       defaultPath: "oh-my-md-diagnostics.zip",
       filterLabel: t("dialog.filter.diagnostics"),
+      locale: getLocale(),
     })
     if (typeof path !== "string") return
     await invoke("export_diagnostics", { path, includeFullPaths: false })

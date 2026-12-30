@@ -16,7 +16,6 @@ export type EntryNameProblem =
   | "trailing"
   | "tooLong"
 
-/** i18n key for each problem; keep in sync with i18n/messages/{en,zh}.ts. */
 export const ENTRY_NAME_PROBLEM_KEYS: Readonly<Record<EntryNameProblem, string>> = {
   empty: "error.name.empty",
   separators: "error.name.separators",

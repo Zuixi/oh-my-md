@@ -2,6 +2,7 @@ import { RegExpCursor, SearchCursor } from "@codemirror/search"
 import { ChangeSet, Text } from "@codemirror/state"
 import type { ChangeSpec, EditorState, TransactionSpec } from "@codemirror/state"
 import { expandReplacement, type RegexMatchCaptures } from "./findReplace"
+import { createLiteralMatcher, type LiteralMatcher } from "./searchFold"
 
 export { expandReplacement, type RegexMatchCaptures }
 
@@ -32,6 +33,11 @@ const MAX_POSITION = Number.MAX_SAFE_INTEGER
 
 type AnyCursor = SearchCursor | RegExpCursor
 
+interface OpenedCursor {
+  readonly cursor: AnyCursor
+  readonly literal: LiteralMatcher | null
+}
+
 function clampPosition(value: number, limit: number): number {
   if (!Number.isFinite(value)) return 0
   return Math.min(Math.max(0, Math.trunc(value)), limit)
@@ -46,17 +52,23 @@ function openCursor(
   request: SearchRequest,
   from: number,
   to: number,
-): AnyCursor | null {
+): OpenedCursor | null {
   if (request.query === "" || to <= from) return null
   if (request.regexp) {
     try {
-      return new RegExpCursor(doc, request.query, { ignoreCase: !request.caseSensitive }, from, to)
+      return {
+        cursor: new RegExpCursor(doc, request.query, { ignoreCase: !request.caseSensitive }, from, to),
+        literal: null,
+      }
     } catch {
       return null
     }
   }
   const normalize = request.caseSensitive ? undefined : (text: string) => text.toLowerCase()
-  return new SearchCursor(doc, request.query, from, to, normalize)
+  return {
+    cursor: new SearchCursor(doc, request.query, from, to, normalize),
+    literal: createLiteralMatcher(request.query, request.caseSensitive),
+  }
 }
 
 function wholeWordEdgesMatch(doc: Text, from: number, to: number, query: string): boolean {
@@ -65,23 +77,37 @@ function wholeWordEdgesMatch(doc: Text, from: number, to: number, query: string)
   return true
 }
 
-function advance(cursor: AnyCursor, doc: Text, request: SearchRequest): boolean {
-  for (;;) {
-    cursor.next()
-    if (cursor.done) return false
-    const { from, to } = cursor.value
-    if (to <= from) continue
-    if (request.wholeWord && !request.regexp && !wholeWordEdgesMatch(doc, from, to, request.query)) {
-      continue
-    }
-    return true
-  }
-}
-
 interface LocatedMatch {
   readonly from: number
   readonly to: number
   readonly groups: RegExpExecArray | null
+}
+
+function advance(
+  opened: OpenedCursor,
+  doc: Text,
+  request: SearchRequest,
+): LocatedMatch | null {
+  const { cursor, literal } = opened
+  for (;;) {
+    cursor.next()
+    if (cursor.done) return null
+    const raw = cursor.value
+    if (raw.to <= raw.from) continue
+    if (!literal) {
+      return {
+        from: raw.from,
+        to: raw.to,
+        groups: "match" in raw ? raw.match : null,
+      }
+    }
+    const accepted = literal(doc, raw.from, raw.to, raw.precise)
+    if (!accepted) continue
+    if (request.wholeWord && !wholeWordEdgesMatch(doc, accepted.from, accepted.to, request.query)) {
+      continue
+    }
+    return { from: accepted.from, to: accepted.to, groups: null }
+  }
 }
 
 function locateMatch(
@@ -90,18 +116,13 @@ function locateMatch(
   from: number,
   to: number,
 ): LocatedMatch | null {
-  const cursor = openCursor(
+  const opened = openCursor(
     doc,
     request,
     clampPosition(from, doc.length),
     clampPosition(to, doc.length),
   )
-  if (!cursor || !advance(cursor, doc, request)) return null
-  return {
-    from: cursor.value.from,
-    to: cursor.value.to,
-    groups: "match" in cursor.value ? cursor.value.match : null,
-  }
+  return opened ? advance(opened, doc, request) : null
 }
 
 export function validateSearchRequest(request: SearchRequest): string | null {
@@ -120,7 +141,7 @@ export function createMatchCursor(
   from: number,
   to: number,
 ): MatchCursor {
-  const cursor = openCursor(
+  const opened = openCursor(
     doc,
     request,
     clampPosition(from, doc.length),
@@ -128,9 +149,10 @@ export function createMatchCursor(
   )
   return {
     next(): SearchMatch | null {
-      if (!cursor) return null
-      if (!advance(cursor, doc, request)) return null
-      return { from: cursor.value.from, to: cursor.value.to, revision: request.revision, doc }
+      if (!opened) return null
+      const match = advance(opened, doc, request)
+      if (!match) return null
+      return { from: match.from, to: match.to, revision: request.revision, doc }
     },
   }
 }
@@ -300,21 +322,22 @@ export function buildReplaceAll(
   replacement: string,
   maxMatches: number = MAX_REPLACE_ALL_MATCHES,
 ): ReplaceAllResult | null {
-  const cursor = openCursor(doc, request, 0, doc.length)
-  if (!cursor) return null
+  const opened = openCursor(doc, request, 0, doc.length)
+  if (!opened) return null
   const limit = Number.isFinite(maxMatches) ? Math.max(1, Math.trunc(maxMatches)) : MAX_REPLACE_ALL_MATCHES
   const changes: ChangeSpec[] = []
   let capped = false
-  while (advance(cursor, doc, request)) {
+  for (;;) {
+    const match = advance(opened, doc, request)
+    if (!match) break
     if (changes.length >= limit) {
       capped = true
       break
     }
-    const groups = "match" in cursor.value ? cursor.value.match : null
     changes.push({
-      from: cursor.value.from,
-      to: cursor.value.to,
-      insert: replacementText(request, groups, replacement),
+      from: match.from,
+      to: match.to,
+      insert: replacementText(request, match.groups, replacement),
     })
   }
   if (changes.length === 0) return null

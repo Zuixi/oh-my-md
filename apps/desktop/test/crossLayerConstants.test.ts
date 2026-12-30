@@ -70,6 +70,7 @@ import {
   EXPORT_WIDTH_MAX,
   EXPORT_WIDTH_MIN,
 } from "../src/settings"
+import { LOCALES } from "../src/i18n/locales"
 
 /**
  * Drift guard for constants that must agree across the TS and Rust sides of
@@ -96,6 +97,7 @@ const EXPORT_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/export.rs")
 const EXPORT_HOST_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/export_host.rs"), "utf8")
 const MERMAID_CACHE_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/mermaid_cache.rs"), "utf8")
 const ASSET_PROTOCOL_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/asset_protocol.rs"), "utf8")
+const LOCALE_RS = readFileSync(resolve(process.cwd(), "src-tauri/src/locale.rs"), "utf8")
 const themeBlock = topLevelBlock
 
 function rustConstNumber(source: string, name: string): number {
@@ -121,7 +123,17 @@ function rustConstStringList(source: string, name: string): string[] {
   return [...match[1].matchAll(/"([^"]+)"/g)].map(inner => inner[1])
 }
 
+function rustLocaleTableCodes(source: string): string[] {
+  const match = /const LOCALE_TABLE:\s*&\[\(&str,\s*Locale\)\]\s*=\s*&\[([^\]]+)\];/.exec(source)
+  if (!match) throw new Error("missing Rust const LOCALE_TABLE")
+  return [...match[1].matchAll(/"([^"]+)"/g)].map(inner => inner[1])
+}
+
 describe("cross-layer constants (TS ↔ Rust)", () => {
+  it("supported locales match locale.rs LOCALE_TABLE", () => {
+    expect(LOCALES.map(entry => entry.code)).toEqual(rustLocaleTableCodes(LOCALE_RS))
+  })
+
   it("export width limits match export.rs", () => {
     expect(EXPORT_WIDTH_MIN).toBe(rustConstNumber(EXPORT_RS, "EXPORT_MIN_WIDTH_CSS"))
     expect(EXPORT_WIDTH_MAX).toBe(rustConstNumber(EXPORT_RS, "EXPORT_MAX_WIDTH_CSS"))
