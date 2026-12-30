@@ -48,7 +48,8 @@ pnpm dev:web                                                       # Vite dev se
 pnpm build                                                         # frontend bundle + Rust app binary link
 pnpm build:web                                                     # frontend bundle only (fast loop)
 pnpm test                                                          # every suite: quality + engine + desktop + rust
-pnpm test engine                                                   # one suite: quality|engine|desktop|rust|e2e
+pnpm test engine                                                   # one suite: quality|contracts|engine|desktop|rust|e2e
+pnpm test:contracts                                                # cross-layer & workflow contract guards
 pnpm check:quality                                                 # module-size gate + its behavior tests
 pnpm --filter @omd/engine bench                                    # advisory large-doc benchmarks
 pnpm test:e2e                                                      # Playwright real-browser layout suite
@@ -109,8 +110,8 @@ pnpm verify                                                        # full test +
 
 ### Operational Safety
 - Inspect the working-tree diff before editing. Preserve unrelated WIP, including changes in files you touch; never switch branches, stash, revert, or clean up someone else's work without permission.
-- **Isolate parallel feature branches in `.worktrees/<name>`** when working concurrently so you never switch branches, stash, or revert unrelated WIP in the main checkout.
-- **Open iterative PRs as Draft by default.** Draft PRs run only the fast Linux Rust check (~4 min) while keeping `CI result` fail-closed; mark the PR Ready for review once iterating is done to trigger the full macOS/Windows/Linux matrix before merging.
+- **Isolate parallel feature branches in pooled warm worktrees (`.worktrees/slot-*`)** via `pnpm worktree:acquire <branch>` and release them via `pnpm worktree:release <slot> --delete-branch` (`pnpm worktree:status` lists slots) so `node_modules/` and `src-tauri/target/` stay warm across tasks and you never switch branches, stash, or revert unrelated WIP in the main checkout.
+- **Open iterative PRs as Draft by default.** Draft PRs run only the fast Linux Rust check (~1.5 min) while keeping `CI result` fail-closed; mark the PR Ready for review once iterating is done to trigger the full macOS/Windows/Linux matrix before merging.
 - **Never spawn CPU-saturating processes** (busy loops, `stress`, load generators) on the dev machine; make timing-sensitive tests deterministic by construction.
 - **`AGENTS.md` authoring:** Give each rule one authoritative home. Local guides describe scope/entry points, invariants, approved exceptions, related guides/tests, and verification; link shared rules rather than repeating them. State the trigger and required behavior with a code/test anchor. Keep only verified current contracts mandatory; label future designs explicitly. Put incident narratives in `docs/memory/gotchas-*.md`.
 
