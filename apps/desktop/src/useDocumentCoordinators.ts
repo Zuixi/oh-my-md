@@ -16,7 +16,7 @@ import type { UserSettings } from "./settings"
 import { pageSetupFromSettings } from "./settings"
 import { recoveryKey, sessionDirty, type EditorSession } from "./session"
 import type { Workspace } from "./workspace"
-import { baseName, openFolder, replaceTabSession } from "./workspace"
+import { activeSession, baseName, openFolder, replaceTabSession } from "./workspace"
 import type { FileTreeModel } from "./fileTreeState"
 import type { TabSaveQueues } from "./documentSaveCoordinator"
 import type { SaveStateByTab } from "./documentSaveState"
@@ -75,7 +75,7 @@ export interface DocumentCoordinatorsHost {
   readonly resetTabDocumentRef: MutableRefObject<(session: EditorSession, contents: string, docText?: Text) => boolean>
   readonly activateTabRef: MutableRefObject<(id: number) => void>
   readonly expandToPathRef: MutableRefObject<(path: string) => Promise<void>>
-  readonly sessionRef: RefObject<EditorSession>
+  readonly sessionRef: MutableRefObject<EditorSession>
   readonly openingRef: MutableRefObject<boolean>
   readonly mountedRef: MutableRefObject<boolean>
   readonly tabSaveQueues: TabSaveQueues
@@ -226,6 +226,7 @@ export function useDocumentCoordinators(
       documentScaleRegistry.resetLiveBytes(rebased.id)
       const nextWorkspace = replaceTabSession(store.getWorkspace(), rebased)
       if (store.setWorkspaceAndTabDoc) {
+        hostRef.current.sessionRef.current = activeSession(nextWorkspace)
         store.setWorkspaceAndTabDoc(nextWorkspace, rebased.id, nextContents)
       } else {
         store.setTabDoc(rebased.id, nextContents)

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { StrictMode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
@@ -401,6 +402,45 @@ describe("MediaLightbox", () => {
       classObserver.disconnect()
     } finally {
       globalThis.ResizeObserver = OriginalResizeObserver
+    }
+  })
+
+  it("stays open under StrictMode when native dialog.close queues an asynchronous close event", async () => {
+    const origShowModal = HTMLDialogElement.prototype.showModal
+    const origClose = HTMLDialogElement.prototype.close
+    HTMLDialogElement.prototype.showModal = function showModalSpec() {
+      this.setAttribute("open", "")
+    }
+    HTMLDialogElement.prototype.close = function closeSpec() {
+      if (!this.hasAttribute("open")) return
+      this.removeAttribute("open")
+      const el = this
+      window.setTimeout(() => {
+        el.dispatchEvent(new Event("close"))
+      }, 0)
+    }
+
+    const onClose = vi.fn()
+    try {
+      render(
+        <StrictMode>
+          <MediaLightbox target={MERMAID_TARGET} onClose={onClose} />
+        </StrictMode>,
+      )
+
+      await new Promise(resolve => window.setTimeout(resolve, 20))
+      const dialog = document.querySelector<HTMLDialogElement>("dialog.media-lightbox.media-lightbox--mermaid")
+      expect(dialog).toBeTruthy()
+      expect(dialog?.open).toBe(true)
+      expect(onClose).not.toHaveBeenCalled()
+
+      fireEvent.keyDown(dialog!, { key: "Escape" })
+      await waitFor(() => {
+        expect(onClose).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal
+      HTMLDialogElement.prototype.close = origClose
     }
   })
 })

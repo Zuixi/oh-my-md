@@ -51,6 +51,7 @@ export {
 // while keeping cold viewport reveals crisp.
 const RENDER_DEBOUNCE_MS = 32
 const NATIVE_CONTROL_SELECTOR = "details, summary, .omd-mermaid-state-action, .omd-mermaid-toolbar"
+const ERROR_SELECTABLE_SELECTOR = ".omd-mermaid-error-details, .omd-mermaid-error-source"
 
 function syncMermaidChromeClasses(wrap: HTMLElement | null | undefined): void {
   if (!wrap) return
@@ -174,6 +175,7 @@ export class MermaidWidget extends BlockWidget {
 
   override ignoreEvent(event: Event): boolean {
     if (super.ignoreEvent(event)) return true
+    if (event.type === "contextmenu" || event.type === "selectionchange") return true
     if (event.target instanceof Element && event.target.closest(NATIVE_CONTROL_SELECTOR)) {
       return true
     }
@@ -181,12 +183,17 @@ export class MermaidWidget extends BlockWidget {
   }
 
   override toDOM(view: EditorView) {
-    // Abort any in-flight debounce or queued render from an earlier tile mount,
-    // including when the revived tile hits the SVG cache synchronously.
     this.cancelActiveRender()
     this.replaceCopyTimer(null)
     this.currentView = view
     const wrap = super.toDOM(view)
+    wrap.addEventListener("mousedown", event => {
+      if (event.button !== 2 && !(event.button === 0 && event.ctrlKey)) return
+      if (event.target instanceof Element && event.target.closest(ERROR_SELECTABLE_SELECTOR)) {
+        return
+      }
+      event.preventDefault()
+    })
     const body = wrap.querySelector<HTMLElement>(".omd-block-body")
     if (this.src.trim()) {
       const toolbar = createMermaidToolbar({

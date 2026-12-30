@@ -93,4 +93,57 @@ test.describe("Image Lightbox & Mermaid Zoom/Pan", () => {
     await mermaidWrap.getByRole("button", { name: "View source" }).click()
     await expect(page.locator(".editor-host .omd-mermaid")).toHaveCount(0)
   })
+
+  test("right-clicking a rendered Mermaid diagram neither moves the editor caret nor unfolds source or jumps scroll", async ({ page }) => {
+    const doc = [
+      "# Top Heading",
+      "",
+      "```mermaid",
+      "sequenceDiagram",
+      "  participant A as Alpha",
+      "  participant B as Beta",
+      "  A->>B: request",
+      "  B-->>A: response",
+      "```",
+      "",
+      "Middle paragraph.",
+      "",
+      "Tail paragraph for resting cursor.",
+    ].join("\n")
+    await page.setViewportSize({ width: 960, height: 760 })
+    await page.goto(`/e2e/media-lightbox-harness.html?doc=${encodeURIComponent(doc)}`)
+
+    const mermaidBody = page.locator(".editor-host .omd-mermaid .omd-block-body[data-omd-render='svg']")
+    await expect(mermaidBody).toBeVisible({ timeout: 10000 })
+
+    const tailLine = page.locator(".editor-host .cm-line", { hasText: "Tail paragraph for resting cursor." })
+    await tailLine.click()
+    await expect(page.locator(".editor-host .cm-activeLine")).toContainText("Tail paragraph for resting cursor.")
+
+    const scrollBefore = await page.locator(".editor-host .cm-scroller").evaluate(el => el.scrollTop)
+
+    const bodyBox = (await mermaidBody.boundingBox())!
+    await page.mouse.click(bodyBox.x + 16, bodyBox.y + 16, { button: "right" })
+    await page.waitForTimeout(80)
+
+    await expect(mermaidBody).toBeVisible()
+    await expect(page.locator(".editor-host .cm-activeLine")).toContainText("Tail paragraph for resting cursor.")
+    const scrollAfterBlank = await page.locator(".editor-host .cm-scroller").evaluate(el => el.scrollTop)
+    expect(Math.abs(scrollAfterBlank - scrollBefore)).toBeLessThan(2)
+
+    const svgLabel = mermaidBody.locator("svg text, svg .nodeLabel").first()
+    await svgLabel.click({ button: "right" })
+    await page.waitForTimeout(80)
+
+    await expect(mermaidBody).toBeVisible()
+    await expect(page.locator(".editor-host .cm-activeLine")).toContainText("Tail paragraph for resting cursor.")
+    const scrollAfterLabel = await page.locator(".editor-host .cm-scroller").evaluate(el => el.scrollTop)
+    expect(Math.abs(scrollAfterLabel - scrollBefore)).toBeLessThan(2)
+
+    const wrapBox = (await page.locator(".editor-host .omd-mermaid").first().boundingBox())!
+    await page.mouse.click(wrapBox.x + 6, wrapBox.y + 2, { button: "right" })
+    await page.waitForTimeout(80)
+    await expect(mermaidBody).toBeVisible()
+    await expect(page.locator(".editor-host .cm-activeLine")).toContainText("Tail paragraph for resting cursor.")
+  })
 })

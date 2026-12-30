@@ -181,6 +181,7 @@ interface HandleRecord {
   readonly tabId: number
   readonly handle: FakeEditorHandle
   readonly contents: () => string
+  readonly destroyed: () => boolean
   readonly rebind: (options: CreateEditorOptions) => void
 }
 
@@ -221,6 +222,7 @@ function createHandleRecord(
   let contents = docToString(initial.doc)
   let options = initial
   let pending: OrderedListNormalizationNotice | null = null
+  let destroyed = false
   const fakeDoc = (value: string) => ({
     toString: () => value,
     get lines() {
@@ -247,7 +249,10 @@ function createHandleRecord(
       act(() => notifyHost(options, { docChanged: true, pendingNormalization: pending }))
     }),
     focus: vi.fn(),
-    destroy: vi.fn(() => onDestroy(tabId)),
+    destroy: vi.fn(() => {
+      destroyed = true
+      onDestroy(tabId)
+    }),
   } as unknown as EditorView
 
   const handle: FakeEditorHandle = {
@@ -271,6 +276,7 @@ function createHandleRecord(
     tabId,
     handle,
     contents: () => contents,
+    destroyed: () => destroyed,
     rebind: next => {
       options = next
       contents = docToString(next.doc)
@@ -477,9 +483,15 @@ function recordForView(context: HarnessContext, view: EditorView): HandleRecord 
 }
 
 function recordForTab(context: HarnessContext, tabId: number): HandleRecord {
-  const record = context.records.find(item => item.tabId === tabId)
-  if (!record) throw new Error(`no editor was created for tab ${tabId}`)
-  return record
+  for (let i = context.records.length - 1; i >= 0; i -= 1) {
+    const candidate = context.records[i]
+    if (candidate.tabId === tabId && !candidate.destroyed()) return candidate
+  }
+  for (let i = context.records.length - 1; i >= 0; i -= 1) {
+    const candidate = context.records[i]
+    if (candidate.tabId === tabId) return candidate
+  }
+  throw new Error(`no editor was created for tab ${tabId}`)
 }
 
 function appElement(context: HarnessContext, watchMs: number) {

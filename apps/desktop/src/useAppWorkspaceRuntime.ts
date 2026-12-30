@@ -129,8 +129,8 @@ export function useAppWorkspaceRuntime(input: AppWorkspaceRuntimeInput) {
   const commitWorkspace = useCallback((next: Workspace): void => {
     const previousActiveId = store.getWorkspace().activeId
     if (next.activeId !== previousActiveId) registry.saveScrollTop(previousActiveId)
-    store.setWorkspace(next)
     sessionRef.current = activeSession(next)
+    store.setWorkspace(next)
   }, [store, registry, sessionRef])
 
   const commitTree = useCallback((next: FileTreeModel): void => {

@@ -1,3 +1,4 @@
+import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import App from "../src/App"
 import type {
@@ -404,11 +405,13 @@ window.__omdAppTest = {
 }
 
 createRoot(document.getElementById("root")!).render(
-  <App
-    services={services}
-    autosaveMs={AUTOSAVE_MS}
-    watchMs={WATCH_MS}
-    docMaterializeMs={DOC_MATERIALIZE_MS}
-    updateAdapter={noOpUpdateAdapter}
-  />,
+  <StrictMode>
+    <App
+      services={services}
+      autosaveMs={AUTOSAVE_MS}
+      watchMs={WATCH_MS}
+      docMaterializeMs={DOC_MATERIALIZE_MS}
+      updateAdapter={noOpUpdateAdapter}
+    />
+  </StrictMode>,
 )

@@ -104,6 +104,7 @@ function MediaLightboxDialog(props: {
   const transformRef = useRef<LightboxTransform>(IDENTITY_TRANSFORM)
   const userAdjustedRef = useRef(false)
   const rafRef = useRef<number | null>(null)
+  const focusRestoreRafRef = useRef<number | null>(null)
   const mermaidSeqRef = useRef(0)
 
   const [zoomUi, setZoomUi] = useState<ZoomUiState>(() => zoomUiOf(1))
@@ -174,13 +175,13 @@ function MediaLightboxDialog(props: {
     return { scale: fitScale(size.width, size.height, vp.width, vp.height, maxAuto), x: 0, y: 0 }
   }, [target.kind, viewportSize])
 
-  // Open the native modal <dialog> exactly once per mount and keep Escape/close
-  // synced with React state. `onClose` is read through a ref: a parent re-render
-  // with a fresh callback identity must not close and reopen the modal (which
-  // would drop the SVG DOM, the transform, and focus).
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
+    if (focusRestoreRafRef.current !== null) {
+      cancelAnimationFrame(focusRestoreRafRef.current)
+      focusRestoreRafRef.current = null
+    }
     openerRef.current = boundaryOpenerRef.current
       ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     if (!dialog.open) {
@@ -194,12 +195,14 @@ function MediaLightboxDialog(props: {
       if (!opener?.isConnected) return
       opener.focus()
       if (document.activeElement !== opener && typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => {
-          if (opener.isConnected) opener.focus()
+        focusRestoreRafRef.current = requestAnimationFrame(() => {
+          focusRestoreRafRef.current = null
+          if (!dialog.open && opener.isConnected) opener.focus()
         })
       }
     }
     const handleClose = () => {
+      if (dialog.open) return
       onCloseRef.current()
       restoreOpenerFocus()
     }

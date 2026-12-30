@@ -9,6 +9,7 @@ import {
 import { createEditorRegistry } from "./editorRegistry"
 import { createOutlineController } from "./outlineController"
 import { sessionPath, type EditorSession } from "./session"
+import { activeSession } from "./workspace"
 import { createRecoveryWriter } from "./recoveryWriter"
 import { restartToApplyLogging } from "./appLoggingActions"
 import { useDocumentCoordinators } from "./useDocumentCoordinators"
@@ -83,8 +84,9 @@ export default function App(props: AppProps) {
   const dirtyIds = useDirtyTabIds(store)
   const saveStateByTab = useSaveStateByTab(store)
   const normalizationByTab = useNormalizationByTab(store)
-  const sessionRef = useRef<EditorSession>(store.getActiveSession())
-  const session = sessionRef.current
+  const session = activeSession(workspace)
+  const sessionRef = useRef<EditorSession>(session)
+  sessionRef.current = session
   const activeFilePath = sessionPath(session)
   const lightbox = useMediaLightbox(workspace.activeId, session.documentId)
 
