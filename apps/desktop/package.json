@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "tsc -p tsconfig.test.json && vitest run",
+    "test:contracts": "vitest run test/callbackBindingSourceGuard.test.ts test/crossLayerConstants.test.ts test/crossLayerMenu.test.ts test/crossLayerNoFullTree.test.ts test/logPathSourceGuard.test.ts test/dependencyGuards.test.ts test/e2eHarnessDeps.test.ts test/updateManifest.test.ts test/updateWorkflows.test.ts test/ciWorkflow.test.ts test/releaseWorkflow.test.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "test:e2e": "node scripts/runE2eSupervised.mjs",
