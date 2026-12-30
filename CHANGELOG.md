@@ -2,6 +2,38 @@
 
 All notable changes to this project are documented here, generated from conventional commits.
 
+## v0.1.13 - 2026-12-29
+
+### Features
+
+- **Image sizing, alignment & interactive controls**: Added Markdown pipe modifiers (`![alt|400](src)`, `![alt|50%](src)`, `![alt|400x300](src)`, `![alt|center|50%](src)`, plus `\|` in GFM table cells) and safe closed HTML image blocks (`<img align style="width/height/zoom">`, `<center>` / `<p align>` / `<div align>`) with unified Live Preview and WYSIWYG HTML/PDF/PNG export. Added **Settings → Editor → Standalone image alignment** with live hot-updates, interactive drag-to-resize handles (live size badge, `2×dx` centered drag, single-step undo), and a localized right-click image context menu while keeping plain-click lightbox zoom (#137).
+- **Automatic external-change merge & recovery guards**: Replaced clean-update banners with in-place three-way line merging (`Transaction.remote`, outside user Undo history) for disjoint external disk edits, normalized CRLF/LF handling without false conflicts, persisted `unanchoredBaseFingerprint` across Hot Exit / crash recovery so stale drafts surface as conflicts instead of silently overwriting newer disk versions, snapshotted newly observed disk versions in Version History, and added a status-bar merge review trigger with a lazy diff modal and focus-restoring jump-to-line (#136).
+- **Simplified GFM table UX & inline-only cells**: Replaced floating table and source toolbars with a localized right-click context menu and clean 1px full-grid styling across desktop and web editors. Aligned `Enter`, `Tab`, `Shift+Enter`, and `ArrowUp`/`ArrowDown` navigation and leading/trailing paragraph boundary isolation with Typora, and enforced inline-only GFM cell parsing so list, quote, and heading prefixes stay literal across Live Preview, cell editing, and HTML export (#133).
+- **Verified local update reuse & streamlined install UX**: Reused freshly re-verified local `.ready` update packages without re-downloading, streamlined ready-to-install confirmation into one-click **Restart and install** plus **Save all and install / restart** for named dirty tabs, added quiet startup StatusBar update notifications and unified **Settings → Updates** actions, and hardened the Rust updater with acyclic lock ordering, symlink/reparse-safe checkpoint writes, HTTPS + host checks, and `requireSignedVersion = true` (#134).
+- **Opt-in `~subscript~` / `^superscript^` & always-on HTML `<sub>`/`<sup>`**: Made Pandoc-style `~subscript~` and `^superscript^` opt-in under **Settings → Editor → Markdown Extensions** (off by default, rejecting unescaped internal whitespace) so numeric ranges like `4~6` stay literal in prose, while always rendering standard HTML `<sub>` and `<sup>` across Live Preview, GFM tables, rich copy, Smart Paste, document indexing, and export (#135).
+
+### Bug Fixes & Improvements
+
+- **Mermaid zoom lightbox, keyword compatibility & right-click stability**: Fixed `MediaLightbox` dismissing on first zoom click under `<React.StrictMode>` and async standalone file opens, added zero-overhead Mermaid Jison reserved-keyword disambiguation fallback (covering `sequenceDiagram`, `flowchart`/`graph`, `erDiagram`, `classDiagram`, and `stateDiagram(-v2)`) without altering Markdown source, and stopped right-clicking rendered Mermaid diagrams from snapping selections, unfolding source, or jumping scroll position (#138).
+- **New-tab binding, GFM table authoring & window grant lifecycle**: Fixed TopBar `+` new-tab click crashes (#126), kept newly typed raw Markdown tables in source mode across `Enter` until the caret leaves and enforced outer-pipe framing in structural row/column edits (#127), demoted still-open tabs to file-level grants across workspace switches, added Rust-verified `Open Recent` re-authorization, and reset transient per-window grants, asset tokens, searches, and watches on WebView reload (#128).
+- **Outline H5/H6 indentation, blockquote widgets & CSS token gates**: Fixed H5/H6 heading indentation in both docked and hover-peek outline panels via a single clamped `--omd-outline-level` rule (#130) with light/dark CSS token parity and undefined `var(--omd-*)` gates (#131); styled inline subscript/superscript marks and preserved blockquote indents on rendered block widgets (#132).
+
+---
+
+### 新功能 (Features)
+
+- **图片尺寸、对齐与交互式控件**：支持 Markdown 管道修饰符（`![alt|400](src)`、`![alt|50%](src)`、`![alt|400x300](src)`、`![alt|center|50%](src)`，表格内支持 `\|`）以及安全的受控 HTML 图片块（`<img align style="width/height/zoom">`、`<center>` / `<p align>` / `<div align>`），在实时预览与 HTML/PDF/PNG 导出中保持所见即所得一致；新增「设置 → 编辑器 → 独立图片对齐方式」并支持热更新，提供拖拽缩放手柄（实时尺寸徽章、居中 `2×dx` 拖拽、单步撤销）与双语右键图片菜单，同时保留单击灯箱放大 (#137)。
+- **外部文件变更自动合并与恢复保护**：移除喧闹的外部变更提示条，改用原地三路行合并（`Transaction.remote`，不污染用户撤销栈）自动融合无冲突外部修改，统一规范 CRLF/LF 避免误报冲突；在 Hot Exit / 崩溃恢复头部持久化 `unanchoredBaseFingerprint`，防止陈旧草稿重启后静默覆盖更新的磁盘文件；在版本历史中快照新观测到的磁盘版本，并在状态栏新增合并审阅入口、懒加载 Diff 弹窗及自动恢复焦点的行号跳转 (#136)。
+- **GFM 表格交互简化与纯行内单元格解析**：以双语右键上下文菜单和简洁 1px 全边框网格替代悬浮表格工具栏与源码切换按钮（覆盖桌面端与网页端）；将 `Enter`、`Tab`、`Shift+Enter`、`ArrowUp`/`ArrowDown` 及表前/表后段落边界隔离与 Typora 行为对齐；单元格解析限定为纯行内语法，使列表、引用和标题前缀在实时预览、单元格编辑与 HTML 导出中保持原样 (#133)。
+- **本地已校验更新包复用与安装流程优化**：重启或二次检查时自动复验并复用本地 `.ready` 更新包，无需重复下载；将冗余的二次确认精简为一键「重启并安装」，并为已命名的未保存标签提供「全部保存并安装 / 重启」；新增启动静默状态栏更新提示与统一的「设置 → 更新」操作行；Rust 更新器加固无环锁序、防符号链接/重解析点检查点写入、HTTPS 与主机校验及 `requireSignedVersion = true` (#134)。
+- **`~下标~` / `^上标^` 按需开启与常驻 HTML `<sub>`/`<sup>`**：在「设置 → 编辑器 → Markdown 扩展语法」中提供独立的 `~下标~` 与 `^上标^` 开关（默认关闭且遵循 Pandoc 禁止未转义空格规则），避免正文中的 `4~6` 等数值区间被误折叠；同时在实时预览、GFM 表格、富文本复制、智能粘贴、文档索引与导出中常驻支持标准 HTML `<sub>` 与 `<sup>` (#135)。
+
+### 问题修复与体验改进 (Bug Fixes & Improvements)
+
+- **Mermaid 放大灯箱、关键字兼容与右键稳定性**：修复 `<React.StrictMode>` 与异步独立文件打开场景下首次点击放大 Mermaid/图片立即关闭灯箱的问题；新增零开销 Mermaid Jison 保留关键字消歧回退（覆盖 `sequenceDiagram`、`flowchart`/`graph`、`erDiagram`、`classDiagram`、`stateDiagram(-v2)`），在不修改 Markdown 源码的前提下化解解析冲突；阻止右键点击已渲染 Mermaid 图表时触发选区吸附、源码展开或滚动跳动 (#138)。
+- **新建标签绑定、GFM 表格编写与窗口权限生命周期**：修复顶部栏 `+` 按钮传入事件对象导致新建标签异常 (#126)；实时预览中手写原始 Markdown 表格在光标离开前保持源码态并跨 `Enter` 连续编辑，行/列结构化编辑统一补齐外侧竖线防止退化 (#127)；切换工作区时将旧工作区仍打开的标签降级为单文件授权，新增 Rust 校验的「最近打开」重授权，并在 WebView 刷新时重置窗口瞬态权限、资源令牌、搜索与文件监听 (#128)。
+- **大纲 H5/H6 缩进、引用块组件与 CSS 令牌守卫**：用单一受限 `--omd-outline-level` 规则修复停靠大纲与悬停浮层中 H5/H6 标题缺失缩进的问题 (#130)，新增明暗主题 CSS token 一致性与未定义 `var(--omd-*)` 漂移门禁 (#131)；补齐内联上下标样式并保留引用块内渲染组件的缩进 (#132)。
+
 ## v0.1.12 - 2026-12-20
 
 ### Security & Local Assets
