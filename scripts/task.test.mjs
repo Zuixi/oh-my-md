@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
-import { spawn, spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 
-import { MODES, descendantsOf, plan, quoteWindowsArg } from "./task.mjs"
+import { MODES, descendantsOf, plan, quoteWindowsArg, recordVerifyStamp } from "./task.mjs"
 
 const SCRIPTS = fileURLToPath(new URL(".", import.meta.url))
 const RUNNER = join(SCRIPTS, "task.mjs")
@@ -25,6 +26,9 @@ test("a suite step delegates to the package script instead of restating it", () 
   ])
   assert.deepEqual(commandsOf(plan("test", "desktop")), [
     ["pnpm", ["-F", "@omd/desktop", "test"]],
+  ])
+  assert.deepEqual(commandsOf(plan("test", "contracts")), [
+    ["pnpm", ["-F", "@omd/desktop", "test:contracts"]],
   ])
 })
 
@@ -63,7 +67,7 @@ test("unknown mode and target name the valid choices", () => {
   assert.throws(() => plan("buid"), /unknown mode "buid".*dev \| build \| test \| verify \| package/)
   assert.throws(
     () => plan("test", "engin"),
-    /unknown target "engin" for mode "test".*quality \| engine \| desktop \| rust \| e2e/,
+    /unknown target "engin" for mode "test".*quality \| contracts \| engine \| desktop \| rust \| e2e/,
   )
 })
 
@@ -141,4 +145,51 @@ test("shell shims delegate instead of keeping a second copy of the sequence", ()
       .join("\n")
     assert.doesNotMatch(executable, /cargo |--filter/, `${file} must not restate the sequence`)
   }
+})
+
+test("recordVerifyStamp writes head:tree cache only when unstaged tracked files are clean and caps at 16 entries", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "omd-task-stamp-"))
+  t.after(() => rmSync(repo, { recursive: true, force: true }))
+
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim()
+  git("init")
+  git("config", "core.autocrlf", "false")
+  git("config", "user.email", "test@example.com")
+  git("config", "user.name", "Test")
+  writeFileSync(join(repo, "file.txt"), "one\n", "utf8")
+  git("add", "file.txt")
+  git("commit", "-m", "chore: init")
+
+  const headSha = git("rev-parse", "HEAD")
+  const treeSha = git("write-tree")
+  const cacheFile = join(repo, ".git", "omd-verify-cache.json")
+
+  assert.equal(recordVerifyStamp(["desktop"], { cwd: repo }), true)
+  const first = JSON.parse(readFileSync(cacheFile, "utf8"))
+  assert.deepEqual(first.entries[`${headSha}:${treeSha}`], ["contracts", "desktop"])
+
+  assert.equal(recordVerifyStamp(["rust", "web-build"], { cwd: repo }), true)
+  const merged = JSON.parse(readFileSync(cacheFile, "utf8"))
+  assert.deepEqual(merged.entries[`${headSha}:${treeSha}`], ["contracts", "desktop", "rust"])
+
+  writeFileSync(join(repo, "file.txt"), "unstaged edit\n", "utf8")
+  assert.equal(recordVerifyStamp(["engine"], { cwd: repo }), false)
+  const afterDirty = JSON.parse(readFileSync(cacheFile, "utf8"))
+  assert.deepEqual(afterDirty.entries[`${headSha}:${treeSha}`], ["contracts", "desktop", "rust"])
+
+  git("checkout", "--", "file.txt")
+  for (let i = 0; i < 20; i++) {
+    writeFileSync(join(repo, "file.txt"), `staged-${i}\n`, "utf8")
+    git("add", "file.txt")
+    assert.equal(recordVerifyStamp(["quality"], { cwd: repo }), true)
+  }
+  const capped = JSON.parse(readFileSync(cacheFile, "utf8"))
+  assert.equal(Object.keys(capped.entries).length, 16)
+  assert.equal(existsSync(cacheFile), true)
+})
+
+test("recordVerifyStamp swallows errors outside git repositories", (t) => {
+  const plainDir = mkdtempSync(join(tmpdir(), "omd-task-nogit-"))
+  t.after(() => rmSync(plainDir, { recursive: true, force: true }))
+  assert.equal(recordVerifyStamp(["quality"], { cwd: plainDir }), false)
 })

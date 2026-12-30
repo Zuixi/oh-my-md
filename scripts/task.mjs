@@ -17,8 +17,16 @@
  *   copies build artifacts.
  */
 import { spawn, spawnSync } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs"
-import { basename, join } from "node:path"
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs"
+import { basename, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 
@@ -61,6 +69,10 @@ const STEPS = {
   quality: {
     label: "quality (module-size gate + behavior tests)",
     commands: [pnpm("check:quality")],
+  },
+  contracts: {
+    label: "contracts (cross-layer & workflow guards)",
+    commands: [pnpm("-F", DESKTOP_PKG, "test:contracts")],
   },
   engine: {
     label: "engine (tsc --noEmit + vitest)",
@@ -125,6 +137,7 @@ export const MODES = {
     targets: {
       all: ["quality", "engine", "desktop", "rust"],
       quality: ["quality"],
+      contracts: ["contracts"],
       engine: ["engine"],
       desktop: ["desktop"],
       rust: ["rust"],
@@ -200,7 +213,78 @@ async function main(argv) {
     if (error instanceof UsageError) return usage(error.message, 2)
     throw error
   }
-  return runSteps(steps, { dryRun })
+  const code = await runSteps(steps, { dryRun })
+  if (code === 0 && !dryRun && (mode === "test" || mode === "verify")) {
+    recordVerifyStamp(steps.map((step) => step.key))
+  }
+  return code
+}
+
+const VERIFY_CACHE_FILENAME = "omd-verify-cache.json"
+const VERIFY_CACHE_MAX_ENTRIES = 16
+const VERIFY_CACHEABLE_STEPS = new Set(["quality", "contracts", "engine", "desktop", "rust"])
+
+export function recordVerifyStamp(stepKeys, { cwd = ROOT } = {}) {
+  const passed = new Set(stepKeys.filter((key) => VERIFY_CACHEABLE_STEPS.has(key)))
+  if (passed.has("desktop")) passed.add("contracts")
+  if (passed.size === 0) return false
+
+  try {
+    const diff = spawnSync("git", ["diff", "--quiet"], { cwd, stdio: "ignore" })
+    if (diff.status !== 0) return false
+    const gitDirOut = gitStdout(cwd, ["rev-parse", "--git-dir"])
+    const headSha = gitStdout(cwd, ["rev-parse", "--verify", "HEAD"])
+    const treeSha = gitStdout(cwd, ["write-tree"])
+    if (!gitDirOut || !headSha || !treeSha) return false
+
+    const cachePath = join(resolve(cwd, gitDirOut), VERIFY_CACHE_FILENAME)
+    const cacheKey = `${headSha}:${treeSha}`
+    const entries = readVerifyCacheEntries(cachePath)
+    const merged = new Set([...(entries[cacheKey] ?? []), ...passed])
+    if (merged.has("desktop")) merged.add("contracts")
+    delete entries[cacheKey]
+    entries[cacheKey] = [...merged].sort()
+
+    const keys = Object.keys(entries)
+    for (const staleKey of keys.slice(0, Math.max(0, keys.length - VERIFY_CACHE_MAX_ENTRIES))) {
+      delete entries[staleKey]
+    }
+
+    const tempPath = `${cachePath}.tmp.${process.pid}`
+    writeFileSync(tempPath, `${JSON.stringify({ version: 1, entries }, null, 2)}\n`, "utf8")
+    renameSync(tempPath, cachePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function gitStdout(cwd, args) {
+  const res = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  })
+  return res.status === 0 ? (res.stdout ?? "").trim() : ""
+}
+
+function readVerifyCacheEntries(cachePath) {
+  try {
+    if (!existsSync(cachePath)) return {}
+    const parsed = JSON.parse(readFileSync(cachePath, "utf8"))
+    if (parsed?.version !== 1 || typeof parsed.entries !== "object" || parsed.entries === null || Array.isArray(parsed.entries)) {
+      return {}
+    }
+    const clean = {}
+    for (const [key, list] of Object.entries(parsed.entries)) {
+      if (Array.isArray(list)) {
+        clean[key] = list.filter((item) => typeof item === "string" && VERIFY_CACHEABLE_STEPS.has(item))
+      }
+    }
+    return clean
+  } catch {
+    return {}
+  }
 }
 
 async function runSteps(steps, { dryRun }) {
