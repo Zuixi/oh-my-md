@@ -151,6 +151,8 @@ describe("block widget layout", () => {
     const svg = declarationBlocks(".editor-host .omd-mermaid .omd-block-body > svg").join("\n")
     expect(svg).toMatch(/\bmax-width\s*:\s*none\s*;/)
     expect(svg).toMatch(/\bheight\s*:\s*auto\s*;/)
+    expect(svg).toMatch(/\bword-break\s*:\s*normal\s*;/)
+    expect(svg).toMatch(/\boverflow-wrap\s*:\s*normal\s*;/)
     const img = declarationBlocks(".editor-host .omd-image").join("\n")
     expect(img).toMatch(/\bmax-width\s*:\s*100%\s*;/)
   })

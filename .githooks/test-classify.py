@@ -189,6 +189,7 @@ class ClassifyChangesTests(unittest.TestCase):
             "pnpm-lock.yaml",
             "pnpm-workspace.yaml",
             ".github/actions/setup-pnpm/action.yml",
+            "patches/mermaid@11.17.2.patch",
         ]:
             with self.subTest(path=path):
                 self.assertEqual(

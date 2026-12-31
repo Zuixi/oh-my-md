@@ -152,7 +152,7 @@ def classify_changes(paths: Iterable[str]) -> dict[str, bool]:
         if path in QUALITY_TEST_PATHS or path.startswith(QUALITY_TEST_PREFIXES):
             flags["quality"] = True
 
-        if path in CORE_BUILD_PATHS or path.startswith(".github/actions/setup-pnpm/"):
+        if path in CORE_BUILD_PATHS or path.startswith((".github/actions/setup-pnpm/", "patches/")):
             flags["engine"] = True
             flags["desktop"] = True
             flags["e2e"] = True

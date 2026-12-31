@@ -1021,6 +1021,8 @@ button, input, select, textarea { font-family: inherit; }
   max-width: none;
   height: auto;
   display: inline-block;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .editor-host .omd-mermaid .omd-mermaid-toolbar {
   position: absolute;
@@ -3571,6 +3573,7 @@ dialog.media-lightbox::backdrop {
   border-radius: 10px;
   background: var(--omd-bg, #ffffff);
   color: var(--omd-fg, #1f2328);
+  font-family: var(--omd-font-family, -apple-system, "Segoe UI", "OMD Windows Kana", var(--omd-cjk-font-family), sans-serif);
   box-shadow: var(--omd-lightbox-shadow);
 }
 .media-lightbox-svg-frame[hidden] {
@@ -3580,6 +3583,8 @@ dialog.media-lightbox::backdrop {
   display: block;
   max-width: none;
   height: auto;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .media-lightbox-hint {
   position: relative;

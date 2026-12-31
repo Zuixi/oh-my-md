@@ -109,6 +109,8 @@ body > .omd-mermaid {
   max-width: none;
   height: auto;
   display: inline-block;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .omd-mermaid-fallback {
   margin: 1em 0;

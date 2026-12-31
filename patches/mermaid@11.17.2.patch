@@ -1,0 +1,38 @@
+diff --git a/dist/chunks/mermaid.core/chunk-GMAD6QVW.mjs b/dist/chunks/mermaid.core/chunk-GMAD6QVW.mjs
+index 99dd1942086bd11492ebeb3672a1e57b41d20e77..12f02215ac829f3c9ffba3012fee8e1145be6ccf 100644
+--- a/dist/chunks/mermaid.core/chunk-GMAD6QVW.mjs
++++ b/dist/chunks/mermaid.core/chunk-GMAD6QVW.mjs
+@@ -484,8 +484,12 @@ async function addHtmlSpan(element, node, width, classes, addBackground = false,
+   if (addBackground) {
+     div.attr("class", "labelBkg");
+   }
+-  const bbox = await fastdom_default.measure(() => div.node().getBoundingClientRect());
+-  if (bbox.width === width) {
++  const divNode = div.node();
++  const bbox = await fastdom_default.measure(() => ({
++    width: divNode.getBoundingClientRect().width,
++    scrollWidth: divNode.scrollWidth ?? 0
++  }));
++  if (Number.isFinite(width) && (bbox.width >= width - 0.5 || bbox.scrollWidth > width + 0.5)) {
+     div.style("display", "table");
+     div.style("white-space", "break-spaces");
+     div.style("width", width + "px");
+diff --git a/dist/chunks/mermaid.esm/chunk-LBQO3HYP.mjs b/dist/chunks/mermaid.esm/chunk-LBQO3HYP.mjs
+index d36a9de8f147ec1a312aa61032c11cc99a58751e..821574a26f3762d91992d82d1f6af83b8609f7db 100644
+--- a/dist/chunks/mermaid.esm/chunk-LBQO3HYP.mjs
++++ b/dist/chunks/mermaid.esm/chunk-LBQO3HYP.mjs
+@@ -1916,8 +1916,12 @@ async function addHtmlSpan(element, node, width, classes, addBackground = false,
+   if (addBackground) {
+     div.attr("class", "labelBkg");
+   }
+-  const bbox = await fastdom_default.measure(() => div.node().getBoundingClientRect());
+-  if (bbox.width === width) {
++  const divNode = div.node();
++  const bbox = await fastdom_default.measure(() => ({
++    width: divNode.getBoundingClientRect().width,
++    scrollWidth: divNode.scrollWidth ?? 0
++  }));
++  if (Number.isFinite(width) && (bbox.width >= width - 0.5 || bbox.scrollWidth > width + 0.5)) {
+     div.style("display", "table");
+     div.style("white-space", "break-spaces");
+     div.style("width", width + "px");
