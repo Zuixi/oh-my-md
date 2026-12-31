@@ -284,6 +284,18 @@ export function SettingsModal(props: SettingsModalProps) {
                     />
                   )}
                 />
+
+                <SettingsRow
+                  htmlFor="setting-restore-reading-position"
+                  label={t("settings.label.restoreReadingPosition")}
+                  control={(
+                    <SettingsSwitch
+                      id="setting-restore-reading-position"
+                      checked={settings.restoreReadingPosition}
+                      onChange={restoreReadingPosition => update({ restoreReadingPosition })}
+                    />
+                  )}
+                />
               </div>
 
               <SettingsUpdatesSection

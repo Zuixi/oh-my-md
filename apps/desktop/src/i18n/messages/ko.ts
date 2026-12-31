@@ -341,6 +341,7 @@ export const ko: Record<string, string> = {
   "settings.label.defaultMode": "기본 모드",
   "settings.mode.live": "실시간 미리보기",
   "settings.mode.source": "원본 모드",
+  "settings.label.restoreReadingPosition": "읽기 위치 및 커서 기억",
   "settings.section.export": "내보내기",
   "settings.export.group.image": "이미지 (PNG)",
   "settings.export.group.pdf": "PDF 및 인쇄",

@@ -341,6 +341,7 @@ export const en: Record<string, string> = {
   "settings.label.defaultMode": "Default Mode",
   "settings.mode.live": "Live Preview",
   "settings.mode.source": "Source Mode",
+  "settings.label.restoreReadingPosition": "Restore reading position",
   "settings.section.export": "Export",
   "settings.export.group.image": "Image (PNG)",
   "settings.export.group.pdf": "PDF & Print",

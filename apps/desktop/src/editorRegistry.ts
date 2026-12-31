@@ -12,6 +12,15 @@
 import { EditorState, type Text } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { isLivePreview, setLivePreview } from "@omd/engine"
+import {
+  cancelEditorReadingScroll,
+  captureEditorReadingPosition,
+  createReadingPositionStore,
+  hasPendingEditorReadingScroll,
+  isOriginReadingPosition,
+  type ReadingPosition,
+  type ReadingPositionStore,
+} from "./readingPosition"
 
 /**
  * Clean documents larger than this threshold drop their detached `EditorState`
@@ -36,6 +45,7 @@ export interface EvictedViewState {
   readonly detachedDoc?: Text
   /** Whether the tab was in Live mode when it was evicted (decorations stripped). */
   readonly wasLive?: boolean
+  readonly discarded?: boolean
 }
 
 /**
@@ -46,6 +56,16 @@ export interface EvictedViewState {
 export const MAX_LIVE_EDITOR_VIEWS = 8
 
 export interface EditorRegistry {
+  readonly readingPositions: ReadingPositionStore
+  readonly clearReadingPositions: () => void
+  readonly captureReadingPosition: (tabId: number) => ReadingPosition | null
+  readonly stageTabReadingPosition: (tabId: number, position: ReadingPosition | null) => void
+  readonly hasStagedReadingPosition: (tabId: number) => boolean
+  readonly resolveInitialPosition: (
+    tabId: number,
+    path: string | null,
+    enabled: boolean,
+  ) => ReadingPosition | undefined
   /** React host ref callback: `null` unbinds, a node binds. */
   readonly bindHost: (tabId: number, el: HTMLDivElement | null) => void
   readonly getHost: (tabId: number) => HTMLDivElement | undefined
@@ -107,6 +127,9 @@ export function createEditorRegistry(): EditorRegistry {
   const views = new Map<number, EditorView>()
   const lastActivatedAt = new Map<number, number>()
   const scrollTops = new Map<number, number>()
+  const savedPositions = new Map<number, ReadingPosition>()
+  const stagedPositions = new Map<number, ReadingPosition>()
+  const readingPositions = createReadingPositionStore()
   const evicted = new Map<number, EvictedViewState>()
   const pendingRevives = new Map<number, () => (() => void) | undefined>()
   const activeViewListeners = new Set<() => void>()
@@ -125,9 +148,41 @@ export function createEditorRegistry(): EditorRegistry {
     lastActivatedAt.set(tabId, ++activationClock)
   }
 
+  const safeCapturePosition = (view: EditorView | undefined): ReadingPosition | null => {
+    try {
+      return captureEditorReadingPosition(view)
+    } catch {
+      return null
+    }
+  }
+
+  const captureViewPosition = (
+    tabId: number,
+    view: EditorView | undefined,
+    background = false,
+  ): ReadingPosition | null => {
+    const live = safeCapturePosition(view)
+    if (!live) return null
+    const hasLayout = (view?.scrollDOM?.clientHeight ?? 0) > 0 || (view?.scrollDOM?.scrollHeight ?? 0) > 0
+    const preserveViewport = (
+      background
+      || tabId !== activeViewId
+      || Boolean(hosts.get(tabId)?.hidden)
+      || hasPendingEditorReadingScroll(view)
+      || (!hasLayout && !isOriginReadingPosition(live))
+    ) && (view?.scrollDOM?.scrollTop ?? 0) === 0
+    const prev = preserveViewport ? savedPositions.get(tabId) : undefined
+    return prev
+      ? { line: live.line, col: live.col, topLine: prev.topLine, topOffsetPx: prev.topOffsetPx }
+      : live
+  }
+
   const saveScrollTop = (tabId: number): void => {
-    const top = views.get(tabId)?.scrollDOM?.scrollTop
+    const view = views.get(tabId)
+    const top = view?.scrollDOM?.scrollTop
     if (typeof top === "number") scrollTops.set(tabId, top)
+    const pos = captureViewPosition(tabId, view)
+    if (pos) savedPositions.set(tabId, pos)
   }
 
   const restoreScrollTop = (tabId: number): void => {
@@ -137,28 +192,77 @@ export function createEditorRegistry(): EditorRegistry {
   }
 
   const restore = (view: EditorView, state: EvictedViewState): void => {
+    cancelEditorReadingScroll(view)
     const length = docLength(view)
-    try {
-      view.dispatch({
-        selection: {
-          anchor: clampToDoc(state.anchor, length),
-          head: clampToDoc(state.head, length),
-        },
-      })
-    } catch {
-      /* a view that rejects selection still shows the restored text */
+    const anchor = clampToDoc(state.anchor, length)
+    const head = clampToDoc(state.head, length)
+    const sameSelection = view.state instanceof EditorState
+      && view.state.selection.main.anchor === anchor
+      && view.state.selection.main.head === head
+    if (!sameSelection) {
+      try {
+        view.dispatch({ selection: { anchor, head } })
+      } catch {
+      }
     }
     if (state.wasLive === false) {
       try {
         view.dispatch(setLivePreview(false))
       } catch {
-        /* fake views without live preview state ignore mode restoration */
       }
     }
-    if (view.scrollDOM) view.scrollDOM.scrollTop = state.scrollTop
+    if (view.scrollDOM) {
+      view.scrollDOM.scrollTop = state.scrollTop
+      if (view.state instanceof EditorState) {
+        view.requestMeasure?.({
+          read: () => state.scrollTop,
+          write: (top, targetView) => { targetView.scrollDOM.scrollTop = top },
+        })
+      }
+    }
   }
 
   return {
+    readingPositions,
+    clearReadingPositions: () => {
+      readingPositions.clear()
+      savedPositions.clear()
+      stagedPositions.clear()
+    },
+    captureReadingPosition: tabId => {
+      const view = views.get(tabId)
+      if (view) {
+        const captured = captureViewPosition(tabId, view)
+        if (!captured) return savedPositions.get(tabId) ?? stagedPositions.get(tabId) ?? null
+        savedPositions.set(tabId, captured)
+        return captured
+      }
+      return savedPositions.get(tabId) ?? stagedPositions.get(tabId) ?? null
+    },
+    stageTabReadingPosition: (tabId, position) => {
+      if (!position || isOriginReadingPosition(position)) {
+        stagedPositions.delete(tabId)
+        savedPositions.delete(tabId)
+        scrollTops.delete(tabId)
+        return
+      }
+      stagedPositions.set(tabId, position)
+    },
+    hasStagedReadingPosition: tabId => stagedPositions.has(tabId),
+    resolveInitialPosition: (tabId, path, enabled) => {
+      if (!enabled) {
+        stagedPositions.delete(tabId)
+        return undefined
+      }
+      const resolved = stagedPositions.get(tabId)
+        ?? savedPositions.get(tabId)
+        ?? (path ? readingPositions.lookup(path) : undefined)
+      stagedPositions.delete(tabId)
+      if (!resolved) return undefined
+      savedPositions.set(tabId, resolved)
+      scrollTops.delete(tabId)
+      return resolved
+    },
     bindHost: (tabId, el) => {
       if (el) hosts.set(tabId, el)
       else hosts.delete(tabId)
@@ -198,11 +302,8 @@ export function createEditorRegistry(): EditorRegistry {
       const state = evicted.get(tabId)
       evicted.delete(tabId)
       pendingRevives.delete(tabId)
-      if (state) scrollTops.set(tabId, state.scrollTop)
       if (state?.detachedState) {
-        // Re-mount the preserved state directly: it already carries the tab's
-        // extensions, undo history, mode and callbacks, so `create` (which would
-        // build a fresh state and lose all of it) must not run here.
+        scrollTops.set(tabId, state.scrollTop)
         const restored = state.wasLive
           ? state.detachedState.update(setLivePreview(true)).state
           : state.detachedState
@@ -217,7 +318,10 @@ export function createEditorRegistry(): EditorRegistry {
       const view = create(host, state?.detachedDoc)
       views.set(tabId, view)
       touch(tabId)
-      if (state) restore(view, state)
+      if (state && (!state.discarded || !(view.state instanceof EditorState))) {
+        scrollTops.set(tabId, state.scrollTop)
+        restore(view, state)
+      }
       notifyIfActiveViewChanged(before)
       return view
     },
@@ -247,8 +351,7 @@ export function createEditorRegistry(): EditorRegistry {
     isEvicted: tabId => evicted.has(tabId),
     discardDetachedState: tabId => {
       if (!evicted.has(tabId)) return
-      // Keep the entry: `isEvicted` still routes activation through `revive`.
-      evicted.set(tabId, { anchor: 0, head: 0, scrollTop: 0 })
+      evicted.set(tabId, { anchor: 0, head: 0, scrollTop: 0, discarded: true })
       scrollTops.delete(tabId)
     },
     destroy: tabId => {
@@ -256,19 +359,29 @@ export function createEditorRegistry(): EditorRegistry {
       if (activeViewId === tabId) activeViewId = null
       pendingRevives.delete(tabId)
       const view = views.get(tabId)
-      if (view) view.destroy()
+      if (view) {
+        cancelEditorReadingScroll(view)
+        view.destroy()
+      }
       views.delete(tabId)
       lastActivatedAt.delete(tabId)
       scrollTops.delete(tabId)
+      savedPositions.delete(tabId)
+      stagedPositions.delete(tabId)
       evicted.delete(tabId)
       notifyIfActiveViewChanged(before)
     },
     destroyAll: () => {
       const before = currentActiveView()
-      for (const view of views.values()) view.destroy()
+      for (const view of views.values()) {
+        cancelEditorReadingScroll(view)
+        view.destroy()
+      }
       views.clear()
       lastActivatedAt.clear()
       scrollTops.clear()
+      savedPositions.clear()
+      stagedPositions.clear()
       evicted.clear()
       pendingRevives.clear()
       activeViewId = null
@@ -288,7 +401,10 @@ export function createEditorRegistry(): EditorRegistry {
         if (!needsFlush || needsFlush(tabId)) {
           flush(tabId, view.state.doc.toString())
         }
+        const captured = captureViewPosition(tabId, view, true)
+        if (captured) savedPositions.set(tabId, captured)
         evicted.set(tabId, detachSnapshot(view, scrollTops.get(tabId)))
+        cancelEditorReadingScroll(view)
         view.destroy()
         views.delete(tabId)
         lastActivatedAt.delete(tabId)

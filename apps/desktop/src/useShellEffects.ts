@@ -102,6 +102,7 @@ export function useShellEffects(host: ShellEffectsHost): void {
     if (!host.views?.hasPendingJumpForTab(activeTabId)) {
       registry.restoreScrollTop(activeTabId)
     }
+    registry.getView?.(activeTabId)?.requestMeasure?.()
     afterScroll?.()
     host.views?.jumpPending()
     host.views?.focusPendingEditor()

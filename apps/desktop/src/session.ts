@@ -247,7 +247,7 @@ function recoveryKeySlug(identity: string): string {
   return slug.slice(-RECOVERY_KEY_SLUG_MAX) || "draft"
 }
 
-function recoveryKeyHash(identity: string): string {
+export function recoveryKeyHash(identity: string): string {
   let fnv = 0x811c9dc5
   let djb = 5381
   for (let index = 0; index < identity.length; index++) {

@@ -290,6 +290,23 @@ describe("SettingsModal", () => {
     expect(onSave).toHaveBeenCalledWith({ ...customSettings, locale: "zh" })
   })
 
+  it("toggles Restore reading position in the General tab", () => {
+    const onSave = vi.fn()
+    render(
+      <SettingsModal
+        isOpen={true}
+        settings={DEFAULT_SETTINGS}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    )
+
+    const toggle = screen.getByLabelText("Restore reading position") as HTMLInputElement
+    expect(toggle.checked).toBe(true)
+    fireEvent.click(toggle)
+    expect(onSave).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, restoreReadingPosition: false })
+  })
+
   it("shows the active font preset label on the picker trigger", () => {
     render(
       <SettingsModal

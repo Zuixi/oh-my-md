@@ -1,3 +1,10 @@
+import {
+  isOriginReadingPosition,
+  parseReadingPosition,
+  parseReadingPositionMap,
+  type ReadingPosition,
+  type ReadingPositionMap,
+} from "./readingPosition"
 import { sessionPath } from "./session"
 import type { Workspace } from "./workspace"
 
@@ -11,6 +18,7 @@ export interface HotExitTabEntry {
   readonly kind: "file" | "untitled"
   readonly path: string | null
   readonly recoveryKey: string | null
+  readonly position?: ReadingPosition
 }
 
 export interface SavedSessionState {
@@ -21,6 +29,12 @@ export interface SavedSessionState {
   readonly hotExitTabs?: readonly HotExitTabEntry[]
   /** Index into `hotExitTabs` of the active tab when the window was closed. */
   readonly activeTabIndex?: number
+  readonly readingPositions?: ReadingPositionMap
+}
+
+export interface SessionPositionOptions {
+  readonly readingPositions?: ReadingPositionMap
+  readonly tabPositions?: ReadonlyMap<number, ReadingPosition>
 }
 
 /**
@@ -37,6 +51,7 @@ export interface SavedSessionState {
 export function extractSessionState(
   workspace: Workspace,
   dirtyRecoveryKeys?: ReadonlyMap<number, string>,
+  positions?: SessionPositionOptions,
 ): SavedSessionState {
   const openPaths: string[] = []
   let activePath: string | null = null
@@ -53,21 +68,25 @@ export function extractSessionState(
     }
     if (!dirtyRecoveryKeys) continue
     const recoveryKey = dirtyRecoveryKeys.get(tab.id) ?? null
+    const rawPos = positions?.tabPositions?.get(tab.id)
+    const posPatch = rawPos && !isOriginReadingPosition(rawPos) ? { position: rawPos } : {}
     if (path !== null) {
-      hotExitTabs.push({ kind: "file", path, recoveryKey })
+      hotExitTabs.push({ kind: "file", path, recoveryKey, ...posPatch })
     } else if (recoveryKey !== null) {
-      hotExitTabs.push({ kind: "untitled", path: null, recoveryKey })
+      hotExitTabs.push({ kind: "untitled", path: null, recoveryKey, ...posPatch })
     } else {
-      // A clean scratch tab holds nothing worth restoring.
       continue
     }
     if (tab.id === workspace.activeId) activeTabIndex = hotExitTabs.length - 1
   }
 
+  const readingPositions = positions?.readingPositions
+  const hasPositions = Boolean(readingPositions && Object.keys(readingPositions).length > 0)
   const state: SavedSessionState = {
     folder: workspace.folder,
     openPaths,
     activePath,
+    ...(hasPositions && readingPositions ? { readingPositions } : {}),
   }
   if (!dirtyRecoveryKeys) return state
   return { ...state, hotExitTabs, activeTabIndex }
@@ -82,7 +101,13 @@ export function parseSessionState(json: string): SavedSessionState | null {
       ? parsed.openPaths.filter((p: unknown): p is string => typeof p === "string" && p.length > 0)
       : []
     const activePath = typeof parsed.activePath === "string" ? parsed.activePath : null
-    const state: SavedSessionState = { folder, openPaths, activePath }
+    const readingPositions = parseReadingPositionMap(parsed.readingPositions)
+    const state: SavedSessionState = {
+      folder,
+      openPaths,
+      activePath,
+      ...(readingPositions ? { readingPositions } : {}),
+    }
     // An unreadable Hot Exit must degrade to the legacy restore, never to a
     // partially trusted one: one malformed entry drops the whole list.
     const hotExitTabs = parseHotExitTabs(parsed.hotExitTabs)
@@ -121,7 +146,9 @@ function parseHotExitTab(raw: unknown): HotExitTabEntry | null {
   const recoveryKey = typeof record.recoveryKey === "string" && record.recoveryKey.length > 0
     ? record.recoveryKey
     : null
-  return { kind, path, recoveryKey }
+  const parsedPos = record.position !== undefined ? parseReadingPosition(record.position) : null
+  const position = parsedPos && !isOriginReadingPosition(parsedPos) ? parsedPos : undefined
+  return position ? { kind, path, recoveryKey, position } : { kind, path, recoveryKey }
 }
 
 function parseActiveTabIndex(value: unknown, tabCount: number): number {

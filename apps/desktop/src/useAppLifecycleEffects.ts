@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react"
 import { loadInitialSettings, restoreDrafts, restoreSavedSession, type AppSessionInitHost } from "./appSessionInit"
-import { dirtyRecoveryKeysFor, installSessionFlush } from "./appSessionFlush"
+import { collectSessionPositions, dirtyRecoveryKeysFor, installSessionFlush } from "./appSessionFlush"
 import { extractSessionState } from "./sessionRestore"
 import type { DocumentStore } from "./documentStore"
 import type { EditorRegistry } from "./editorRegistry"
@@ -115,9 +115,46 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
     settingsLoadedRef.current = { promise, resolve }
   }
   const localeInitRef = useRef(false)
+  const sessionRestoringRef = useRef(Boolean(services.getSessionState))
+  const sessionRestorePromiseRef = useRef<Promise<void> | null>(null)
+  const pendingSessionSaveRef = useRef(false)
   const sessionSaveTimerRef = useRef<number | null>(null)
   const sessionSaveInFlightRef = useRef<Promise<void> | null>(null)
   const updateCheckTimerRef = useRef<number | null>(null)
+
+  const collectPositions = () => collectSessionPositions(
+    store.getWorkspace(),
+    host.registry,
+    host.getSettings().restoreReadingPosition,
+  )
+
+  const scheduleDebouncedSessionSave = () => {
+    if (!services.saveSessionState || !host.mountedRef.current) return
+    if (sessionRestoringRef.current) {
+      pendingSessionSaveRef.current = true
+      return
+    }
+    pendingSessionSaveRef.current = false
+    if (sessionSaveTimerRef.current) window.clearTimeout(sessionSaveTimerRef.current)
+    sessionSaveTimerRef.current = window.setTimeout(() => {
+      if (!host.mountedRef.current || sessionRestoringRef.current) return
+      const current = store.getWorkspace()
+      const dirtyKeys = dirtyRecoveryKeysFor(current, tabId => store.getTabDoc(tabId))
+      const state = extractSessionState(
+        current,
+        dirtyKeys.size > 0 ? dirtyKeys : undefined,
+        collectPositions(),
+      )
+      const save = services.saveSessionState?.(state) ?? Promise.resolve()
+      sessionSaveInFlightRef.current = save
+      void save.catch(error => {
+        getGlobalLogger().warn(
+          "session",
+          `debounced session save failed: ${error instanceof Error ? error.message : "unknown"}`,
+        )
+      })
+    }, SESSION_SAVE_DEBOUNCE_MS)
+  }
 
   useEffect(() => {
     host.mountedRef.current = true
@@ -126,11 +163,12 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
     views.ensureViews()
     if (!startupStartedRef.current) {
       startupStartedRef.current = true
-      void (async () => {
+      const startupTask = (async () => {
         let settingsLoadedOk = true
         const sessionInit: AppSessionInitHost = {
           services,
           documentScaleRegistry: host.documentScaleRegistry,
+          registry: host.registry,
           isMounted: () => host.mountedRef.current,
           applySpellcheck: host.applySpellcheck,
           applyAutoPair: host.applyAutoPair,
@@ -184,23 +222,32 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
           files.length === 0 ? (services.getSessionState?.() ?? null) : null,
         )
         void prefetchedSessionPromise.catch(() => undefined)
-        const [initial, pendingOpen] = await Promise.all([
-          loadSettings(),
-          pendingOpenPromise,
-        ])
-        if (host.mountedRef.current) host.setThemeSyncReady()
-        if (!localeInitRef.current) {
-          localeInitRef.current = true
-          await initLocale(initial.locale, locale => { void services.setMenuLocale?.(locale) })
-        }
         let claimedRecoveryKeys: ReadonlySet<string> = new Set()
-        if (pendingOpen.length > 0) {
-          for (const path of pendingOpen) await host.openExternalRef.current(path)
-        } else {
-          claimedRecoveryKeys = await restoreSavedSession(sessionInit, prefetchedSessionPromise)
+        try {
+          const [initial, pendingOpen] = await Promise.all([
+            loadSettings(),
+            pendingOpenPromise,
+          ])
+          if (host.mountedRef.current) host.setThemeSyncReady()
+          if (!localeInitRef.current) {
+            localeInitRef.current = true
+            await initLocale(initial.locale, locale => { void services.setMenuLocale?.(locale) })
+          }
+          if (pendingOpen.length > 0) {
+            sessionRestoringRef.current = false
+            for (const path of pendingOpen) await host.openExternalRef.current(path)
+          } else {
+            claimedRecoveryKeys = await restoreSavedSession(sessionInit, prefetchedSessionPromise)
+          }
+        } finally {
+          sessionRestoringRef.current = false
+          sessionRestorePromiseRef.current = null
+          if (pendingSessionSaveRef.current) scheduleDebouncedSessionSave()
         }
         if (isMainWindow()) await restoreDrafts(sessionInit, claimedRecoveryKeys)
       })()
+      sessionRestorePromiseRef.current = startupTask
+      void startupTask
     }
     return () => {
       host.mountedRef.current = false
@@ -299,26 +346,13 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
 
   const folder = store.getWorkspace().folder
   const activeId = store.getWorkspace().activeId
+  const restoreReadingPosition = host.getSettings().restoreReadingPosition
   useEffect(() => {
-    if (!services.saveSessionState || !host.mountedRef.current) return
-    if (sessionSaveTimerRef.current) window.clearTimeout(sessionSaveTimerRef.current)
-    sessionSaveTimerRef.current = window.setTimeout(() => {
-      const current = store.getWorkspace()
-      const dirtyKeys = dirtyRecoveryKeysFor(current, tabId => store.getTabDoc(tabId))
-      const state = extractSessionState(current, dirtyKeys.size > 0 ? dirtyKeys : undefined)
-      const save = services.saveSessionState?.(state) ?? Promise.resolve()
-      sessionSaveInFlightRef.current = save
-      void save.catch(error => {
-        getGlobalLogger().warn(
-          "session",
-          `debounced session save failed: ${error instanceof Error ? error.message : "unknown"}`,
-        )
-      })
-    }, SESSION_SAVE_DEBOUNCE_MS)
+    scheduleDebouncedSessionSave()
     return () => {
       if (sessionSaveTimerRef.current) window.clearTimeout(sessionSaveTimerRef.current)
     }
-  }, [folder, tabs, activeId, services])
+  }, [folder, tabs, activeId, restoreReadingPosition, services])
 
   useEffect(() => installSessionFlush({
     services,
@@ -335,6 +369,8 @@ export function useAppLifecycleEffects(host: AppLifecycleHost): UpdateActions {
     getRecoveryWriter: () => host.recoveryWriter,
     flushMaterializer: () => views.materializer.flush(),
     flushLogs,
+    getSessionRestoreInFlight: () => sessionRestorePromiseRef.current,
+    collectPositions,
   }), [services])
 
   const { updateCoordinatorRef, mountedRef } = host

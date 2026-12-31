@@ -74,6 +74,7 @@ export interface AppTestHandle {
   setConfirmLinkResult(allow: boolean): void
   linkPrompts(): readonly RecordedLinkPrompt[]
   openedExternalFiles(): readonly string[]
+  flushSession(): Promise<void>
 }
 
 declare global {
@@ -85,6 +86,9 @@ declare global {
 const params = new URLSearchParams(location.search)
 const isWindowsNestedScenario = params.get("scenario") === "windows-nested"
 const isColumnWidthScenario = params.get("scenario") === "column-width"
+const persistSessionAcrossReload = params.get("persistSession") === "1"
+const E2E_SESSION_KEY = "omd-e2e-persisted-session"
+const E2E_DISK_KEY = "omd-e2e-persisted-disk"
 setLocale("en")
 const initialTheme: UserSettings["theme"] = params.get("theme") === "dark" ? "dark" : "light"
 document.documentElement.dataset.theme = initialTheme
@@ -178,6 +182,19 @@ if (isWindowsNestedScenario) {
   disk.seed(WELCOME_PATH, isColumnWidthScenario ? COLUMN_WIDTH_DOC : WELCOME_DOC)
   disk.seed(ROADMAP_PATH, ROADMAP_DOC)
 }
+if (persistSessionAcrossReload) {
+  try {
+    const rawDisk = sessionStorage.getItem(E2E_DISK_KEY)
+    if (rawDisk) {
+      const overrides = JSON.parse(rawDisk) as Record<string, string>
+      for (const [overridePath, overrideContents] of Object.entries(overrides)) {
+        disk.seed(overridePath, overrideContents)
+      }
+    }
+  } catch {
+    sessionStorage.removeItem(E2E_DISK_KEY)
+  }
+}
 const savedHistory: SavedEntry[] = []
 const exportedHtmlHistory: SavedEntry[] = []
 const errors: string[] = []
@@ -201,9 +218,14 @@ const memory: { session: SavedSessionState | null; settings: UserSettings } = {
   session: null,
   settings: { ...DEFAULT_SETTINGS, theme: initialTheme },
 }
-const listeners: { menu: ((id: string) => void) | null; workspace: ((paths: string[]) => void) | null } = {
+const listeners: {
+  menu: ((id: string) => void) | null
+  workspace: ((paths: string[]) => void) | null
+  sessionFlush: (() => void | Promise<void>) | null
+} = {
   menu: null,
   workspace: null,
+  sessionFlush: null,
 }
 let snapshotSequence = 0
 
@@ -237,18 +259,40 @@ function searchNotes(root: string, query: string, caseSensitive = false): Search
 }
 
 const services: DesktopServices = {
-  getSessionState: async () => (isWindowsNestedScenario
-    ? {
-      folder: WIN_WORKSPACE,
-      openPaths: [WIN_CHAPTER_VERBATIM],
-      activePath: WIN_CHAPTER_VERBATIM,
+  getSessionState: async () => {
+    if (persistSessionAcrossReload) {
+      const raw = sessionStorage.getItem(E2E_SESSION_KEY)
+      if (raw) {
+        try {
+          return JSON.parse(raw) as SavedSessionState
+        } catch {
+          sessionStorage.removeItem(E2E_SESSION_KEY)
+        }
+      }
     }
-    : {
-      folder: WORKSPACE,
-      openPaths: [WELCOME_PATH],
-      activePath: WELCOME_PATH,
-    }),
-  saveSessionState: async state => { memory.session = state },
+    return isWindowsNestedScenario
+      ? {
+        folder: WIN_WORKSPACE,
+        openPaths: [WIN_CHAPTER_VERBATIM],
+        activePath: WIN_CHAPTER_VERBATIM,
+      }
+      : {
+        folder: WORKSPACE,
+        openPaths: [WELCOME_PATH],
+        activePath: WELCOME_PATH,
+      }
+  },
+  saveSessionState: async state => {
+    memory.session = state
+    if (persistSessionAcrossReload) {
+      sessionStorage.setItem(E2E_SESSION_KEY, JSON.stringify(state))
+    }
+  },
+  listenSessionFlush: handler => {
+    listeners.sessionFlush = handler
+    return () => { listeners.sessionFlush = null }
+  },
+  sessionFlushAck: async () => undefined,
   getSettings: async () => ({ ...memory.settings }),
   saveSettings: async next => {
     memory.settings = next
@@ -399,7 +443,18 @@ const services: DesktopServices = {
 
 window.__omdAppTest = {
   readDisk: path => disk.disk(path).contents(),
-  setDiskExternal: (path, contents) => { disk.disk(path).set(contents) },
+  setDiskExternal: (path, contents) => {
+    disk.disk(path).set(contents)
+    if (persistSessionAcrossReload) {
+      try {
+        const current = JSON.parse(sessionStorage.getItem(E2E_DISK_KEY) ?? "{}") as Record<string, string>
+        current[path] = contents
+        sessionStorage.setItem(E2E_DISK_KEY, JSON.stringify(current))
+      } catch {
+        sessionStorage.removeItem(E2E_DISK_KEY)
+      }
+    }
+  },
   notifyWorkspaceChange: () => { listeners.workspace?.() },
   savedHistory: () => savedHistory,
   exportedHtmlHistory: () => exportedHtmlHistory,
@@ -410,6 +465,7 @@ window.__omdAppTest = {
   setConfirmLinkResult: allow => { confirmLinkAllowed = allow },
   linkPrompts: () => linkPrompts,
   openedExternalFiles: () => openedExternalFiles,
+  flushSession: async () => { await listeners.sessionFlush?.() },
 }
 
 createRoot(document.getElementById("root")!).render(

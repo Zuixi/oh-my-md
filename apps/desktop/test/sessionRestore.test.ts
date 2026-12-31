@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { createFileSession, createSession } from "../src/session"
 import { addTab, createWorkspace, openFolder } from "../src/workspace"
+import { createReadingPositionStore } from "../src/readingPosition"
 import { extractSessionState, parseSessionState } from "../src/sessionRestore"
 
 describe("sessionRestore model", () => {
@@ -126,5 +127,120 @@ describe("sessionRestore model", () => {
       activeTabIndex: 9,
     })
     expect(parseSessionState(json)?.activeTabIndex).toBe(0)
+  })
+
+  it("round-trips readingPositions and per-tab hot-exit positions while omitting origin/empty entries", () => {
+    let ws = createWorkspace()
+    ws = addTab(ws, createFileSession(2, "/notes/a.md", "a", {
+      resolvedPath: "/notes/a.md", fingerprint: "v1:a",
+    }))
+    ws = addTab(ws, createFileSession(3, "/notes/b.md", "b", {
+      resolvedPath: "/notes/b.md", fingerprint: "v1:b",
+    }))
+    ws = addTab(ws, createSession(4))
+    ws = { ...ws, activeId: 4 }
+
+    expect(Object.keys(extractSessionState(ws)).sort()).toEqual(["activePath", "folder", "openPaths"])
+    expect(Object.keys(extractSessionState(ws, undefined, { readingPositions: {} })).sort()).toEqual([
+      "activePath",
+      "folder",
+      "openPaths",
+    ])
+
+    const posA = { line: 24, col: 5, topLine: 20, topOffsetPx: 8 }
+    const posOrigin = { line: 1, col: 0, topLine: 1, topOffsetPx: 0 }
+    const posUntitled = { line: 12, col: 3, topLine: 9, topOffsetPx: 4 }
+    const posClosed = { line: 50, col: 0, topLine: 45, topOffsetPx: 0 }
+
+    const posStore = createReadingPositionStore()
+    posStore.remember("/notes/a.md", posA)
+    posStore.remember("/notes/closed.md", posClosed)
+    const snapshot = posStore.snapshot()
+
+    const extracted = extractSessionState(
+      ws,
+      new Map([[4, "draft_4"]]),
+      {
+        readingPositions: snapshot,
+        tabPositions: new Map([
+          [2, posA],
+          [3, posOrigin],
+          [4, posUntitled],
+        ]),
+      },
+    )
+
+    expect(extracted.readingPositions).toEqual(snapshot)
+    expect(extracted.hotExitTabs).toEqual([
+      { kind: "file", path: "/notes/a.md", recoveryKey: null, position: posA },
+      { kind: "file", path: "/notes/b.md", recoveryKey: null },
+      { kind: "untitled", path: null, recoveryKey: "draft_4", position: posUntitled },
+    ])
+    expect("position" in (extracted.hotExitTabs?.[1] ?? {})).toBe(false)
+
+    const reparsed = parseSessionState(JSON.stringify(extracted))
+    expect(reparsed).toEqual(extracted)
+    const restoredStore = createReadingPositionStore(reparsed?.readingPositions)
+    expect(restoredStore.lookup("/notes/a.md")).toEqual(posA)
+    expect(restoredStore.lookup("/notes/closed.md")).toEqual(posClosed)
+  })
+
+  it("ignores malformed readingPositions and hot-exit tab positions without dropping hotExitTabs", () => {
+    const validPos = { line: 15, col: 2, topLine: 10, topOffsetPx: 6 }
+    const store = createReadingPositionStore()
+    store.remember("/notes/a.md", validPos)
+    const validSnapshot = store.snapshot()
+
+    const jsonWithBadEntries = JSON.stringify({
+      folder: "/notes",
+      openPaths: ["/notes/a.md", "/notes/b.md"],
+      activePath: "/notes/a.md",
+      readingPositions: {
+        ...validSnapshot,
+        "not-a-valid-key": validPos,
+        "0000000000000000": { line: -3, col: "nope" },
+      },
+      hotExitTabs: [
+        { kind: "file", path: "/notes/a.md", recoveryKey: null, position: { line: "invalid" } },
+        { kind: "untitled", path: null, recoveryKey: "draft_u", position: validPos },
+      ],
+      activeTabIndex: 1,
+    })
+
+    const parsed = parseSessionState(jsonWithBadEntries)
+    expect(parsed).toEqual({
+      folder: "/notes",
+      openPaths: ["/notes/a.md", "/notes/b.md"],
+      activePath: "/notes/a.md",
+      readingPositions: validSnapshot,
+      hotExitTabs: [
+        { kind: "file", path: "/notes/a.md", recoveryKey: null },
+        { kind: "untitled", path: null, recoveryKey: "draft_u", position: validPos },
+      ],
+      activeTabIndex: 1,
+    })
+    expect("position" in (parsed?.hotExitTabs?.[0] ?? {})).toBe(false)
+
+    const jsonNonObjectMap = JSON.stringify({
+      folder: "/notes",
+      openPaths: ["/notes/a.md"],
+      activePath: "/notes/a.md",
+      readingPositions: "corrupted",
+      hotExitTabs: [
+        { kind: "file", path: "/notes/a.md", recoveryKey: null, position: { line: 1, col: 0, topLine: 1, topOffsetPx: 0 } },
+      ],
+      activeTabIndex: 0,
+    })
+    const parsedNonObject = parseSessionState(jsonNonObjectMap)
+    expect(parsedNonObject).toEqual({
+      folder: "/notes",
+      openPaths: ["/notes/a.md"],
+      activePath: "/notes/a.md",
+      hotExitTabs: [
+        { kind: "file", path: "/notes/a.md", recoveryKey: null },
+      ],
+      activeTabIndex: 0,
+    })
+    expect("readingPositions" in (parsedNonObject ?? {})).toBe(false)
   })
 })
