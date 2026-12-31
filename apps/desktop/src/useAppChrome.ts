@@ -206,6 +206,9 @@ export function useAppChrome(input: {
       slot: settingsSaveRef,
       services,
     })
+    if (!sanitized.restoreReadingPosition) {
+      registry.clearReadingPositions()
+    }
     if (sanitized.spellcheck !== settingsRef.current.spellcheck) {
       applySpellcheck(sanitized.spellcheck)
     }

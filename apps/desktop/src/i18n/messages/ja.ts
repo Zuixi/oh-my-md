@@ -341,6 +341,7 @@ export const ja: Record<string, string> = {
   "settings.label.defaultMode": "デフォルトモード",
   "settings.mode.live": "ライブプレビュー",
   "settings.mode.source": "ソースモード",
+  "settings.label.restoreReadingPosition": "閲覧位置とカーソルを記憶",
   "settings.section.export": "エクスポート",
   "settings.export.group.image": "画像（PNG）",
   "settings.export.group.pdf": "PDFと印刷",

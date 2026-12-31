@@ -123,8 +123,6 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
 
   function activateTab(id: number): void {
     const activeBefore = store.getActiveSession()
-    // Capture the outgoing tab's scroll position synchronously before
-    // `commitWorkspace` hides its host (`display: none` zeroes `scrollTop`).
     if (activeBefore.id !== id) registry.saveScrollTop(activeBefore.id)
     // Leaving a tab only needs materialization when edits are still pending.
     // Flushing through the materializer (instead of writing the store directly)
@@ -290,6 +288,7 @@ export function createTabLifecycle(deps: TabLifecycleDeps): TabLifecycle {
     const closed = closeTab(currentWorkspace, id)
     const removed = !closed.tabs.some(item => item.id === id)
     if (removed) {
+      if (sessionContentLoaded(tab)) views.rememberTabPosition?.(id)
       deps.commitNormalization(clearTabNormalization(store.getNormalizationByTab(), id))
       deps.commitSaveState(removeTabSaveState(store.getSaveStateByTab(), id))
       // A draft write that lands after the delete would recreate the record.

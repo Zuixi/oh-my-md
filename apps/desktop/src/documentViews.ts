@@ -38,6 +38,7 @@ import type { EditorRegistry } from "./editorRegistry"
 import type { DocumentOpen } from "./documentOpen"
 import type { ImagePasteOptions } from "./imagePaste"
 import type { ClipboardPasteOptions } from "./clipboardPaste"
+import { cancelEditorReadingScroll, type ReadingPosition } from "./readingPosition"
 import { getLocale, t } from "./i18n"
 
 export interface PendingJumpTarget {
@@ -84,11 +85,12 @@ export interface DocumentViews {
     failedUrl?: string | null,
   ) => void
   readonly hasPendingJumpForTab: (tabId: number) => boolean
+  readonly rememberTabPosition?: (tabId: number) => void
   readonly syncDoc: (value: string, tabId?: number) => void
   readonly saveRecovery: (tab: EditorSession, contents: string) => void
   readonly handleDocumentUpdate: (update: EditorDocumentUpdate) => void
   readonly editorOptions: (
-    contents: string, tabId: number, documentId: number, docText?: Text,
+    contents: string, tabId: number, documentId: number, docText?: Text, session?: EditorSession,
   ) => CreateEditorOptions
   readonly pasteOptions: (tabId: number, documentId: number) => ClipboardPasteOptions
   readonly imageInsertOptions: (tabId: number, documentId: number) => ImagePasteOptions
@@ -126,6 +128,16 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
   const tabAssetToken = (tabId: number): string | null => {
     const tab = store.getWorkspace().tabs.find(item => item.id === tabId)
     return tab ? sessionAssetToken(tab) : null
+  }
+
+  const rememberTabPosition = (tabId: number): void => {
+    if (!deps.getSettings().restoreReadingPosition) return
+    const tab = store.getWorkspace().tabs.find(item => item.id === tabId)
+    if (!tab || !sessionContentLoaded(tab)) return
+    const path = sessionPath(tab)
+    if (!path) return
+    const pos = registry.captureReadingPosition(tabId)
+    if (pos !== null) registry.readingPositions.remember(path, pos)
   }
 
   const refreshTabImages = (tabId: number): void => {
@@ -331,9 +343,16 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     tabId: number,
     documentId: number,
     docText?: Text,
+    session?: EditorSession,
   ): CreateEditorOptions => {
     const readOnly = documentScaleRegistry.isReadOnly(tabId)
     const settings = deps.getSettings()
+    const targetPath = session ? sessionPath(session) : tabDocPath(tabId)
+    const initialPosition: ReadingPosition | undefined = registry.resolveInitialPosition(
+      tabId,
+      targetPath,
+      settings.restoreReadingPosition && !hasPendingJumpForTab(tabId, targetPath),
+    )
     const isActiveBinding = (): boolean => {
       const workspace = store.getWorkspace()
       if (workspace.activeId !== tabId) return false
@@ -431,6 +450,8 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       autoPair: settings.autoPair,
       markdownSyntax: settings.markdownSyntax,
       imageAlign: settings.imageAlign,
+      ...(settings.defaultMode === "source" ? { defaultLivePreview: false } : {}),
+      ...(initialPosition ? { initialPosition } : {}),
       readOnly,
       performancePolicy: documentScaleRegistry.performancePolicy(tabId),
       onInspectMedia: target => { if (isActiveBinding()) deps.onInspectMedia?.(target) },
@@ -465,10 +486,20 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     docText?: Text,
   ): boolean => {
     const view = registry.getView(nextSession.id)
+    const previousWorkspace = store.getWorkspace()
+    const existing = previousWorkspace.tabs.find(item => item.id === nextSession.id)
+    const existingPath = existing && sessionContentLoaded(existing) ? sessionPath(existing) : null
+    const nextPath = sessionPath(nextSession)
+    if (existing && !registry.hasStagedReadingPosition(existing.id)) {
+      if (existingPath && (Boolean(view) || registry.isEvicted(existing.id))) {
+        rememberTabPosition(existing.id)
+      }
+      if (!existingPath || !nextPath || !samePath(existingPath, nextPath)) {
+        registry.stageTabReadingPosition(existing.id, null)
+      }
+    }
     if (!view) {
       if (!registry.isEvicted(nextSession.id)) return false
-      const previousWorkspace = store.getWorkspace()
-      const existing = previousWorkspace.tabs.find(item => item.id === nextSession.id)
       const committed = existing && existing.documentId === nextSession.documentId
         ? advanceDocumentIdentity(nextSession)
         : nextSession
@@ -485,7 +516,6 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       syncDoc(contents, committed.id)
       return true
     }
-    const previousWorkspace = store.getWorkspace()
     const previousNormalization = store.getNormalizationByTab()
     const previousDoc = store.getTabDoc(nextSession.id)
     deps.commitWorkspace(replaceTabSession(previousWorkspace, nextSession))
@@ -494,7 +524,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     deps.invalidateOutline(nextSession.id)
     try {
       resetEditorDocument(view, editorOptions(
-        contents, nextSession.id, nextSession.documentId, docText,
+        contents, nextSession.id, nextSession.documentId, docText, nextSession,
       ))
     } catch (error) {
       deps.commitWorkspace(previousWorkspace)
@@ -527,7 +557,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       const initialContents = store.getTabDoc(tab.id)
       const view = createEditor(
         el,
-        editorOptions(initialContents, tab.id, tab.documentId, stagedText),
+        editorOptions(initialContents, tab.id, tab.documentId, stagedText, tab),
       )
       registry.add(tab.id, view)
       if (tab.id === store.getWorkspace().activeId) registry.setActiveView(tab.id)
@@ -538,12 +568,12 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     focusPendingEditor()
   }
 
-  const hasPendingJumpForTab = (tabId: number): boolean => {
+  function hasPendingJumpForTab(tabId: number, pathOverride?: string | null): boolean {
     const pending = deps.pendingJump.current
     if (!pending) return false
     if (pending.tabId !== undefined && pending.tabId !== tabId) return false
     if (pending.path !== undefined) {
-      const tabPath = tabDocPath(tabId)
+      const tabPath = pathOverride !== undefined ? pathOverride : tabDocPath(tabId)
       if (!tabPath || !samePath(tabPath, pending.path)) return false
     }
     return true
@@ -620,6 +650,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
         }
         if (pos !== null) {
           cancelPendingIndexJump()
+          cancelEditorReadingScroll(view)
           deps.pendingJump.current = null
           const clamped = Math.max(0, Math.min(pos, view.state.doc.length))
           view.dispatch({ selection: { anchor: clamped }, scrollIntoView: true })
@@ -647,6 +678,7 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
       if (totalLines <= 0) return
       const clampedLine = Math.max(1, Math.min(pending.line, totalLines))
       const line = view.state.doc.line(clampedLine)
+      cancelEditorReadingScroll(view)
       view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true })
     } catch {
       cancelPendingIndexJump()
@@ -674,7 +706,8 @@ export function createDocumentViews(deps: DocumentViewsDeps): DocumentViews {
     materializer,
     refreshTabImages,
     ensureTabAssetToken,
-    hasPendingJumpForTab,
+    hasPendingJumpForTab: tabId => hasPendingJumpForTab(tabId),
+    rememberTabPosition,
     syncDoc,
     saveRecovery,
     handleDocumentUpdate,

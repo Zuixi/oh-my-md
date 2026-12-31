@@ -50,6 +50,7 @@ describe("settings model", () => {
       loggingGeneration: 0,
       verboseLogging: false,
       autoCheckUpdates: true,
+      restoreReadingPosition: true,
     })
   })
 
@@ -140,6 +141,7 @@ describe("settings model", () => {
       loggingGeneration: 0,
       verboseLogging: true,
       autoCheckUpdates: false,
+      restoreReadingPosition: false,
     } satisfies UserSettings)
 
     const parsed = parseSettings(json)
@@ -169,6 +171,7 @@ describe("settings model", () => {
       loggingGeneration: 0,
       verboseLogging: true,
       autoCheckUpdates: false,
+      restoreReadingPosition: false,
     })
   })
 
@@ -350,5 +353,19 @@ describe("autoCheckUpdates setting", () => {
 
   it("defaults to true for legacy settings.json lacking the field", () => {
     expect(parseSettings(JSON.stringify({ theme: "dark" })).autoCheckUpdates).toBe(true)
+  })
+})
+
+describe("restoreReadingPosition setting", () => {
+  it("defaults to true when omitted and respects explicit false", () => {
+    expect(DEFAULT_SETTINGS.restoreReadingPosition).toBe(true)
+    expect(sanitizeSettings(undefined).restoreReadingPosition).toBe(true)
+    expect(sanitizeSettings({}).restoreReadingPosition).toBe(true)
+    expect(sanitizeSettings({ restoreReadingPosition: "false" as never }).restoreReadingPosition).toBe(true)
+    expect(sanitizeSettings({ restoreReadingPosition: 0 as never }).restoreReadingPosition).toBe(true)
+    expect(sanitizeSettings({ restoreReadingPosition: true }).restoreReadingPosition).toBe(true)
+    expect(sanitizeSettings({ restoreReadingPosition: false }).restoreReadingPosition).toBe(false)
+    expect(parseSettings(JSON.stringify({ theme: "dark" })).restoreReadingPosition).toBe(true)
+    expect(parseSettings(JSON.stringify({ restoreReadingPosition: false })).restoreReadingPosition).toBe(false)
   })
 })

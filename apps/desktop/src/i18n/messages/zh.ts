@@ -341,6 +341,7 @@ export const zh: Record<string, string> = {
   "settings.label.defaultMode": "默认模式",
   "settings.mode.live": "实时预览",
   "settings.mode.source": "源码模式",
+  "settings.label.restoreReadingPosition": "记住阅读位置与光标",
   "settings.section.export": "导出",
   "settings.export.group.image": "图片（PNG）",
   "settings.export.group.pdf": "PDF 与打印",

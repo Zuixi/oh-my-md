@@ -109,6 +109,7 @@ export interface UserSettings {
   verboseLogging: boolean
   /** Whether to check for updates automatically on startup (main window only). Default `true`. */
   autoCheckUpdates: boolean
+  restoreReadingPosition: boolean
 }
 
 export const DEFAULT_SETTINGS: UserSettings = {
@@ -138,6 +139,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   loggingGeneration: 0,
   verboseLogging: false,
   autoCheckUpdates: true,
+  restoreReadingPosition: true,
 }
 
 export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined): UserSettings {
@@ -218,6 +220,7 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
     : 0
   const verboseLogging = raw.verboseLogging === true
   const autoCheckUpdates = raw.autoCheckUpdates !== false
+  const restoreReadingPosition = raw.restoreReadingPosition !== false
 
   return {
     theme,
@@ -245,6 +248,7 @@ export function sanitizeSettings(raw: Partial<UserSettings> | null | undefined):
     loggingGeneration,
     verboseLogging,
     autoCheckUpdates,
+    restoreReadingPosition,
   }
 }
 

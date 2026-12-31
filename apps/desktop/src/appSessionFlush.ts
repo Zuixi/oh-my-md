@@ -1,7 +1,9 @@
 import type { DesktopServices } from "./desktopServices"
+import type { EditorRegistry } from "./editorRegistry"
+import { isOriginReadingPosition, type ReadingPosition } from "./readingPosition"
 import { recoveryDraftFor, type RecoveryWriter } from "./recoveryWriter"
-import { recoveryKey, sessionDirty } from "./session"
-import { extractSessionState } from "./sessionRestore"
+import { recoveryKey, sessionContentLoaded, sessionDirty, sessionPath } from "./session"
+import { extractSessionState, type SessionPositionOptions } from "./sessionRestore"
 import type { Workspace } from "./workspace"
 import { getGlobalLogger } from "./logger"
 
@@ -15,6 +17,31 @@ export interface SessionFlushHost {
   getRecoveryWriter(): RecoveryWriter
   flushMaterializer(): void
   flushLogs(): Promise<void>
+  getSessionRestoreInFlight?(): Promise<unknown> | null
+  collectPositions?(): SessionPositionOptions | undefined
+}
+
+export function collectSessionPositions(
+  workspace: Workspace,
+  registry: EditorRegistry,
+  restoreEnabled: boolean,
+): SessionPositionOptions | undefined {
+  if (!restoreEnabled) {
+    registry.clearReadingPositions()
+    return undefined
+  }
+  const tabPositions = new Map<number, ReadingPosition>()
+  for (const tab of workspace.tabs) {
+    const path = sessionPath(tab)
+    const pos = registry.captureReadingPosition(tab.id)
+      ?? (!sessionContentLoaded(tab) ? registry.readingPositions.lookup(path) : undefined)
+    if (pos) registry.readingPositions.remember(path, pos)
+    if (pos && !isOriginReadingPosition(pos)) tabPositions.set(tab.id, pos)
+  }
+  return {
+    readingPositions: registry.readingPositions.snapshot(),
+    tabPositions,
+  }
 }
 
 export function dirtyRecoveryKeysFor(
@@ -54,6 +81,8 @@ export function installSessionFlush(host: SessionFlushHost): () => void {
   if (!services.listenSessionFlush || !services.sessionFlushAck) return () => {}
   return services.listenSessionFlush(async () => {
     if (host.getSessionSaveTimer() !== null) host.clearSessionSaveTimer()
+    const restoreInFlight = host.getSessionRestoreInFlight?.()
+    if (restoreInFlight) await restoreInFlight.catch(() => undefined)
     const inFlight = host.getSessionSaveInFlight()
     if (inFlight) {
       try { await inFlight } catch {}
@@ -62,7 +91,7 @@ export function installSessionFlush(host: SessionFlushHost): () => void {
       host.flushMaterializer()
       const dirtyRecoveryKeys = await flushDirtyRecoveries(host)
       await services.saveSessionState?.(
-        extractSessionState(host.getWorkspace(), dirtyRecoveryKeys),
+        extractSessionState(host.getWorkspace(), dirtyRecoveryKeys, host.collectPositions?.()),
       )
     } catch (error) {
       getGlobalLogger().warn("session", `session flush failed: ${error instanceof Error ? error.message : "unknown"}`)

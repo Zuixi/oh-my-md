@@ -9,6 +9,7 @@ import {
   type Workspace,
 } from "./workspace"
 import type { SavedSessionState } from "./sessionRestore"
+import type { EditorRegistry } from "./editorRegistry"
 import { DEFAULT_SETTINGS, sameAutoPair, sameMarkdownSyntax, type UserSettings } from "./settings"
 import type { DesktopServices, ExistingDiskSnapshot } from "./desktopServices"
 import type { EditorSettingsUpdate } from "./Editor"
@@ -24,6 +25,7 @@ import { restoreHotExitTabs } from "./appSessionHotExit"
 export interface AppSessionInitHost {
   readonly services: DesktopServices
   readonly documentScaleRegistry: DocumentScaleRegistry
+  readonly registry?: EditorRegistry
   isMounted(): boolean
   applySpellcheck(on: boolean): void
   applyAutoPair(next: AutoPairOptions): void
@@ -108,6 +110,9 @@ export async function restoreSavedSession(
       ? await prefetchedState
       : await services.getSessionState?.()
     if (!state) return claimedRecoveryKeys
+    if (host.getSettingsState().restoreReadingPosition) {
+      host.registry?.readingPositions.hydrate(state.readingPositions)
+    }
     const hotExitTabs = state.hotExitTabs ?? []
     if (!state.folder && state.openPaths.length === 0 && hotExitTabs.length === 0) {
       return claimedRecoveryKeys

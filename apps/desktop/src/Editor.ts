@@ -1,5 +1,5 @@
 import { EditorView, ViewPlugin, keymap, dropCursor, highlightActiveLine, type ViewUpdate } from "@codemirror/view"
-import { Compartment, EditorState, Prec, StateEffect, StateField, type ChangeDesc, type ChangeSet, type Text } from "@codemirror/state"
+import { Compartment, EditorState, Prec, StateEffect, StateField, Text, type ChangeDesc, type ChangeSet } from "@codemirror/state"
 import { history, defaultKeymap, historyKeymap } from "@codemirror/commands"
 import {
   editorExtensions,
@@ -32,6 +32,7 @@ import { tightSelection } from "./tightSelection"
 import { isMacOS } from "./platform"
 import { CONTENT_MEASURE } from "./constants"
 import { sameEditorStatus, type EditorStatus } from "./editorStatus"
+import { cancelEditorReadingScroll, resolveReadingScrollAnchorPos, resolveReadingSelection, scheduleEditorReadingScroll, type ReadingPosition } from "./readingPosition"
 import { comparablePath, formatOmdAssetQuery, isPassthroughAssetUrl } from "./workspace"
 import { t } from "./i18n"
 import { convertFileSrc } from "@tauri-apps/api/core"
@@ -67,6 +68,7 @@ export interface CreateEditorOptions {
   imageAlign?: ImageAlignDefault
   readOnly?: boolean
   defaultLivePreview?: boolean
+  initialPosition?: ReadingPosition | null
   onModeChange?: (isLive: boolean) => void
   onStatusChange?: (status: EditorStatus) => void
   performancePolicy?: EditorPerformancePolicy | null
@@ -304,12 +306,11 @@ export function applyEditorSettings(
 
 const CONTENT_INLINE_PAD_PX = 24
 
-function createEditorState(
-  options: CreateEditorOptions,
-  reportStatus: (view: EditorView) => void,
-): EditorState {
+function createEditorState(options: CreateEditorOptions, reportStatus: (view: EditorView) => void): EditorState {
+  const docText = typeof options.doc === "string" ? Text.of(options.doc.split(/\r\n?|\n/)) : options.doc
   return EditorState.create({
-    doc: options.doc,
+    doc: docText,
+    ...(options.initialPosition ? { selection: resolveReadingSelection(docText, options.initialPosition) } : {}),
     extensions: [
       documentImageContextField.init(() =>
         toDocumentImageContext(options.getDocPath(), options.getAssetToken?.()),
@@ -426,7 +427,15 @@ function createEditorState(
         mapDocumentIndexPosition: options.mapDocumentIndexPosition,
       }),
       typewriterExtension(),
+      ViewPlugin.define(view => ({
+        destroy() {
+          cancelEditorReadingScroll(view)
+        },
+      })),
       EditorView.updateListener.of((update) => {
+        if (update.docChanged || update.selectionSet || update.transactions.some(tr => tr.scrollIntoView)) {
+          cancelEditorReadingScroll(update.view)
+        }
         reportEditorUpdate(options, update)
         const modeChanged = reportModeChange(options, update)
         if (update.docChanged || update.selectionSet || modeChanged) {
@@ -446,15 +455,17 @@ function createEditorState(
   })
 }
 
-export function createEditor(
-  parent: HTMLElement,
-  options: CreateEditorOptions,
-): EditorView {
+function readingScrollEffect(doc: Text, position: ReadingPosition | null | undefined) {
+  if (!position || (position.topLine <= 1 && position.topOffsetPx <= 0)) return undefined
+  return EditorView.scrollIntoView(resolveReadingScrollAnchorPos(doc, position), { y: "start", yMargin: 0 })
+}
+
+export function createEditor(parent: HTMLElement, options: CreateEditorOptions): EditorView {
   const reportStatus = createStatusReporter(options)
-  const view = new EditorView({
-    state: createEditorState(options, reportStatus),
-    parent,
-  })
+  const state = createEditorState(options, reportStatus)
+  const scrollTo = readingScrollEffect(state.doc, options.initialPosition)
+  const view = new EditorView({ state, parent, ...(scrollTo ? { scrollTo } : {}) })
+  if (options.initialPosition) scheduleEditorReadingScroll(view, options.initialPosition)
   reportStatus(view)
   return view
 }
@@ -478,12 +489,18 @@ export function editorStatus(view: EditorView | null): EditorStatus {
   }
 }
 
-export function resetEditorDocument(
-  view: EditorView,
-  options: CreateEditorOptions,
-): void {
+export function resetEditorDocument(view: EditorView, options: CreateEditorOptions): void {
   clearEditorLinkState(view)
   const reportStatus = createStatusReporter(options)
-  view.setState(createEditorState(options, reportStatus))
+  const state = createEditorState(options, reportStatus)
+  view.setState(state)
   reportStatus(view)
+  if (options.initialPosition) {
+    const scrollEffect = readingScrollEffect(state.doc, options.initialPosition)
+    if (scrollEffect) view.dispatch({ effects: scrollEffect })
+    scheduleEditorReadingScroll(view, options.initialPosition)
+    return
+  }
+  cancelEditorReadingScroll(view)
+  if (view.scrollDOM) view.scrollDOM.scrollTop = 0
 }

@@ -58,11 +58,15 @@ export async function restoreHotExitTabs(
   const restored: RestoredHotExitTab[] = []
   let activeTabId: number | undefined
 
+  const restorePositions = host.getSettingsState().restoreReadingPosition
   for (let index = 0; index < prepared.length; index++) {
     const item = prepared[index]
     if (!item) continue
     const tabId = index === firstEagerIndex ? firstTabId : nextTabId++
     const tab = buildHotExitTab(host, item, tabId)
+    if (restorePositions && entries[index]?.position) {
+      host.registry?.stageTabReadingPosition(tab.tab.id, entries[index].position ?? null)
+    }
     restored.push(tab)
     if (index === activePreparedIndex) activeTabId = tab.tab.id
   }
