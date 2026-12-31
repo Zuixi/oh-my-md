@@ -12,7 +12,7 @@
 import type { MermaidTheme } from "./renderer"
 
 /** Bump whenever palette tokens or themeCSS change so cached SVGs invalidate. */
-export const MERMAID_PALETTE_VERSION = "omd-mmd-v2"
+export const MERMAID_PALETTE_VERSION = "omd-mmd-v3"
 
 export interface MermaidPaletteSpec {
   readonly darkMode: boolean
@@ -234,6 +234,8 @@ export function buildMermaidThemeVariables(theme: MermaidTheme): Record<string, 
 export function buildMermaidThemeCss(theme: MermaidTheme): string {
   const p = mermaidPaletteFor(theme)
   return [
+    `foreignObject { overflow: visible; }`,
+    `foreignObject, foreignObject div, .label, .nodeLabel, .edgeLabel { word-break: normal; overflow-wrap: normal; }`,
     `.labelBkg { background-color: ${p.canvas} !important; }`,
     `.edgeLabel rect { opacity: 1 !important; fill: ${p.canvas} !important; }`,
     `.edgeLabel span, .edgeLabel p { background-color: ${p.canvas} !important; color: ${p.text} !important; }`,

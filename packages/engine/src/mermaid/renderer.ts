@@ -34,6 +34,10 @@ import {
   type ScheduledRenderJob,
 } from "./scheduler"
 import { renderMermaidWithCompat } from "./keywordCompat"
+import {
+  acquireMermaidScratchHost,
+  cleanupMermaidScratchContainer,
+} from "./scratchHost"
 import { normalizeMermaidSvg, type SvgDimensions } from "./svgSize"
 import {
   resolveDocumentMermaidTheme,
@@ -107,13 +111,6 @@ interface MermaidJobPayload {
 }
 
 const WARMUP_IDLE_TIMEOUT_MS = 300
-const SCRATCH_HOST_ATTR = "data-omd-mermaid-scratch"
-// Off-screen contained host so Mermaid's temporary DOM mutations and `getBBox()`
-// layout measurements never invalidate layout on `document.body` or flash on screen.
-// Applies editor font CSS variables so `getBBox()` measures with the exact editor
-// typography, and keeps `visibility: hidden` (never `display: none`).
-const SCRATCH_HOST_STYLE =
-  "position:fixed;left:-100000px;top:0;width:100vw;visibility:hidden;pointer-events:none;contain:layout style;overflow:hidden;font-family:var(--omd-font-family,inherit);font-size:var(--omd-font-size,inherit);line-height:var(--omd-line-height,inherit);"
 
 const svgCache = createMermaidSvgCache()
 const dimensionCache = createMermaidDimensionCache()
@@ -125,7 +122,6 @@ let activeFontKey = ""
 let mermaidModulePromise: Promise<typeof import("mermaid").default> | null = null
 let cancelWarmupIdle: (() => void) | null = null
 let lastConfiguredTheme: MermaidTheme | null = null
-let scratchHost: HTMLDivElement | null = null
 let cacheEpoch = 0
 let idCounter = 0
 
@@ -289,28 +285,6 @@ export function normalizeMermaidError(error: unknown): Error {
   return new Error(String(error))
 }
 
-function acquireScratchHost(): HTMLDivElement | undefined {
-  if (typeof document === "undefined" || !document.body) return undefined
-  if (!scratchHost || !scratchHost.isConnected) {
-    scratchHost = document.createElement("div")
-    scratchHost.setAttribute(SCRATCH_HOST_ATTR, "true")
-    scratchHost.setAttribute("aria-hidden", "true")
-    scratchHost.style.cssText = SCRATCH_HOST_STYLE
-    document.body.appendChild(scratchHost)
-  }
-  scratchHost.replaceChildren()
-  return scratchHost
-}
-
-function cleanupMermaidScratchContainer(id: string): void {
-  if (scratchHost) scratchHost.replaceChildren()
-  if (typeof document === "undefined") return
-  const stray = document.getElementById(`d${id}`)
-  if (stray && stray.parentElement === document.body) {
-    stray.remove()
-  }
-}
-
 function lookupPersistentCache(
   material: string,
   diskKey: string,
@@ -401,6 +375,7 @@ async function executeMermaidJob(
         securityLevel: "strict",
         suppressErrorRendering: true,
         theme: "base",
+        fontFamily: "inherit",
         themeVariables: buildMermaidThemeVariables(theme),
         themeCSS: buildMermaidThemeCss(theme),
       })
@@ -408,7 +383,13 @@ async function executeMermaidJob(
     }
 
     const render = (id: string, text: string, host?: Element) => mermaid.render(id, text, host)
-    const rendered = await renderMermaidWithCompat(render, renderId, src, acquireScratchHost, cleanupMermaidScratchContainer)
+    const rendered = await renderMermaidWithCompat(
+      render,
+      renderId,
+      src,
+      acquireMermaidScratchHost,
+      cleanupMermaidScratchContainer,
+    )
     const normalized = normalizeMermaidSvg(rendered.svg)
     const entry = createCachedMermaidEntry(
       normalized.rootId ?? renderId,

@@ -477,4 +477,113 @@ test.describe("Mermaid UX & Lightbox Ergonomics", () => {
       await pngPage.close()
     }
   })
+
+  test("wraps >200px labels across real fractional-DPI Chromium contexts (1.5x & 1.75x) and preserves unbreakable tokens in export (#145)", async ({ browser }) => {
+    const doc = [
+      "# Fractional DPI & Export Parity Regression",
+      "",
+      "```mermaid",
+      "flowchart TD",
+      "  A[外部前置条件：设备已完成初始化并可正常访问]",
+      "  B[新增外部连接通道：填写 AppId / AppSecret]",
+      "  C[保存后自动执行首次同步]",
+      "  D[Long English flowchart node label exceeding 200px also gets clipped at the right edge]",
+      "  E[ExternalConnectionChannelInitializationService_TokenKey]",
+      "  A --> B --> C -->|Long edge label exceeding 200px that must wrap instead of truncating| D --> E",
+      "```",
+      "",
+      "```mermaid",
+      "mindmap",
+      "  root((中心节点))",
+      "    外部前置条件：设备已完成初始化并可正常访问且不会在右侧被硬截断",
+      "```",
+      "",
+      "Tail paragraph.",
+    ].join("\n")
+
+    for (const dsf of [1.5, 1.75]) {
+      const context = await browser.newContext({
+        viewport: { width: 1024, height: 768 },
+        deviceScaleFactor: dsf,
+      })
+      const page = await context.newPage()
+      try {
+        await page.goto(harnessUrl(doc, "dark"))
+        const bodies = page.locator(".editor-host .omd-mermaid .omd-block-body[data-omd-render='svg']")
+        await expect(bodies).toHaveCount(2, { timeout: 10000 })
+
+        const collectLabels = async (root: typeof bodies) => {
+          return root.evaluateAll(els =>
+            els.flatMap(el =>
+              [...el.querySelectorAll("svg foreignObject")]
+                .map(fo => {
+                  const div = fo.querySelector<HTMLElement>("div")
+                  const text = (fo.textContent ?? "").trim()
+                  if (!div || !text) return null
+                  return {
+                    text,
+                    whiteSpace: div.style.whiteSpace,
+                    foWidth: Number.parseFloat(fo.getAttribute("width") ?? "0"),
+                    foHeight: Number.parseFloat(fo.getAttribute("height") ?? "0"),
+                    scrollWidth: div.scrollWidth,
+                    clientWidth: div.clientWidth,
+                    scrollHeight: div.scrollHeight,
+                    clientHeight: div.clientHeight,
+                  }
+                })
+                .filter((entry): entry is NonNullable<typeof entry> => entry !== null),
+            ),
+          )
+        }
+
+        const liveLabels = await collectLabels(bodies)
+        const byPrefix = (prefix: string) => liveLabels.find(item => item.text.startsWith(prefix))!
+
+        const nodeA = byPrefix("外部前置条件：设备已完成初始化并可正常访问")
+        const nodeB = byPrefix("新增外部连接通道")
+        const nodeC = byPrefix("保存后自动执行首次同步")
+        const nodeD = byPrefix("Long English flowchart")
+        const nodeE = byPrefix("ExternalConnectionChannelInitializationService")
+        const edgeCD = byPrefix("Long edge label exceeding")
+        const mindmapLeaf = liveLabels.find(item => item.text.includes("且不会在右侧被硬截断"))!
+
+        for (const wrapped of [nodeA, nodeB, nodeD, edgeCD, mindmapLeaf]) {
+          expect(wrapped, `dsf=${dsf} ${wrapped?.text}`).toBeTruthy()
+          expect(wrapped.whiteSpace, `dsf=${dsf} ${wrapped.text}`).toBe("break-spaces")
+          expect(wrapped.foHeight, `dsf=${dsf} ${wrapped.text}`).toBeGreaterThanOrEqual(40)
+          expect(wrapped.scrollWidth, `dsf=${dsf} ${wrapped.text}`).toBeLessThanOrEqual(wrapped.clientWidth + 2)
+          expect(wrapped.scrollHeight, `dsf=${dsf} ${wrapped.text}`).toBeLessThanOrEqual(wrapped.clientHeight + 2)
+        }
+
+        expect(nodeC, `dsf=${dsf} short`).toBeTruthy()
+        expect(nodeC.whiteSpace).toBe("nowrap")
+        expect(nodeC.foWidth).toBeGreaterThan(100)
+        expect(nodeC.foWidth).toBeLessThan(198)
+
+        expect(nodeE, `dsf=${dsf} unbreakable`).toBeTruthy()
+        expect(nodeE.foWidth).toBeGreaterThan(200)
+        expect(nodeE.scrollWidth).toBeLessThanOrEqual(nodeE.clientWidth + 2)
+        expect(nodeE.scrollHeight).toBeLessThanOrEqual(nodeE.clientHeight + 2)
+
+        await page.waitForFunction(() => typeof (window as unknown as { __omdExportCurrentHtml?: unknown }).__omdExportCurrentHtml === "function")
+        const exportedHtml = await page.evaluate(async () => {
+          const fn = (window as unknown as {
+            __omdExportCurrentHtml: (opts?: { fullWidth?: boolean; theme?: "light" | "dark" }) => Promise<string>
+          }).__omdExportCurrentHtml
+          return fn({ fullWidth: false, theme: "dark" })
+        })
+
+        const exportPage = await context.newPage()
+        await exportPage.setContent(exportedHtml, { waitUntil: "load" })
+        const exportLabels = await collectLabels(exportPage.locator(".omd-mermaid"))
+        for (const item of exportLabels) {
+          expect(item.scrollWidth, `export dsf=${dsf} ${item.text}`).toBeLessThanOrEqual(item.clientWidth + 2)
+          expect(item.scrollHeight, `export dsf=${dsf} ${item.text}`).toBeLessThanOrEqual(item.clientHeight + 2)
+        }
+        await exportPage.close()
+      } finally {
+        await context.close()
+      }
+    }
+  })
 })

@@ -18,7 +18,7 @@ export {
 }
 
 /** Bump whenever persistent SVG envelope format changes. */
-export const MERMAID_CACHE_SCHEMA_VERSION = "omd-mmd-cache-v1"
+export const MERMAID_CACHE_SCHEMA_VERSION = "omd-mmd-cache-v2"
 /** Must match installed `mermaid` version (guarded in `test/mermaidRenderer.test.ts`). */
 export const MERMAID_RUNTIME_VERSION = "11.17.2"
 export const MERMAID_DIMENSION_CACHE_MAX_ENTRIES = 1024

@@ -105,6 +105,8 @@ describe("mermaid palette", () => {
       expect(contrastRatio(gitLabel0, git0)).toBeGreaterThanOrEqual(4.5)
 
       const css = buildMermaidThemeCss(theme)
+      expect(css).toContain("foreignObject { overflow: visible; }")
+      expect(css).toContain("word-break: normal; overflow-wrap: normal;")
       expect(css).toContain(`.labelBkg { background-color: ${expectedCanvas} !important; }`)
       expect(css).toContain("opacity: 1 !important")
     }

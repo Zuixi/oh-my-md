@@ -87,6 +87,7 @@ describe("renderMermaidSvg deep module", () => {
       securityLevel: "strict",
       suppressErrorRendering: true,
       theme: "base",
+      fontFamily: "inherit",
       themeVariables: expect.objectContaining({ darkMode: false, edgeLabelBackground: "#ffffff" }),
       themeCSS: expect.stringContaining(".labelBkg"),
     }))
@@ -525,5 +526,44 @@ describe("renderMermaidSvg deep module", () => {
     document.documentElement.dataset.theme = "dark"
     await flush()
     expect(seen).toEqual(["dark", "light"])
+  })
+
+  it("isolates the left:0 scratch host without mutating Element.prototype.getBoundingClientRect and pins the mermaid addHtmlSpan patch", async () => {
+    const origGetBcr = Element.prototype.getBoundingClientRect
+    let seenHost: HTMLElement | undefined
+    let getBcrDuringRender: (() => DOMRect) | undefined
+
+    mockRender.mockImplementationOnce(async (id: string, _src: string, container?: Element) => {
+      seenHost = container as HTMLElement
+      getBcrDuringRender = Element.prototype.getBoundingClientRect
+      return { svg: `<svg id="${id}" viewBox="0 0 260 320"><g/></svg>` }
+    })
+
+    await renderMermaidSvg("flowchart TD; Fractional-->Wrap", { useCache: false, theme: "light" })
+
+    expect(getBcrDuringRender).toBe(origGetBcr)
+    expect(Element.prototype.getBoundingClientRect).toBe(origGetBcr)
+    expect(seenHost?.style.left).toBe("0px")
+    expect(seenHost?.style.top).toBe("0px")
+    expect(seenHost?.style.zIndex).toBe("-1")
+    expect(seenHost?.style.opacity).toBe("0")
+    expect(seenHost?.style.wordBreak).toBe("normal")
+    expect(seenHost?.style.overflowWrap).toBe("normal")
+    expect(seenHost?.inert).toBe(true)
+
+    const legacyV1Key = sha256Hex("omd-mmd-cache-v1\0" + MERMAID_RUNTIME_VERSION + "\0omd-mmd-v2\0light\0\0flowchart TD; A-->B")
+    const legacyV2PaletteKey = sha256Hex("omd-mmd-cache-v2\0" + MERMAID_RUNTIME_VERSION + "\0omd-mmd-v2\0light\0\0flowchart TD; A-->B")
+    const currentKey = mermaidDiskKeyFor("flowchart TD; A-->B", "light")
+    expect(currentKey).not.toBe(legacyV1Key)
+    expect(currentKey).not.toBe(legacyV2PaletteKey)
+
+    for (const relChunk of [
+      "node_modules/mermaid/dist/chunks/mermaid.core/chunk-GMAD6QVW.mjs",
+      "node_modules/mermaid/dist/chunks/mermaid.esm/chunk-LBQO3HYP.mjs",
+    ]) {
+      const chunkSrc = readFileSync(resolve(process.cwd(), relChunk), "utf8")
+      expect(chunkSrc, relChunk).not.toContain("if (bbox.width === width)")
+      expect(chunkSrc, relChunk).toContain("bbox.width >= width - 0.5 || bbox.scrollWidth > width + 0.5")
+    }
   })
 })

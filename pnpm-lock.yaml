@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  mermaid@11.17.2: 0c7e91fc92b8370cae5e6bb69b47beb531373fc84ff63d16832c329069e481d1
+
 importers:
 
   .: {}
@@ -206,7 +209,7 @@ importers:
         version: 0.19.1
       mermaid:
         specifier: ^11.17.2
-        version: 11.17.2
+        version: 11.17.2(patch_hash=0c7e91fc92b8370cae5e6bb69b47beb531373fc84ff63d16832c329069e481d1)
       shiki:
         specifier: ^4.6.0
         version: 4.6.0
@@ -6452,7 +6455,7 @@ snapshots:
 
   mdn-data@2.27.1: {}
 
-  mermaid@11.17.2:
+  mermaid@11.17.2(patch_hash=0c7e91fc92b8370cae5e6bb69b47beb531373fc84ff63d16832c329069e481d1):
     dependencies:
       '@braintree/sanitize-url': 7.1.2
       '@iconify/utils': 3.1.7

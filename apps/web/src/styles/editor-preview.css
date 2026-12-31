@@ -438,6 +438,13 @@ html[data-theme="dark"] .editor-host .omd-highlight {
   background: var(--omd-bg);
   padding: 16px;
 }
+.editor-host .omd-mermaid .omd-block-body > svg {
+  max-width: none;
+  height: auto;
+  display: inline-block;
+  word-break: normal;
+  overflow-wrap: normal;
+}
 .editor-host .omd-mermaid .omd-mermaid-toolbar { display: none; }
 .editor-host .omd-mermaid .omd-mermaid-loading {
   padding: 16px;
