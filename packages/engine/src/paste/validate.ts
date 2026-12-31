@@ -18,6 +18,7 @@ import { syntaxTree } from "@codemirror/language"
 import type { SyntaxNode, Tree } from "@lezer/common"
 import { markdownLanguageSupport } from "../parse/markdown"
 import { markdownSyntaxFacet, type MarkdownSyntaxOptions } from "../parse/syntaxOptions"
+import { tableDataFromNode } from "../tables/model"
 import { canSerializeComplexTable } from "./serializeComplexTable"
 import {
   MAX_PASTE_VALIDATED_INSERT_CHARS,
@@ -124,7 +125,7 @@ export function validatePasteCandidate(request: PasteValidationRequest): PasteVa
   const suffix = doc.sliceString(to, window.end)
   const syntax = request.markdownSyntax ?? request.state.facet(markdownSyntaxFacet)
   const parsed = parseOnce(prefix + text + suffix, syntax)
-  const hostTable = partialHostTable(tree, from, to)
+  const hostTable = partialHostTable(request.state, tree, from, to)
   if (hostTable !== null && !preservesHostTable(parsed, hostTable, window.start, from, to, text.length)) {
     return { kind: "rejected", reason: "boundary" }
   }
@@ -308,20 +309,49 @@ function inEnclosedTable(node: SyntaxNode, start: number, end: number): boolean 
   return false
 }
 
-function partialHostTable(tree: Tree, from: number, to: number): SyntaxNode | null {
-  const probe = from < to ? from : (from > 0 ? from : -1)
-  if (probe < 0) return null
-  const startBlock = enclosingTopBlock(tree, from)
-  const endBlock = to > from ? enclosingTopBlock(tree, to - 1) : startBlock
-  const table = startBlock?.name === "Table"
-    ? startBlock
-    : endBlock?.name === "Table"
-      ? endBlock
-      : null
-  if (!table) return null
-  if (from === to && (from <= table.from || from >= table.to)) return null
-  if (from <= table.from && to >= table.to) return null
-  return table
+function findEnclosingTable(tree: Tree, pos: number, side: -1 | 1): SyntaxNode | null {
+  if (pos < 0 || pos > tree.length) return null
+  let node: SyntaxNode | null = tree.resolveInner(pos, side)
+  while (node !== null && node.name !== "Table") node = node.parent
+  return node
+}
+
+function touchesPipelessEdge(table: SyntaxNode, pos: number, state: EditorState): boolean {
+  if (pos !== table.from && pos !== table.to) return false
+  const data = tableDataFromNode(table, state)
+  if (data === null) return false
+  if (pos === table.from) return !data.header.leadingPipe
+  const lastRow = data.rows[data.rows.length - 1]
+  return lastRow !== undefined && !lastRow.trailingPipe
+}
+
+export function partialHostTable(
+  state: EditorState,
+  tree: Tree,
+  from: number,
+  to: number,
+): SyntaxNode | null {
+  if (state.doc.length === 0 || tree.length === 0) return null
+  if (from < 0 || to < from || to > tree.length) return null
+  if (from === to) {
+    const table = findEnclosingTable(tree, from, 1) ?? (from > 0 ? findEnclosingTable(tree, from, -1) : null)
+    if (!table) return null
+    if (from > table.from && from < table.to) return table
+    return touchesPipelessEdge(table, from, state) ? table : null
+  }
+  const candidates = [
+    findEnclosingTable(tree, from, 1),
+    from > 0 ? findEnclosingTable(tree, from, -1) : null,
+    findEnclosingTable(tree, to, -1),
+    findEnclosingTable(tree, to, 1),
+  ]
+  for (const table of candidates) {
+    if (!table) continue
+    if (from <= table.from && to >= table.to) continue
+    if (to > table.from && from < table.to) return table
+    if (touchesPipelessEdge(table, from, state) || touchesPipelessEdge(table, to, state)) return table
+  }
+  return null
 }
 
 function tableRowChildren(table: SyntaxNode): SyntaxNode[] {
@@ -361,8 +391,8 @@ function preservesHostTable(
   const delta = insertLen - (to - from)
   const expectedFrom = origTable.from - windowStart
   const expectedTo = origTable.to - windowStart + delta
-  const parsedTable = enclosingTopBlock(parsed, expectedFrom)
-  if (!parsedTable || parsedTable.name !== "Table") return false
+  const parsedTable = findEnclosingTable(parsed, expectedFrom, 1)
+  if (!parsedTable) return false
   if (parsedTable.from !== expectedFrom || parsedTable.to !== expectedTo) return false
   const origRows = tableRowChildren(origTable)
   const parsedRows = tableRowChildren(parsedTable)

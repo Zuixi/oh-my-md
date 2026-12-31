@@ -3,6 +3,7 @@ import { EditorState } from "@codemirror/state"
 import { syntaxTree } from "@codemirror/language"
 import {
   enclosingTopBlock,
+  partialHostTable,
   pasteValidationTestParseCalls,
   setPasteValidationTestSeams,
   validatePasteCandidate,
@@ -392,5 +393,59 @@ describe("enclosingTopBlock", () => {
     expect(enclosingTopBlock(tree, source.indexOf("item two"))?.name).toBe("BulletList")
     // 6) exact doc.length (EOF after final block) -> null (no side=-1 pullback)
     expect(enclosingTopBlock(tree, source.length)).toBeNull()
+  })
+})
+
+describe("validatePasteCandidate: nested and pipeless host tables", () => {
+  const tableCellIntent: PasteCandidateIntent = { kind: "tableCell" }
+
+  it("enforces host-table span, row, and pipe preservation inside blockquotes", () => {
+    const source = "> | a | b |\n> | --- | --- |\n> | 1 | 2 |"
+    const from = source.indexOf("1")
+    const to = from + 1
+
+    accepted(run(source, from, to, "**bold**", INLINE, tableCellIntent))
+    accepted(run(source, from, to, "x \\| y", INLINE, tableCellIntent))
+    accepted(run(source, from, to, "a<br>b", INLINE, tableCellIntent))
+    rejected(run(source, from, to, "x | y", INLINE, tableCellIntent), "boundary")
+    rejected(run(source, from, to, "x\ny", INLINE, tableCellIntent), "boundary")
+    rejected(run(source, from, to, "x | y", INLINE, literal), "boundary")
+  })
+
+  it("enforces host-table span, row, and pipe preservation inside lists", () => {
+    const source = "- | a | b |\n  | --- | --- |\n  | 1 | 2 |"
+    const from = source.indexOf("1")
+    const to = from + 1
+
+    accepted(run(source, from, to, "**bold**", INLINE, tableCellIntent))
+    accepted(run(source, from, to, "x \\| y", INLINE, tableCellIntent))
+    accepted(run(source, from, to, "a<br>b", INLINE, tableCellIntent))
+    rejected(run(source, from, to, "x | y", INLINE, tableCellIntent), "boundary")
+    rejected(run(source, from, to, "x\ny", INLINE, tableCellIntent), "boundary")
+  })
+
+  it("guards pipeless table outer edges without rejecting block pastes outside piped tables", () => {
+    const pipeless = "A | B\n--- | ---\n1 | 2"
+    accepted(run(pipeless, 0, 0, "x \\| y", INLINE, tableCellIntent))
+    rejected(run(pipeless, 0, 0, "x | y", INLINE, tableCellIntent), "boundary")
+    rejected(run(pipeless, 0, 0, "x\ny", INLINE, tableCellIntent), "boundary")
+
+    accepted(run(pipeless, pipeless.length, pipeless.length, "a<br>b", INLINE, tableCellIntent))
+    rejected(run(pipeless, pipeless.length, pipeless.length, "x | y", INLINE, tableCellIntent), "boundary")
+    rejected(run(pipeless, pipeless.length, pipeless.length, "x\ny", INLINE, tableCellIntent), "boundary")
+
+    const piped = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    accepted(run(piped, 0, 0, "# H\n\n", BLOCK, structured(doc(heading(1, text("H"))))))
+    accepted(run(piped, piped.length, piped.length, "\n\n# H", BLOCK, structured(doc(heading(1, text("H"))))))
+  })
+
+  it("does not treat table.to of 0-body-row tables as a table-cell host", () => {
+    for (const source of ["A | B\n--- | ---", "A | B\n| --- | --- |"]) {
+      const state = makeState(source)
+      const tree = syntaxTree(state)
+      expect(partialHostTable(state, tree, source.length, source.length)).toBeNull()
+      expect(partialHostTable(state, tree, 0, 0)?.name).toBe("Table")
+      accepted(run(source, source.length, source.length, "\n\n# H", BLOCK, structured(doc(heading(1, text("H"))))))
+    }
   })
 })

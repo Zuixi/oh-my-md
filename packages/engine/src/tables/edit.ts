@@ -97,7 +97,7 @@ export function replaceTableCell(
   const { from, to } = cell
   if (from < 0 || from > to || to > source.length) return null
   if (source.slice(from, to) !== cell.source) return null
-  return { from, to, insert: escapeTableCellValue(value) }
+  return { from, to, insert: sanitizeTableCellInsert(value) }
 }
 
 function cellMatches(source: string, cell: TableCellData): boolean {

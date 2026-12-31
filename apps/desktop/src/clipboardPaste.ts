@@ -2,6 +2,7 @@ import type { Extension } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import {
   inVerbatim,
+  pasteTextIntoActiveTableCell,
   planSmartPaste,
   preparePlainTextFallback,
   prepareSmartPaste,
@@ -50,7 +51,10 @@ export function clipboardPasteExtension(options: ClipboardPasteOptions): Extensi
         if (event.target instanceof Element && event.target.closest(".cm-editor") !== view.dom) {
           return false
         }
-        if (event.target instanceof Element && event.target.closest(".omd-mermaid")) {
+        if (
+          event.target instanceof Element
+          && (event.target.closest(".omd-mermaid") || event.target.closest(".omd-table"))
+        ) {
           contextMenuTarget = null
           return false
         }
@@ -132,6 +136,15 @@ async function applyPayload(
     options.onNotice(diagnostic === "richReadFailed"
       ? t("paste.notice.richUnavailable")
       : t("paste.notice.flavorUnavailable"))
+  }
+
+  if (pasteTextIntoActiveTableCell(view, "")) {
+    if (payload.plainText === "" && payload.images.length > 0) {
+      await pasteClipboardImages(view, payload.images, options, currentTarget, true)
+      return
+    }
+    pasteTextIntoActiveTableCell(view, payload.plainText)
+    return
   }
 
   if (forcePlain || target.ranges.length > 1 || !payload.html) {
@@ -226,6 +239,7 @@ async function pasteClipboardImages(
   files: readonly File[],
   options: ClipboardPasteOptions,
   currentTarget: () => PasteJobTarget,
+  requireActiveTableCell = false,
 ): Promise<void> {
   const documentPath = options.getDocPath()
   if (!documentPath) {
@@ -236,6 +250,7 @@ async function pasteClipboardImages(
     fileToPasteAsset(file, `clipboard-image-${index}`)))
   const beforeWrite = currentTarget()
   if (beforeWrite.kind !== "active" || beforeWrite.ranges.length !== 1) return
+  if (requireActiveTableCell && !pasteTextIntoActiveTableCell(view, "")) return
   const store = options.assetStore ?? nativePasteAssetStore
   const batch = await store.write(documentPath, assets)
   const fresh = currentTarget()
@@ -244,7 +259,17 @@ async function pasteClipboardImages(
     return
   }
   const text = batch.items.map(item => `![](${item.relativePath})`).join("\n\n")
-  if (text) dispatchText(view, fresh, text)
+  if (requireActiveTableCell) {
+    if (!text || !pasteTextIntoActiveTableCell(view, text)) {
+      if (batch.batchId) await store.discard(batch.batchId)
+      if (!text && batch.failures.length > 0) {
+        options.onNotice(t("paste.notice.partialImages"))
+      }
+      return
+    }
+  } else if (text) {
+    dispatchText(view, fresh, text)
+  }
   if (batch.batchId) {
     try {
       await store.commit(batch.batchId)

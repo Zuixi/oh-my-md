@@ -1,5 +1,6 @@
 import { EditorSelection } from "@codemirror/state"
 import type { EditorView } from "@codemirror/view"
+import { pasteTextIntoActiveTableCell } from "@omd/engine"
 import { runPasteJob, type PasteJobOptions, type PasteJobTarget } from "./pasteJob"
 
 /**
@@ -37,6 +38,7 @@ export function pastePlainText(view: EditorView, options: PasteJobOptions): Prom
       if (!text) return
       const target = currentTarget()
       if (target.kind !== "active") return
+      if (pasteTextIntoActiveTableCell(view, text)) return
       dispatchPlainTextRanges(view, target, text)
     },
   )

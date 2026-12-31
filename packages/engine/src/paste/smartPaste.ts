@@ -35,7 +35,7 @@ import { normalizeHtmlPaste } from "./normalizeHtml"
 import { collectDiagnostics, preparePlainTextFallback, type DiagnosticCounts } from "./normalizeHtmlData"
 import { serializePasteDocument, serializePasteForTableCell } from "./serialize"
 import { escapePasteText, type PasteTextContext } from "./triggerPolicy"
-import { validatePasteCandidate } from "./validate"
+import { partialHostTable, validatePasteCandidate } from "./validate"
 
 export { preparePlainTextFallback }
 
@@ -78,7 +78,7 @@ export function planSmartPaste(
   }
 
   const plainText = prepared.plainText
-  if (canUsePlainCandidate(prepared.document, plainText, state, from, markdownSyntax)) {
+  if (canUsePlainCandidate(prepared.document, plainText, state, from, markdownSyntax, tableCellHost)) {
     const boundary = INLINE
     const text = tableCellHost
       ? plainText
@@ -161,13 +161,18 @@ function canUsePlainCandidate(
   state: EditorState,
   pos: number,
   markdownSyntax: MarkdownSyntaxOptions,
+  tableCellHost: boolean,
 ): boolean {
   if (plainText === "") return document.blocks.length === 0
   if (document.blocks.some(block => block.type !== "paragraph" || !block.children.every(isPlainInline))) {
     return false
   }
   if (!sameVisibleText(document, plainText)) return false
-  return !hasTriggerHazard(plainText, hostTextContext(state, pos), markdownSyntax)
+  const context = hostTextContext(state, pos)
+  if (tableCellHost && context !== "tableCell" && hasTriggerHazard(plainText, "tableCell", markdownSyntax)) {
+    return false
+  }
+  return !hasTriggerHazard(plainText, context, markdownSyntax)
 }
 
 function isPlainInline(node: PasteInline): boolean {
@@ -268,22 +273,7 @@ function strictTableCellPlan(
 }
 
 function isTableCellPaste(state: EditorState, range: PasteRange): boolean {
-  const tree = syntaxTree(state)
-  if (state.doc.length === 0 || tree.length === 0) return false
-  if (range.from > tree.length || range.to > tree.length) return false
-  const findTable = (pos: number, side: -1 | 1): SyntaxNode | null => {
-    let node: SyntaxNode | null = tree.resolveInner(pos, side)
-    while (node !== null && node.name !== "Table") node = node.parent
-    return node
-  }
-  if (range.from === range.to) {
-    const table = findTable(range.from, 1) ?? (range.from > 0 ? findTable(range.from, -1) : null)
-    return Boolean(table && range.from > table.from && range.from < table.to)
-  }
-  const table = findTable(range.from, 1) ?? findTable(range.to, -1)
-  if (!table) return false
-  if (range.from <= table.from && range.to >= table.to) return false
-  return range.to > table.from && range.from < table.to
+  return partialHostTable(state, syntaxTree(state), range.from, range.to) !== null
 }
 
 function strictPlan(

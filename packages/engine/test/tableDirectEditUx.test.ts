@@ -1,9 +1,9 @@
 import { history } from "@codemirror/commands"
-import { EditorState, type Transaction } from "@codemirror/state"
+import { Compartment, EditorState, type Transaction } from "@codemirror/state"
 import { EditorView } from "@codemirror/view"
 import { forceParsing } from "@codemirror/language"
 import { describe, expect, it, vi } from "vitest"
-import { editorExtensions } from "../src"
+import { editorExtensions, pasteTextIntoActiveTableCell } from "../src"
 import { drainPendingLiveBuild } from "../src/decorations/build"
 import { activeTableInputControllerCountForTest } from "../src/decorations/widgets/table"
 import { getTableEditSession } from "../src/tables/directEdit"
@@ -297,6 +297,63 @@ describe("table direct edit UX hardening", () => {
       expect(errors).toEqual([])
     } finally {
       cleanup()
+    }
+  })
+
+  it("supports pasteTextIntoActiveTableCell and blocks paste mutations when readOnly", async () => {
+    const readOnlyCompartment = new Compartment()
+    const parent = document.createElement("div")
+    document.body.appendChild(parent)
+    const errors: unknown[] = []
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        selection: { anchor: 0 },
+        extensions: [
+          history(),
+          editorExtensions(),
+          readOnlyCompartment.of(EditorState.readOnly.of(false)),
+          EditorView.exceptionSink.of(err => errors.push(err)),
+        ],
+      }),
+      parent,
+    })
+    forceParsing(view, view.state.doc.length, 10_000)
+    drainPendingLiveBuild(view)
+    try {
+      expect(pasteTextIntoActiveTableCell(view, "ignored")).toBe(false)
+      expect(view.state.doc.toString()).toBe(DOC)
+
+      const cells = await waitCells(view)
+      openCell(cells, 1, 0)
+      const input = onlyInput(view)
+      input.setSelectionRange(0, input.value.length)
+
+      expect(pasteTextIntoActiveTableCell(view, "row1|x\r\nrow2\nrow3")).toBe(true)
+      expect(input.value).toBe("row1\\|x<br>row2<br>row3")
+      expect(input.selectionStart).toBe("row1\\|x<br>row2<br>row3".length)
+      expect(input.selectionEnd).toBe("row1\\|x<br>row2<br>row3".length)
+      expect(view.state.doc.toString()).toContain("| row1\\|x<br>row2<br>row3 |")
+
+      const docBeforeReadOnly = view.state.doc.toString()
+      view.dispatch({ effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)) })
+
+      expect(pasteTextIntoActiveTableCell(view, "blocked\ntext")).toBe(true)
+      expect(input.value).toBe("row1\\|x<br>row2<br>row3")
+      expect(view.state.doc.toString()).toBe(docBeforeReadOnly)
+
+      const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent
+      Object.defineProperty(pasteEvent, "clipboardData", {
+        value: { getData: (type: string) => (type === "text/plain" ? "blocked2\ntext" : "") },
+      })
+      input.dispatchEvent(pasteEvent)
+      expect(pasteEvent.defaultPrevented).toBe(true)
+      expect(input.value).toBe("row1\\|x<br>row2<br>row3")
+      expect(view.state.doc.toString()).toBe(docBeforeReadOnly)
+      expect(errors).toEqual([])
+    } finally {
+      view.destroy()
+      parent.remove()
     }
   })
 })

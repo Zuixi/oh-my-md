@@ -181,7 +181,7 @@ M1 交付物：一个能 Cmd+O 打开 .md → Live Preview 编辑 → Cmd+S 保�
 - [ ] 引用/列表内表格的行列操作保留前缀：blockquote（`> `）或列表缩进内的表格执行插行/插列/删行/删列后，新增与改动的行仍带正确前缀（`> `/缩进），外层块结构与对齐不破坏
 - [ ] 表格单元格内 Markdown 任意语法渲染：粗体/斜体/删除线/高亮/下划线/**上下标**/行内代码/行内公式/链接（含引用式）/autolink/图片（含引用式）/emoji/`<br>`，以及单行列表（`- item`）、引用（`> q`）、代码块（`` ``` ``）；导出 HTML 与预览一致
 - [ ] 已知限制：源码态单元格内没有行内渲染（`**粗体**`/链接显示为原始标记）
-- [ ] **表格内粘贴多行内容**：把多行文本/富文本粘贴到表格行内会破坏该行结构（可能把表拆开）——已知限制，需要时先退出表格再粘贴
+- [ ] **Table multiline paste:** Pasting multiline plain text (`\n`/`\r\n`/`|`), external rich HTML, internal oh-my-md copies, or multi-image clipboard batches into a table cell — across rendered cell `<input>` (including `Mod+Shift+V` / Edit→Paste), rendered painted selection, source-revealed view, Global Source Mode (`Mod+E`), and blockquote-nested tables — converts line breaks to `<br>` and escapes pipes (`\|`) without splitting the row or corrupting row 0, and `Mod+Z` restores cleanly
 - [ ] 代码块：灰底容器（`#f8f8f8` / 暗色等价）、紧凑行号 gutter（空行保留整行高度，行号连续不断档）（无双重左距、行高约 1.45）、Shiki 高亮；顶栏默认显示（标签/fence info、语言搜索下拉可点选、Copy 图标，成功后短暂 Copied）；↑/↓ 进入块内卸载 widget、源码行可编辑且光标闪烁，无报错/卡死；光标所在源码行同样保持灰底（不被当前行透明规则抹掉，块读感连续）；标签与语言写入 fence info 第一 token + 后缀；⌘E Source 显完整 ```
 - [ ] `$$` 块公式与 `$` 行内公式渲染；错误公式显示错误+原文不白屏
 - [ ] ```mermaid 块渲染图表；语法错时显示错误+原文
