@@ -76,6 +76,14 @@ describe("table source transforms: cell edits", () => {
     expect(replaceTableCell(src, cell, "a\\|b")).toEqual({ from: 31, to: 32, insert: "a\\|b" })
   })
 
+  it("converts newlines to <br> while escaping unescaped pipes without double-escaping", () => {
+    expect(replaceTableCell(src, cell, "a\nb|c\r\nd\\|e<br>f")).toEqual({
+      from: 31,
+      to: 32,
+      insert: "a<br>b\\|c<br>d\\|e<br>f",
+    })
+  })
+
   it("rejects stale or out-of-range cell metadata", () => {
     expect(replaceTableCell(src, { ...cell, source: "stale" }, "x")).toBeNull()
     expect(replaceTableCell(src, { ...cell, from: -1 }, "x")).toBeNull()

@@ -6,14 +6,23 @@ import { EditorView } from "@codemirror/view"
 import { editorExtensions, toggleBold } from "../src/index"
 import { tableAt } from "../src/tables/navigate"
 import { planTableSelectionEdit } from "../src/tables/selectionGuard"
+import { revealTableSource } from "../src/tables/sourceReveal"
 
 const DOC = "intro\n\n| Name | Value |\n| --- | --- |\n| input | **bold** |\n| alpha | end |\n\ntail"
 
-function mount(doc = DOC, extra: Extension[] = []): EditorView {
+function mount(
+  doc = DOC,
+  extra: Extension[] = [],
+  options?: Parameters<typeof editorExtensions>[0],
+): EditorView {
   const parent = document.createElement("div")
   document.body.appendChild(parent)
   const view = new EditorView({
-    state: EditorState.create({ doc, selection: { anchor: 0 }, extensions: [history(), editorExtensions(), ...extra] }),
+    state: EditorState.create({
+      doc,
+      selection: { anchor: 0 },
+      extensions: [history(), editorExtensions(options), ...extra],
+    }),
     parent,
   })
   forceParsing(view, view.state.doc.length, 10_000)
@@ -371,6 +380,295 @@ describe("planTableSelectionEdit", () => {
       expect(view.state.selection.ranges).toHaveLength(1)
       expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("授权方")
       expect(view.state.doc.line(3).text).toContain("**授权方**")
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it("sanitizes single-cell paste/drop in global Source Mode without intercepting typing, deletes, delimiter rows, or out-of-slot edits", () => {
+    const sourceDoc = [
+      "intro",
+      "",
+      "| A | B |",
+      "| --- | --- |",
+      "|  | foo |",
+      "> | q1 | q2 |",
+      "| only |",
+    ].join("\n")
+    for (const userEvent of ["input.paste", "input.drop"] as const) {
+      const view = mount(sourceDoc, [], { defaultLivePreview: false })
+      try {
+        const emptySlotPos = sourceDoc.indexOf("|  | foo |") + 2
+        view.dispatch({
+          changes: { from: emptySlotPos, to: emptySlotPos, insert: "l1\nl2|x" },
+          selection: { anchor: emptySlotPos + 7 },
+          userEvent,
+        })
+        expect(view.state.doc.line(5).text).toBe("| l1<br>l2\\|x | foo |")
+        expect(tableAt(view.state, view.state.doc.line(3).from)?.data.rows.length).toBeGreaterThanOrEqual(1)
+      } finally {
+        view.destroy()
+      }
+    }
+
+    const view = mount(DOC, [], { defaultLivePreview: false })
+    try {
+      const cellPos = DOC.indexOf("input")
+      view.dispatch({
+        changes: { from: cellPos, to: cellPos + 5, insert: "a\\|b<br>c" },
+        userEvent: "input.paste",
+      })
+      expect(view.state.doc.line(5).text).toBe("| a\\|b<br>c | **bold** |")
+
+      const typePos = view.state.doc.toString().indexOf("alpha")
+      view.dispatch({
+        changes: { from: typePos, to: typePos, insert: "|\n" },
+        userEvent: "input.type",
+      })
+      expect(view.state.doc.toString()).toContain("|\nalpha")
+
+      const viewRaw = mount(DOC, [], { defaultLivePreview: false })
+      try {
+        const headerLine = viewRaw.state.doc.line(3)
+        viewRaw.dispatch({
+          changes: { from: headerLine.from, to: headerLine.from, insert: "pre\n" },
+          userEvent: "input.paste",
+        })
+        expect(viewRaw.state.doc.line(3).text).toBe("pre")
+
+        const delimLine = viewRaw.state.doc.line(5)
+        viewRaw.dispatch({
+          changes: { from: delimLine.from + 2, to: delimLine.from + 5, insert: "x\ny" },
+          userEvent: "input.paste",
+        })
+        expect(viewRaw.state.doc.toString()).toContain("| x\ny |")
+      } finally {
+        viewRaw.destroy()
+      }
+
+      const viewEdge = mount("| A | B |\n| --- | --- |\n| 1 | 2 |", [], { defaultLivePreview: false })
+      try {
+        const endPos = viewEdge.state.doc.length
+        viewEdge.dispatch({
+          changes: { from: endPos, to: endPos, insert: "\nafter" },
+          userEvent: "input.paste",
+        })
+        expect(viewEdge.state.doc.toString()).toBe("| A | B |\n| --- | --- |\n| 1 | 2 |\nafter")
+      } finally {
+        viewEdge.destroy()
+      }
+
+      const viewSpan = mount("| A | B |\n| --- | --- |\n| 1 | 2 |", [], { defaultLivePreview: false })
+      try {
+        const spanFrom = viewSpan.state.doc.toString().indexOf("1")
+        const spanTo = viewSpan.state.doc.toString().indexOf("2") + 1
+        viewSpan.dispatch({
+          changes: { from: spanFrom, to: spanTo, insert: "x\ny" },
+          userEvent: "input.paste",
+        })
+        expect(viewSpan.state.doc.toString()).toBe("| A | B |\n| --- | --- |\n| x\ny |")
+      } finally {
+        viewSpan.destroy()
+      }
+
+      const viewQuoted = mount("> | A | B |\n> | --- | --- |\n> | 1 | 2 |", [], { defaultLivePreview: false })
+      try {
+        const cellFrom = viewQuoted.state.doc.toString().indexOf("1")
+        viewQuoted.dispatch({
+          changes: { from: cellFrom, to: cellFrom + 1, insert: "p\nq|r" },
+          userEvent: "input.paste",
+        })
+        expect(viewQuoted.state.doc.line(3).text).toBe("> | p<br>q\\|r | 2 |")
+      } finally {
+        viewQuoted.destroy()
+      }
+
+      const viewRagged = mount("| A | B | C |\n| --- | --- | --- |\n| only |", [], { defaultLivePreview: false })
+      try {
+        const onlyPos = viewRagged.state.doc.toString().indexOf("only")
+        viewRagged.dispatch({
+          changes: { from: onlyPos, to: onlyPos + 4, insert: "r1\nr2" },
+          userEvent: "input.paste",
+        })
+        expect(viewRagged.state.doc.line(3).text).toBe("| r1<br>r2 |")
+      } finally {
+        viewRagged.destroy()
+      }
+
+      const viewMulti = mount("| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |", [], { defaultLivePreview: false })
+      try {
+        const p1 = viewMulti.state.doc.toString().indexOf("1")
+        const p2 = viewMulti.state.doc.toString().indexOf("4")
+        viewMulti.dispatch({
+          changes: [
+            { from: p1, to: p1 + 1, insert: "a\nb" },
+            { from: p2, to: p2 + 1, insert: "c|d" },
+          ],
+          selection: EditorSelection.create([
+            EditorSelection.cursor(p1),
+            EditorSelection.cursor(p2),
+          ]),
+          userEvent: "input.paste",
+        })
+        expect(viewMulti.state.doc.line(3).text).toBe("| a<br>b | 2 |")
+        expect(viewMulti.state.doc.line(4).text).toBe("| 3 | c\\|d |")
+      } finally {
+        viewMulti.destroy()
+      }
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it("sanitizes single-cell paste/drop/move.drop on source-revealed tables while preserving raw typing and deletes", () => {
+    const tableDoc = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    const view = mount(tableDoc)
+    try {
+      const cellPos = tableDoc.indexOf("1")
+      view.dispatch({
+        selection: { anchor: cellPos },
+        effects: revealTableSource.of(null),
+      })
+      view.dispatch({
+        changes: { from: cellPos, to: cellPos + 1, insert: "m1\nm2|m3" },
+        selection: { anchor: cellPos },
+        userEvent: "input.paste",
+      })
+      expect(view.state.doc.line(3).text).toBe("| m1<br>m2\\|m3 | 2 |")
+
+      const afterPos = view.state.doc.toString().lastIndexOf("2")
+      view.dispatch({
+        changes: { from: afterPos, to: afterPos + 1, insert: "x|y" },
+        userEvent: "input.type",
+      })
+      expect(view.state.doc.line(3).text).toBe("| m1<br>m2\\|m3 | x|y |")
+
+      const delFrom = view.state.doc.toString().indexOf("x|y")
+      view.dispatch({
+        changes: { from: delFrom, to: delFrom + 2, insert: "" },
+        userEvent: "delete.selection",
+      })
+      expect(view.state.doc.line(3).text).toBe("| m1<br>m2\\|m3 | y |")
+
+      const endPos = view.state.doc.length
+      view.dispatch({
+        changes: { from: endPos, to: endPos, insert: "tail" },
+        userEvent: "input.paste",
+      })
+      expect(view.state.doc.toString().endsWith("|tail")).toBe(true)
+    } finally {
+      view.destroy()
+    }
+
+    const revealedMoveDoc = "p1\np2|p3\n\n| A | B |\n| --- | --- |\n| 1 | 2 |"
+    const moveView = mount(revealedMoveDoc)
+    try {
+      const target = revealedMoveDoc.lastIndexOf("1")
+      moveView.dispatch({
+        selection: { anchor: target },
+        effects: revealTableSource.of(null),
+      })
+      moveView.dispatch({
+        changes: [
+          { from: 0, to: 8, insert: "" },
+          { from: target, to: target, insert: "p1\np2|p3" },
+        ],
+        userEvent: "move.drop",
+      })
+      expect(moveView.state.doc.toString()).toContain("| p1<br>p2\\|p31 | 2 |")
+      expect(moveView.state.selection.ranges).toHaveLength(1)
+    } finally {
+      moveView.destroy()
+    }
+  })
+
+  it("guards move.drop into rendered and source-mode tables without leaving duplicate cursors", () => {
+    const renderedDoc = "a\nb|c\n\n| A | B |\n| --- | --- |\n| 1 | 2 |"
+    const view = mount(renderedDoc)
+    try {
+      const target = renderedDoc.indexOf("1")
+      view.dispatch({ selection: { anchor: 0, head: 5 } })
+      view.dispatch({
+        changes: [
+          { from: 0, to: 5, insert: "" },
+          { from: target, to: target, insert: "a\nb|c" },
+        ],
+        userEvent: "move.drop",
+      })
+      expect(view.state.doc.toString()).toContain("| a<br>b\\|c1 | 2 |")
+      expect(view.state.selection.ranges).toHaveLength(1)
+    } finally {
+      view.destroy()
+    }
+
+    const srcView = mount(renderedDoc, [], { defaultLivePreview: false })
+    try {
+      const target = renderedDoc.indexOf("1")
+      srcView.dispatch({ selection: { anchor: 0, head: 5 } })
+      srcView.dispatch({
+        changes: [
+          { from: 0, to: 5, insert: "" },
+          { from: target, to: target, insert: "a\nb|c" },
+        ],
+        userEvent: "move.drop",
+      })
+      expect(srcView.state.doc.toString()).toContain("| a<br>b\\|c1 | 2 |")
+      expect(srcView.state.selection.ranges).toHaveLength(1)
+    } finally {
+      srcView.destroy()
+    }
+  })
+
+  it("does not teleport delimiter-row paste into neighbor cells in rendered Live Preview", () => {
+    const view = mount()
+    try {
+      const delimLine = view.state.doc.line(4)
+      const plan = planTableSelectionEdit(view.state, delimLine.from + 2, delimLine.from + 5, "pasted", true)
+      expect(plan).toEqual({ changes: [], caret: delimLine.from + 2 })
+      view.dispatch({
+        changes: { from: delimLine.from + 2, to: delimLine.from + 5, insert: "pasted\nmore" },
+        userEvent: "input.paste",
+      })
+      expect(view.state.doc.toString()).toBe(DOC)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it("preserves separating newlines on outside-in prose paste so table headers stay valid GFM", () => {
+    const view = mount()
+    try {
+      const from = DOC.indexOf("ro")
+      const to = DOC.indexOf("input") + 3
+      const plan = planTableSelectionEdit(view.state, from, to, "x\ny")!
+      expect(plan).not.toBeNull()
+      const next = view.state.update({ changes: plan.changes, selection: { anchor: plan.caret } }).state
+      expect(next.doc.toString()).toContain("intx\ny\n\n|  |  |")
+      expect(next.doc.toString()).toContain("| ut | **bold** |")
+      const checkView = mount(next.doc.toString())
+      try {
+        const parsed = tableAt(checkView.state, next.doc.toString().indexOf("|  |  |"))
+        expect(parsed?.data.header.cells).toHaveLength(2)
+        expect(parsed?.data.rows).toHaveLength(2)
+      } finally {
+        checkView.destroy()
+      }
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it("sanitizes collapsed paste/drop at table.from on pipeless rendered tables while preserving post-table inserts", () => {
+    const pipeless = "A | B\n--- | ---\n1 | 2"
+    const view = mount(pipeless)
+    try {
+      view.dispatch({
+        changes: { from: 0, to: 0, insert: "x\ny|z" },
+        selection: { anchor: 5 },
+        userEvent: "input.paste",
+      })
+      expect(view.state.doc.line(1).text).toBe("x<br>y\\|zA | B")
+      expect(tableAt(view.state, 0)?.data.header.cells).toHaveLength(2)
     } finally {
       view.destroy()
     }

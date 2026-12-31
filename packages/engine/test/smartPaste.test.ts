@@ -421,6 +421,160 @@ describe("planSmartPaste: table cell host", () => {
     const afterMulti = state.update({ changes: { from, to, insert: multiPlan.text } }).state.doc.toString()
     expect(topLevelKinds(afterMulti)).toEqual(["Table"])
   })
+
+  it("applies table-cell trigger hazards before inline markup and inside inline markup in cells", () => {
+    const tableWithInline = "| **bold** | [link](https://example.com) |\n| --- | --- |\n| 1 | 2 |"
+    const state = makeState(tableWithInline)
+    const beforeBold = tableWithInline.indexOf("**bold**")
+    const insideBold = tableWithInline.indexOf("ld**")
+    const insideLink = tableWithInline.indexOf("nk]")
+
+    const pipePaste = plain("<p>x | y</p>", "x | y")
+    const multilinePaste = plain("<p>a<br>b</p>", "a\nb")
+
+    let beforeBoldPipe: SmartPastePlan | undefined
+    expect(parsesOf(() => {
+      beforeBoldPipe = planSmartPaste(pipePaste, state, { from: beforeBold, to: beforeBold })
+    })).toBe(1)
+    expect(beforeBoldPipe).toEqual({ kind: "markdown", text: "x \\| y", diagnostics: [] })
+
+    let beforeBoldMulti: SmartPastePlan | undefined
+    expect(parsesOf(() => {
+      beforeBoldMulti = planSmartPaste(multilinePaste, state, { from: beforeBold, to: beforeBold })
+    })).toBe(1)
+    expect(beforeBoldMulti).toEqual({ kind: "markdown", text: "a<br>b", diagnostics: [] })
+
+    const insideBoldMulti = planSmartPaste(multilinePaste, state, { from: insideBold, to: insideBold })
+    expect(insideBoldMulti.text).toBe("a<br>b")
+    expect(insideBoldMulti.text).not.toContain("\n")
+
+    const insideLinkPipe = planSmartPaste(pipePaste, state, { from: insideLink, to: insideLink })
+    expect(insideLinkPipe.text).toBe("x \\| y")
+  })
+
+  it("applies table-cell hazards for outside-in selections and nested blockquote tables", () => {
+    const withIntro = "intro\n\n| a | b |\n| --- | --- |\n| 1 | 2 |"
+    const introState = makeState(withIntro)
+    const pipePaste = plain("<p>x | y</p>", "x | y")
+    const multilinePaste = plain("<p>a<br>b</p>", "a\nb")
+    const intoCell = withIntro.indexOf("a |") + 1
+
+    const outsideInPipe = planSmartPaste(pipePaste, introState, { from: 2, to: intoCell })
+    expect(outsideInPipe.text).toBe("x \\| y")
+
+    const outsideInMulti = planSmartPaste(multilinePaste, introState, { from: 2, to: intoCell })
+    expect(outsideInMulti.text).toBe("a<br>b")
+
+    const quotedTable = "> | **bold** | b |\n> | --- | --- |\n> | 1 | 2 |"
+    const quotedState = makeState(quotedTable)
+    const beforeBold = quotedTable.indexOf("**bold**")
+    let quotedPipe: SmartPastePlan | undefined
+    expect(parsesOf(() => {
+      quotedPipe = planSmartPaste(pipePaste, quotedState, { from: beforeBold, to: beforeBold })
+    })).toBe(1)
+    expect(quotedPipe).toEqual({ kind: "markdown", text: "x \\| y", diagnostics: [] })
+  })
+
+  it("treats pipeless table outer edges as table-cell hosts while keeping piped outer edges outside", () => {
+    const pipeless = "A | B\n--- | ---\n1 | 2"
+    const pipelessState = makeState(pipeless)
+    const pipePaste = plain("<p>x | y</p>", "x | y")
+    const multiPaste = plain("<p>a<br>b</p>", "a\nb")
+    const headingPaste = plain("<h1>Title</h1>", "Title")
+
+    let atStartPipe: SmartPastePlan | undefined
+    expect(parsesOf(() => {
+      atStartPipe = planSmartPaste(pipePaste, pipelessState, { from: 0, to: 0 })
+    })).toBe(1)
+    expect(atStartPipe).toEqual({ kind: "markdown", text: "x \\| y", diagnostics: [] })
+    expect(topLevelKinds(pipelessState.update({ changes: { from: 0, to: 0, insert: atStartPipe!.text } }).state.doc.toString()))
+      .toEqual(["Table"])
+
+    let atEndMulti: SmartPastePlan | undefined
+    expect(parsesOf(() => {
+      atEndMulti = planSmartPaste(multiPaste, pipelessState, { from: pipeless.length, to: pipeless.length })
+    })).toBe(1)
+    expect(atEndMulti).toEqual({ kind: "markdown", text: "a<br>b", diagnostics: [] })
+    expect(topLevelKinds(pipelessState.update({
+      changes: { from: pipeless.length, to: pipeless.length, insert: atEndMulti!.text },
+    }).state.doc.toString())).toEqual(["Table"])
+
+    const fullReplace = planSmartPaste(headingPaste, pipelessState, { from: 0, to: pipeless.length })
+    expect(fullReplace).toEqual({ kind: "markdown", text: "# Title", diagnostics: [] })
+
+    const surrounded = `pre\n\n${pipeless}\n\npost`
+    const surroundedState = makeState(surrounded)
+    const tableStart = surrounded.indexOf(pipeless)
+    const tableEnd = tableStart + pipeless.length
+    const touchingStart = planSmartPaste(pipePaste, surroundedState, { from: 0, to: tableStart })
+    expect(touchingStart.text).toBe("x \\| y")
+    const touchingEnd = planSmartPaste(multiPaste, surroundedState, { from: tableEnd, to: surrounded.length })
+    expect(touchingEnd.text).toBe("a<br>b")
+
+    const piped = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    const pipedState = makeState(piped)
+    const beforePiped = planSmartPaste(headingPaste, pipedState, { from: 0, to: 0 })
+    expect(beforePiped).toEqual({ kind: "markdown", text: "# Title\n\n", diagnostics: [] })
+    const afterPiped = planSmartPaste(headingPaste, pipedState, { from: piped.length, to: piped.length })
+    expect(afterPiped).toEqual({ kind: "markdown", text: "\n\n# Title", diagnostics: [] })
+  })
+
+  it("emits a block separator instead of corrupting the delimiter row at table.to of 0-body-row tables", () => {
+    const headingPaste = plain("<h1>Heading</h1>", "Heading")
+    for (const source of ["A | B\n--- | ---", "A | B\n| --- | --- |"]) {
+      const state = makeState(source)
+      let plan: SmartPastePlan | undefined
+      expect(parsesOf(() => {
+        plan = planSmartPaste(headingPaste, state, { from: source.length, to: source.length })
+      })).toBe(1)
+      expect(plan).toEqual({ kind: "markdown", text: "\n\n# Heading", diagnostics: [] })
+      const next = state.update({
+        changes: { from: source.length, to: source.length, insert: plan!.text },
+      }).state.doc.toString()
+      expect(topLevelKinds(next)).toEqual(["Table", "ATXHeading1"])
+    }
+  })
+
+  it("escapes pipes inside mathBlock when pasting into a table cell", () => {
+    const state = makeState(HOST_TABLE)
+    const from = HOST_TABLE.indexOf("访问数据")
+    const to = from + "访问数据".length
+
+    const pipedMath = plain('<div class="katex-display" data-tex="|x| + 1">|x| + 1</div>', "|x| + 1")
+    let pipedPlan: SmartPastePlan | undefined
+    expect(parsesOf(() => { pipedPlan = planSmartPaste(pipedMath, state, { from, to }) })).toBe(1)
+    expect(pipedPlan).toEqual({ kind: "markdown", text: "\\|x\\| + 1", diagnostics: [] })
+    const afterPiped = state.update({ changes: { from, to, insert: pipedPlan!.text } }).state.doc.toString()
+    expect(topLevelKinds(afterPiped)).toEqual(["Table"])
+
+    const cleanMath = plain('<div class="katex-display" data-tex="E = mc^2">E = mc^2</div>', "E = mc^2")
+    const cleanPlan = planSmartPaste(cleanMath, state, { from, to })
+    expect(cleanPlan).toEqual({ kind: "markdown", text: "$E = mc^2$", diagnostics: [] })
+  })
+
+  it("preserves intra-paragraph hard breaks as <br> in strict table-cell fallback", () => {
+    const state = makeState(HOST_TABLE)
+    const from = HOST_TABLE.indexOf("访问数据")
+    const to = from + "访问数据".length
+
+    const fallbackPrepared = preparePlainTextFallback("line1\nline2\n\nline3 | col")
+    let fallbackPlan: SmartPastePlan | undefined
+    expect(parsesOf(() => { fallbackPlan = planSmartPaste(fallbackPrepared, state, { from, to }) })).toBe(0)
+    expect(fallbackPlan).toEqual({
+      kind: "markdown",
+      text: "line1<br>line2<br>line3 \\| col",
+      diagnostics: [{ kind: "strictFallback", count: 1 }],
+    })
+
+    setPasteValidationTestSeams({ maxInsertChars: 4 })
+    const strictHtml = plain("<p><strong>alpha<br>beta</strong> | gamma</p>", "alpha\nbeta | gamma")
+    const strictPlan = planSmartPaste(strictHtml, state, { from, to })
+    expect(strictPlan).toEqual({
+      kind: "markdown",
+      text: "alpha<br>beta \\| gamma",
+      diagnostics: [{ kind: "strictFallback", count: 1 }],
+    })
+  })
 })
 
 describe("planSmartPaste: determinism", () => {

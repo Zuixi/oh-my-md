@@ -137,6 +137,7 @@ export {
   type TableLabelsInput,
   type TableMenuLabels,
 } from "./decorations/widgets/tableContextMenu"
+export { pasteTextIntoActiveTableCell } from "./decorations/widgets/tableInputController"
 export type { ExportMermaidLabels } from "./export/richRenderers"
 export {
   normalizeMermaidSvgElement,

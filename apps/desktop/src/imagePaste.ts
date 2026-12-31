@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view"
+import { pasteTextIntoActiveTableCell } from "@omd/engine"
 import { MAX_IMAGE_BYTES } from "./constants"
 import { t } from "./i18n"
 import {
@@ -95,7 +96,7 @@ export function handleImageDrop(
   if (view.state.readOnly) return true
   const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
   const range = pos === null ? undefined : { from: pos, to: pos }
-  void insertImageFile(file, view, options, file.type, range)
+  void insertImageFile(file, view, options, file.type, range, "input.drop")
   return true
 }
 
@@ -105,6 +106,7 @@ export async function insertImageFile(
   options: ImagePasteOptions,
   mime: string,
   range?: { from: number; to: number },
+  userEvent: "input.paste" | "input.drop" = "input.paste",
 ): Promise<void> {
   // Pre-flight readOnly stays silent; drop/command paths must neither read files nor write assets.
   if (view.state.readOnly) return
@@ -132,13 +134,20 @@ export async function insertImageFile(
     onError: detail => options.onError(t("image.error.insertFailed", { detail })),
   }
 
+  const startedInTableCell =
+    userEvent === "input.paste" && !range && pasteTextIntoActiveTableCell(view, "")
+
   await runPasteJob(
     view,
     jobOptions,
     () => (options.readFile ?? fileToBase64)(file),
     async (base64, currentTarget) => {
       const beforeWrite = currentTarget()
-      if (beforeWrite.kind !== "active" || !beforeWrite.documentPath) {
+      if (
+        beforeWrite.kind !== "active"
+        || !beforeWrite.documentPath
+        || (startedInTableCell && !pasteTextIntoActiveTableCell(view, ""))
+      ) {
         options.onError(t("image.error.documentChangedBeforeInsert"))
         return
       }
@@ -167,16 +176,24 @@ export async function insertImageFile(
       }
 
       const markdown = `![](${result.relativePath})`
-      view.dispatch({
-        changes: {
-          from: targetRange.from,
-          to: targetRange.to,
-          insert: markdown,
-        },
-        // Explicit selection so the cursor lands after the inserted Markdown instead of before it.
-        selection: { anchor: targetRange.from + markdown.length },
-        scrollIntoView: true,
-      })
+      if (startedInTableCell) {
+        if (!pasteTextIntoActiveTableCell(view, markdown)) {
+          if (batchId) await store.discard(batchId)
+          options.onError(t("image.error.documentChangedAfterSave"))
+          return
+        }
+      } else {
+        view.dispatch({
+          changes: {
+            from: targetRange.from,
+            to: targetRange.to,
+            insert: markdown,
+          },
+          selection: { anchor: targetRange.from + markdown.length },
+          userEvent,
+          scrollIntoView: true,
+        })
+      }
       if (batchId) {
         try {
           await store.commit(batchId)

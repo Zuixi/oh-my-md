@@ -33,6 +33,7 @@ import {
 } from "./tableDomRegistry"
 
 const TABLE_EDITING_CLASS = "omd-table-editing"
+const controllerPasteHandlers = new WeakMap<TableInputController, (raw: string) => void>()
 
 export interface OpenTableCellOptions {
   readonly anchorAtTable?: boolean
@@ -188,10 +189,8 @@ export function createTableInputController(
     commit(nextValue, "cut")
   }
 
-  const onPaste = (event: ClipboardEvent) => {
-    const raw = event.clipboardData?.getData("text/plain")
-    if (!raw) return
-    event.preventDefault()
+  const applyPaste = (raw: string) => {
+    if (destroyed || view.state.readOnly) return
     const sanitized = sanitizeTableCellInsert(raw)
     const start = input.selectionStart ?? input.value.length
     const end = input.selectionEnd ?? start
@@ -200,6 +199,17 @@ export function createTableInputController(
     const caret = start + sanitized.length
     input.setSelectionRange(caret, caret)
     commit(nextValue, "typing")
+  }
+
+  const onPaste = (event: ClipboardEvent) => {
+    if (view.state.readOnly) {
+      event.preventDefault()
+      return
+    }
+    const raw = event.clipboardData?.getData("text/plain")
+    if (!raw) return
+    event.preventDefault()
+    applyPaste(raw)
   }
 
   const onCompositionStart = () => {
@@ -257,6 +267,7 @@ export function createTableInputController(
         hostWrap?.classList.remove(TABLE_EDITING_CLASS)
       }
       if (viewInputControllers.get(view) === controller) viewInputControllers.delete(view)
+      controllerPasteHandlers.delete(controller)
       input.remove()
       frozenColumns?.remove()
     },
@@ -274,8 +285,20 @@ export function createTableInputController(
   incrementTableInputControllerCount()
   tableInputControllers.set(host, controller)
   viewInputControllers.set(view, controller)
+  controllerPasteHandlers.set(controller, applyPaste)
   hostWrap?.classList.add(TABLE_EDITING_CLASS)
   return controller
+}
+
+export function pasteTextIntoActiveTableCell(view: EditorView, raw: string): boolean {
+  const controller = viewInputControllers.get(view)
+  if (!controller || !getTableEditSession(view.state)) return false
+  if (view.state.readOnly) return true
+  if (raw.length === 0) return true
+  const applyPaste = controllerPasteHandlers.get(controller)
+  if (!applyPaste) return false
+  applyPaste(raw)
+  return true
 }
 
 export function activateTableCellInput(

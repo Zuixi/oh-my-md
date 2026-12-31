@@ -106,7 +106,7 @@ function cellHostBlockText(block: PasteBlock, ctx: Ctx): string {
       if (ctx.mode === "minimal" && inlinesEncodable(block.children)) {
         return inlines(block.children, "paragraph", ctx)
       }
-      return escapePasteText(inlineVisibleText(block.children), "tableCell", ctx.mode, ctx.markdownSyntax)
+      return cellFallbackInlines(block.children, ctx)
     case "blockquote":
       return block.children.map(child => cellHostBlockText(child, ctx)).filter(part => part !== "").join("<br>")
     case "list":
@@ -140,6 +140,36 @@ function cellHostBlockText(block: PasteBlock, ctx: Ctx): string {
     case "horizontalRule":
       return ""
   }
+}
+
+function cellFallbackInlines(nodes: readonly PasteInline[], ctx: Ctx): string {
+  const segments: string[] = [""]
+  const append = (list: readonly PasteInline[]): void => {
+    for (const node of list) {
+      switch (node.type) {
+        case "text":
+        case "code":
+        case "mathInline":
+          segments[segments.length - 1] += node.value
+          break
+        case "image":
+          segments[segments.length - 1] += node.alt
+          break
+        case "hardBreak":
+          segments.push("")
+          break
+        case "link":
+          append(node.children)
+          break
+        default:
+          append((node as Wrapper).children)
+      }
+    }
+  }
+  append(nodes)
+  return segments
+    .map(segment => escapePasteText(segment, "tableCell", ctx.mode, ctx.markdownSyntax))
+    .join("<br>")
 }
 
 // ------------------------------------------------------------------ blocks
@@ -475,7 +505,7 @@ function codeSpan(value: string): string {
 
 function inlineMathSpan(value: string, ctx: Ctx): string {
   const trimmed = value.replace(/\r\n|\r|\n/g, " ").trim()
-  if (trimmed === "" || ctx.mode === "strict") {
+  if (trimmed === "" || ctx.mode === "strict" || (ctx.cell && trimmed.includes("|"))) {
     return text(trimmed, "paragraph", ctx)
   }
   const safe = escapeUnescapedDollars(trimmed)

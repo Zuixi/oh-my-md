@@ -21,6 +21,7 @@ import {
 } from "./edit"
 import { tableDataFromNode, tableRowAt, type TableCellData, type TableData, type TableRowData } from "./model"
 import { cellAt, renderedGfmTableWrap } from "./navigate"
+import { planSourceTableCellPaste } from "./sourcePasteGuard"
 import { isTableShownAsSource } from "./sourceReveal"
 
 export interface TableSelectionEditPlan {
@@ -54,6 +55,15 @@ interface PlannedProseEntry {
 
 type PlannedEntry = PlannedProseEntry | PlannedRowEntry
 
+function isOnHeaderOrBodyRow(table: TouchedTable, pos: number): boolean {
+  for (const row of [table.data.header, ...table.data.rows]) {
+    const lineFrom = table.from + row.lineFrom
+    const lineTo = table.from + row.lineTo
+    if (pos >= lineFrom && pos <= lineTo) return true
+  }
+  return false
+}
+
 function partialRenderedTables(state: EditorState, from: number, to: number): TouchedTable[] {
   const tables: TouchedTable[] = []
   syntaxTree(state).iterate({
@@ -61,13 +71,15 @@ function partialRenderedTables(state: EditorState, from: number, to: number): To
     to,
     enter: node => {
       if (node.name !== "Table") return
-      if (from === to ? (from <= node.from || from >= node.to) : (node.to <= from || node.from >= to)) {
+      if (from === to ? (from < node.from || from >= node.to) : (node.to <= from || node.from >= to)) {
         return false
       }
       if (from <= node.from && to >= node.to) return false
       if (isTableShownAsSource(state, node.from, node.to)) return false
       const data = tableDataFromNode(node.node, state)
-      if (data) tables.push({ from: node.from, to: node.to, data })
+      if (!data) return false
+      if (from === to && from === node.from && data.header.leadingPipe) return false
+      tables.push({ from: node.from, to: node.to, data })
       return false
     },
   })
@@ -132,6 +144,9 @@ export function planTableSelectionEdit(
 
   if (entries.length === 0) {
     if (insert.length === 0) return { changes: [], caret: from }
+    if (!tables.some(table => isOnHeaderOrBodyRow(table, from))) {
+      return { changes: [], caret: from }
+    }
     const hit = cellAt(state, from)
     if (!hit) return { changes: [], caret: from }
     const row = tableRowAt(hit.table.data, hit.slot.row)
@@ -164,14 +179,23 @@ export function planTableSelectionEdit(
   const changes: TableSourceChange[] = []
   let placedInsert = false
   let caret = from
-  for (const entry of entries) {
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]
     if (entry.kind === "prose") {
       const text = placedInsert ? "" : insert
       if (!placedInsert) {
         placedInsert = true
         caret = entry.from + text.length
       }
-      changes.push({ from: entry.from, to: entry.to, insert: text })
+      const nextEntry = entries[index + 1]
+      let suffix = ""
+      if (text.length > 0 && nextEntry?.kind === "row" && nextEntry.tableFrom === entry.to) {
+        const tableLineFrom = state.doc.lineAt(entry.to).from
+        const prefix = entry.from <= tableLineFrom ? state.doc.sliceString(tableLineFrom, entry.to) : ""
+        const sep = text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n"
+        suffix = `${sep}${prefix}`
+      }
+      changes.push({ from: entry.from, to: entry.to, insert: `${text}${suffix}` })
       continue
     }
     const rowHasFirst = !placedInsert
@@ -287,9 +311,37 @@ export function planPostRenderedTableInsert(
   }
 }
 
+function planGuardedChange(
+  state: EditorState,
+  from: number,
+  to: number,
+  insert: string,
+  livePreview: boolean,
+  isInput: boolean,
+  isPasteOrDrop: boolean,
+  guardSingleCell: boolean,
+): TableSelectionEditPlan | null {
+  if (!livePreview) {
+    return isPasteOrDrop ? planSourceTableCellPaste(state, from, to, insert) : null
+  }
+  const renderedPlan = planTableSelectionEdit(state, from, to, insert, guardSingleCell)
+  if (renderedPlan) return renderedPlan
+  if (isPasteOrDrop) {
+    const sourcePlan = planSourceTableCellPaste(state, from, to, insert)
+    if (sourcePlan) return sourcePlan
+  }
+  return isInput ? planPostRenderedTableInsert(state, from, to, insert) : null
+}
+
 export const tableSelectionGuard: Extension = [
   EditorState.transactionFilter.of(tr => {
-    if (!tr.docChanged || !(tr.isUserEvent("input") || tr.isUserEvent("delete"))) return tr
+    const isPasteOrDrop =
+      tr.isUserEvent("input.paste")
+      || tr.isUserEvent("input.drop")
+      || tr.isUserEvent("move.drop")
+    if (!tr.docChanged || !(tr.isUserEvent("input") || tr.isUserEvent("delete") || isPasteOrDrop)) {
+      return tr
+    }
     if (
       tr.isUserEvent("input.format")
       || tr.isUserEvent("input.image")
@@ -301,7 +353,8 @@ export const tableSelectionGuard: Extension = [
     if (tr.annotation(suppressOrderedRenumberForTableEdit)) return tr
     if (tr.annotation(tableSelectionPlanned)) return tr
     const state = tr.startState
-    if (!state.field(isLivePreview, false)) return tr
+    const livePreview = Boolean(state.field(isLivePreview, false))
+    if (!livePreview && !isPasteOrDrop) return tr
     const rawChanges: Array<{ from: number; to: number; insert: string }> = []
     tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
       rawChanges.push({ from, to, insert: inserted.toString() })
@@ -309,14 +362,20 @@ export const tableSelectionGuard: Extension = [
     if (rawChanges.length === 0) return tr
     const userEvent = carriedUserEvent(tr)
     const annotations = carriedAnnotations(tr)
+    const isInput = tr.isUserEvent("input") || tr.isUserEvent("move.drop")
     if (rawChanges.length === 1) {
       const { from, to, insert } = rawChanges[0]
-      const guardSingleCell = from < to
-        || tr.isUserEvent("input.paste")
-        || tr.isUserEvent("input.drop")
-        || /[|\r\n]/.test(insert)
-      const plan = planTableSelectionEdit(state, from, to, insert, guardSingleCell)
-        ?? (tr.isUserEvent("input") ? planPostRenderedTableInsert(state, from, to, insert) : null)
+      const guardSingleCell = from < to || isPasteOrDrop || /[|\r\n]/.test(insert)
+      const plan = planGuardedChange(
+        state,
+        from,
+        to,
+        insert,
+        livePreview,
+        isInput,
+        isPasteOrDrop,
+        guardSingleCell,
+      )
       if (!plan) return tr
       return {
         changes: plan.changes,
@@ -328,10 +387,8 @@ export const tableSelectionGuard: Extension = [
       }
     }
 
-    const isInput = tr.isUserEvent("input")
     const plans = rawChanges.map(rc =>
-      planTableSelectionEdit(state, rc.from, rc.to, rc.insert, true)
-      ?? (isInput ? planPostRenderedTableInsert(state, rc.from, rc.to, rc.insert) : null),
+      planGuardedChange(state, rc.from, rc.to, rc.insert, livePreview, isInput, isPasteOrDrop, true),
     )
     if (!plans.some(plan => plan !== null)) return tr
 
@@ -351,11 +408,18 @@ export const tableSelectionGuard: Extension = [
         runningDelta += rc.insert.length - (rc.to - rc.from)
       }
     }
-    const ranges = carets.map(pos => EditorSelection.cursor(pos))
-    const mainIndex = Math.min(state.selection.mainIndex, ranges.length - 1)
+    const collapseMoveDrop = tr.isUserEvent("move.drop") && state.selection.ranges.length === 1
+    const selection = collapseMoveDrop
+      ? EditorSelection.cursor(
+          carets[Math.max(0, rawChanges.findIndex(rc => rc.insert.length > 0))] ?? carets[0],
+        )
+      : EditorSelection.create(
+          carets.map(pos => EditorSelection.cursor(pos)),
+          Math.min(state.selection.mainIndex, carets.length - 1),
+        )
     return {
       changes: combinedChanges,
-      selection: EditorSelection.create(ranges, mainIndex),
+      selection,
       userEvent,
       annotations,
       effects: tr.effects,
