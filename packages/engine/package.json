@@ -35,13 +35,13 @@
     "@lezer/common": "^1.5.7",
     "@lezer/highlight": "^1.2.0",
     "@lezer/markdown": "^1.8.2",
-    "katex": "^0.19.1",
+    "katex": "^0.19.4",
     "mermaid": "^11.17.2",
-    "shiki": "^4.6.0"
+    "shiki": "^4.8.3"
   },
   "devDependencies": {
     "@types/katex": "^0.16.8",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "happy-dom": "16.0.0",
     "typescript": "^5.9.3",
     "vitest": "^3.0.0"
